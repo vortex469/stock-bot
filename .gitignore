@@ -1,0 +1,26 @@
+# environments
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# local state & data (databases, sessions, caches, backups) — never commit
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# packaging
+build/
+dist/
+*.egg-info/
+
+# editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+# generated artifacts
+charts/
+reports/

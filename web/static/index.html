@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>StockLens Mission Control</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vendor/plotly.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- Desktop sidebar -->
+    <aside id="sidebar">
+      <div class="brand">
+        <span class="brand-mark">◧</span>
+        <span class="brand-text">StockLens<b>Mission Control</b></span>
+      </div>
+      <nav id="nav-desktop" aria-label="Primary"></nav>
+      <div id="health-box" class="health-box" title="Backend health">
+        <span class="health-dot" id="health-dot"></span>
+        <span id="health-text">checking…</span>
+      </div>
+    </aside>
+
+    <!-- Main column -->
+    <div id="main-col">
+      <header id="topbar">
+        <div class="brand brand-mobile">
+          <span class="brand-mark">◧</span>
+          <span class="brand-text">StockLens<b>Mission Control</b></span>
+        </div>
+        <h1 id="view-title">StockLens</h1>
+        <div id="topbar-meta"></div>
+      </header>
+      <main id="view" aria-live="polite"></main>
+    </div>
+
+    <!-- Mobile bottom tab bar -->
+    <nav id="nav-mobile" aria-label="Primary mobile"></nav>
+  </div>
+
+  <!-- Login overlay (shown whenever the API returns 401) -->
+  <div id="login-overlay" class="hidden" role="dialog" aria-modal="true" aria-labelledby="login-title">
+    <form id="login-form" class="login-card" autocomplete="off">
+      <div class="brand login-brand">
+        <span class="brand-mark">◧</span>
+        <span class="brand-text">StockLens<b>Mission Control</b></span>
+      </div>
+      <h2 id="login-title">Sign in</h2>
+      <p class="login-sub">Enter the dashboard password to continue.</p>
+      <input id="login-password" type="password" placeholder="Password" autocomplete="current-password" required>
+      <div id="login-error" class="login-error hidden"></div>
+      <button type="submit" class="btn btn-primary" id="login-btn">Unlock</button>
+      <p class="login-note">Session is kept in a cookie set by the server.</p>
+    </form>
+  </div>
+
+  <!-- Toasts -->
+  <div id="toasts" aria-live="assertive"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

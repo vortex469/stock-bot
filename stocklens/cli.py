@@ -1,0 +1,557 @@
+"""Command-line interface for the stocklens engine.
+
+Usage: ~/stock-analyst/.venv/bin/python -m stocklens <command> [args]
+
+Read-only with respect to markets (no trading). Writes only to its own
+data/charts/reports directories and the local SQLite databases.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+
+def _out(obj) -> None:
+    print(json.dumps(obj, indent=2, default=str))
+
+
+def cmd_quote(args) -> int:
+    from . import data as D
+
+    out: dict = {"yahoo": None, "finnhub": None, "errors": []}
+    try:
+        out["yahoo"] = D.get_quote(args.symbol)
+    except Exception as exc:  # noqa: BLE001
+        out["errors"].append(f"yahoo: {exc}")
+    from .config import finnhub_available
+
+    if finnhub_available():
+        out["finnhub"] = D.finnhub_quote(args.symbol)
+    else:
+        out["errors"].append("finnhub: no API key configured (set STOCKLENS_FINNHUB_KEY or ~/.config/stock-analyst/credentials.json)")
+    _out(out)
+    return 0 if out["yahoo"] else 1
+
+
+def cmd_analyze(args) -> int:
+    from . import data as D
+    from .analysis import find_support_resistance, technical_summary
+    from .indicators import rsi
+    from .patterns import summarize
+
+    hist = D.fetch_history(args.symbol, args.timeframe, args.period)
+    df, meta = hist["df"], hist["meta"]
+    summary = technical_summary(df)
+    levels = find_support_resistance(df)
+    patterns = summarize(df, last_n=args.recent)
+    last_rsi = rsi(df["close"], 14).iloc[-1]
+    from .analysis import detect_divergence
+    from .indicators import macd as _macd
+
+    _mh = _macd(df["close"])["histogram"]
+    divergences = {
+        "rsi": detect_divergence(df["close"], rsi(df["close"], 14), name="rsi"),
+        "macd_histogram": detect_divergence(df["close"], _mh, name="macd_histogram"),
+    }
+    result = {
+        "meta": meta,
+        "summary": summary,
+        "divergences": divergences,
+        "rsi14_last": None if last_rsi != last_rsi else round(float(last_rsi), 2),
+        "support_resistance": levels,
+        "recent_patterns": patterns,
+        "last_bar": {
+            "date": df.index[-1].isoformat(),
+            "open": round(float(df["open"].iloc[-1]), 4),
+            "high": round(float(df["high"].iloc[-1]), 4),
+            "low": round(float(df["low"].iloc[-1]), 4),
+            "close": round(float(df["close"].iloc[-1]), 4),
+            "volume": int(df["volume"].iloc[-1]),
+        },
+        "source": hist["source"],
+        "fetched_at_utc": hist["fetched_at_utc"],
+        "note": "Deterministic analysis of fetched data. No predictions.",
+    }
+    _out(result)
+    return 0
+
+
+def cmd_chart(args) -> int:
+    from . import data as D
+    from .charts import build_chart, save_chart
+
+    hist = D.fetch_history(args.symbol, args.timeframe, args.period)
+    fig = build_chart(
+        hist["df"], hist["meta"],
+        overlays=tuple(args.overlays.split(",")) if args.overlays else ("sma20", "sma50", "sma200", "bb", "vwap"),
+        panes=tuple(args.panes.split(",")) if args.panes else ("rsi", "macd", "stoch"),
+    )
+    path = save_chart(fig, args.symbol, args.timeframe)
+    _out({"chart_html": path, "symbol": args.symbol, "timeframe": args.timeframe})
+    return 0
+
+
+def cmd_news(args) -> int:
+    from . import data as D
+
+    news = D.get_news(args.symbol, limit=args.limit)
+    if not news:
+        _out({"news": [], "note": "No Yahoo news available for this symbol."})
+        return 0
+    _out({"symbol": args.symbol, "source": "yahoo", "news": news})
+    return 0
+
+
+def cmd_earnings(args) -> int:
+    from . import data as D
+
+    out = D.get_earnings(args.symbol)
+    if not any(k for k in out if k not in ("symbol", "source")):
+        out["note"] = "No earnings data available from Yahoo for this symbol."
+    _out(out)
+    return 0
+
+
+def cmd_financials(args) -> int:
+    from . import data as D
+
+    out = D.get_financials(args.symbol, quarterly=args.quarterly)
+    if len(out) <= 3:
+        out["note"] = "No financial statements available from Yahoo for this symbol."
+    _out(out)
+    return 0
+
+
+def cmd_filings(args) -> int:
+    from . import sec
+
+    out = sec.recent_filings(args.symbol, form=args.form, count=args.limit)
+    if out is None:
+        detail = f" Underlying error: {sec.LAST_ERROR}" if sec.LAST_ERROR else ""
+        _out({"error": f"SEC EDGAR has no filings data for '{args.symbol}' (unknown ticker or fetch failure).{detail}"})
+        return 1
+    _out({"symbol": args.symbol, "source": "sec_edgar", "filings": out})
+    return 0
+
+
+def cmd_facts(args) -> int:
+    from . import sec
+
+    out = sec.company_facts(args.symbol)
+    if out is None:
+        detail = f" Underlying error: {sec.LAST_ERROR}" if sec.LAST_ERROR else ""
+        _out({"error": f"No SEC company facts available for '{args.symbol}'.{detail}"})
+        return 1
+    _out(out)
+    return 0
+
+
+def cmd_portfolio(args) -> int:
+    from .portfolio import PortfolioDB
+
+    db = PortfolioDB(args.db)
+    if args.portfolio_cmd == "add":
+        tx_id = db.add_transaction(
+            args.symbol, args.tx_type,
+            quantity=args.quantity, price=args.price, amount=args.amount,
+            date=args.date, fees=args.fees or 0.0, note=args.note or "",
+        )
+        _out({"ok": True, "transaction_id": tx_id})
+        return 0
+    if args.portfolio_cmd == "dividend":
+        per_share = args.per_share if args.per_share is not None else args.amount
+        if not args.symbol or args.date is None or per_share is None:
+            print("error: portfolio dividend needs --symbol, --date and --per-share", file=sys.stderr)
+            return 2
+        dist_id = db.record_dividend(
+            args.symbol, ex_date=args.date, amount_per_share=per_share,
+            dist_type=args.dist_type or "dividend",
+            source=args.source or "manual",
+        )
+        _out({"ok": True, "distribution_id": dist_id, "duplicate": dist_id is None})
+        return 0
+    if args.portfolio_cmd == "list":
+        _out({"transactions": db.trades(args.symbol)})
+        return 0
+    if args.portfolio_cmd == "positions":
+        price_map = None
+        if args.prices:
+            from . import data as D
+
+            price_map = {}
+            for sym in args.prices.split(","):
+                sym = sym.strip().upper()
+                try:
+                    price_map[sym] = D.get_quote(sym).get("last_price")
+                except Exception:
+                    price_map[sym] = None
+        _out({"positions": db.positions(price_map), "totals": db.totals()})
+        return 0
+    if args.portfolio_cmd == "dividends":
+        _out({"dividends": db.dividends(args.symbol), "distributions": db.distribution_history(args.symbol) if args.symbol else []})
+        return 0
+    if args.portfolio_cmd == "import":
+        if not args.file:
+            print("error: portfolio import needs --file CSV_PATH", file=sys.stderr)
+            return 2
+        result = db.import_csv(args.file)
+        _out(result)
+        return 0 if result.get("ok") else 1
+    _out({"error": f"unknown portfolio command '{args.portfolio_cmd}'"})
+    return 2
+
+
+def cmd_dashboard(args) -> int:
+    """Dashboard management: set-password / status / serve."""
+    import os
+
+    from . import config as C
+    from .web import auth as webauth
+
+    if args.dashboard_cmd == "set-password":
+        if args.password_stdin:
+            password = sys.stdin.read().strip()
+        elif args.password_env:
+            password = os.environ.get(args.password_env)
+            if not password:
+                print(f"error: environment variable {args.password_env} is not set",
+                      file=sys.stderr)
+                return 2
+        else:
+            import getpass
+
+            password = getpass.getpass("New dashboard password (min 8 chars): ")
+            confirm = getpass.getpass("Confirm password: ")
+            if password != confirm:
+                print("error: passwords do not match", file=sys.stderr)
+                return 2
+        try:
+            webauth.set_password(password)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        _out({"ok": True, "config_file": str(C.DASHBOARD_CONFIG_FILE)})
+        return 0
+    if args.dashboard_cmd == "status":
+        cfg = webauth.load_dashboard_config()
+        strata = cfg.get("strata", {}) or {}
+        _out({
+            "host": getattr(C, "DASHBOARD_HOST", "127.0.0.1"),
+            "port": getattr(C, "DASHBOARD_PORT", 8730),
+            "password_configured": bool((cfg.get("password") or {}).get("hash")),
+            "config_file": str(C.DASHBOARD_CONFIG_FILE),
+            "strata_base_url": strata.get("base_url", "(default: local Strata endpoint)"),
+            "strata_model": strata.get("model", "(default)"),
+        })
+        return 0
+    if args.dashboard_cmd == "serve":
+        import uvicorn
+
+        from . import config as C
+        from .web.app import create_app
+
+        host = args.host or getattr(C, "DASHBOARD_HOST", "127.0.0.1")
+        port = args.port or getattr(C, "DASHBOARD_PORT", 8730)
+        print(f"StockLens dashboard: http://{host}:{port}  (Ctrl-C to stop)", flush=True)
+        uvicorn.run(create_app(), host=host, port=port, log_level="info")
+        return 0
+    _out({"error": f"unknown dashboard command '{args.dashboard_cmd}'"})
+    return 2
+
+
+def cmd_monitor(args) -> int:
+    """Market-hours monitor: status / once / run."""
+    from . import monitor as M
+
+    if args.monitor_cmd == "status":
+        _out(M.status())
+        return 0
+    if args.monitor_cmd == "once":
+        cfg = M.load_config()
+        state = M.load_state()
+        result = M.refresh_once(cfg, state, limiter=M.RateLimiter())
+        _out({"refreshed": result.get("refreshed", result), "symbols": cfg.symbols})
+        return 0
+    if args.monitor_cmd == "run":
+        M.run_forever()
+        return 0
+    _out({"error": f"unknown monitor command '{args.monitor_cmd}'"})
+    return 2
+
+
+def cmd_screen(args) -> int:
+    from .screener import screen
+
+    symbols = args.symbols.split(",") if args.symbols else []
+    if not symbols and args.watchlist_file:
+        symbols = [s.strip() for s in open(args.watchlist_file).read().split() if s.strip() and not s.startswith("#")]
+    if not symbols:
+        print("error: provide --symbols TICK1,TICK2,... or --watchlist-file FILE", file=sys.stderr)
+        return 2
+    rules = {}
+    for rule in args.rule or []:
+        if ":" not in rule:
+            print(f"error: bad rule '{rule}' (expected key:value)", file=sys.stderr)
+            return 2
+        k, v = rule.split(":", 1)
+        try:
+            rules[k.strip()] = float(v)
+        except ValueError:
+            rules[k.strip()] = v.strip().lower() in ("1", "true", "yes")
+    results = screen(symbols, rules)
+    _out({
+        "screened": len(symbols),
+        "matched": len(results),
+        "rules": rules,
+        "results": [r.__dict__ for r in results],
+        "source_note": "Daily OHLCV via Yahoo Finance; indicators computed locally.",
+    })
+    return 0
+
+
+def cmd_backtest(args) -> int:
+    from . import data as D
+    from .backtest import run_backtest
+
+    hist = D.fetch_history(args.symbol, "1d", args.period)
+    res = run_backtest(
+        hist["df"], strategy=args.strategy, symbol=args.symbol,
+        fast=args.fast, slow=args.slow,
+        buy_threshold=args.buy, sell_threshold=args.sell,
+        commission_bps=args.commission_bps, slippage_bps=args.slippage_bps,
+    )
+    d = res.__dict__.copy()
+    d.pop("equity_curve", None)
+    _out(d)
+    return 0
+
+
+def cmd_alert(args) -> int:
+    from . import alerts as A
+
+    if args.alert_cmd == "add":
+        aid = A.add_alert(args.symbol, args.condition, args.threshold, note=args.note or "")
+        _out({"ok": True, "alert_id": aid})
+        return 0
+    if args.alert_cmd == "list":
+        _out({"alerts": A.list_alerts(active_only=not args.all)})
+        return 0
+    if args.alert_cmd == "remove":
+        _out({"ok": A.delete_alert(args.id)})
+        return 0
+    if args.alert_cmd == "check":
+        fired = A.check_alerts()
+        _out({"fired": fired, "checked_utc": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()})
+        return 0 if not fired else 3  # exit 3 = alerts fired (useful for cron)
+    if args.alert_cmd == "history":
+        _out({"events": A.alert_history(args.id)})
+        return 0
+    print("error: alert command must be add|list|remove|check|history", file=sys.stderr)
+    return 2
+
+
+def cmd_report(args) -> int:
+    from .report import build_report
+
+    symbols = args.symbols.split(",") if args.symbols else None
+    md, path = build_report(symbols=symbols, include_portfolio=not args.no_portfolio, news_per_symbol=args.news)
+    if args.json:
+        _out({"report_path": path, "markdown": md})
+    else:
+        print(md)
+        if path:
+            print(f"\n[saved to {path}]", file=sys.stderr)
+    return 0
+
+
+def cmd_verify(args) -> int:
+    """Installation verification: deps, modules, DBs, optional live fetch."""
+    checks: list[dict] = []
+
+    def check(name, fn):
+        try:
+            detail = fn()
+            checks.append({"check": name, "ok": True, "detail": detail})
+        except Exception as exc:  # noqa: BLE001
+            checks.append({"check": name, "ok": False, "detail": str(exc)[:200]})
+
+    check("python", lambda: sys.version.split()[0])
+    def _mod_version(m: str):
+        mod = __import__(m)
+        v = getattr(mod, "__version__", None)
+        if v is not None:
+            return v
+        try:
+            from importlib.metadata import version as _pkg_version
+
+            for dist in (m, f"{m}-python"):
+                try:
+                    return _pkg_version(dist)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return "imported (version unknown)"
+
+    for mod in ("pandas", "numpy", "yfinance", "plotly", "finnhub"):
+        check(f"import {mod}", lambda m=mod: _mod_version(m))
+    for mod in ("config", "data", "sec", "indicators", "patterns", "analysis",
+                "charts", "portfolio", "screener", "backtest", "alerts", "report"):
+        check(f"module stocklens.{mod}", lambda m=mod: __import__(f"stocklens.{m}", fromlist=["x"]).__name__)
+    from .config import CREDENTIALS_FILE, finnhub_available
+
+    check("finnhub key", lambda: "configured" if finnhub_available() else f"not configured (optional; looked in env + {CREDENTIALS_FILE})")
+    from .portfolio import PortfolioDB
+
+    check("portfolio db init", lambda: (PortfolioDB().init_schema(), "ok")[1])
+    from . import alerts as A
+
+    check("alerts db init", lambda: (A.init_db(), "ok")[1])
+    if not args.offline:
+        from . import data as D
+
+        check("live quote AAPL", lambda: D.get_quote("AAPL").get("last_price"))
+    ok = all(c["ok"] for c in checks)
+    _out({"verification": "PASS" if ok else "FAIL", "checks": checks})
+    return 0 if ok else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="stocklens", description="Local stock analysis engine (read-only; no trading).")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sp = sub.add_parser("quote", help="latest quote snapshot")
+    sp.add_argument("symbol")
+    sp.set_defaults(fn=cmd_quote)
+
+    sp = sub.add_parser("analyze", help="full technical analysis (JSON)")
+    sp.add_argument("symbol")
+    sp.add_argument("--timeframe", default="1d")
+    sp.add_argument("--period", default=None)
+    sp.add_argument("--recent", type=int, default=10, help="how many recent bars to scan for patterns")
+    sp.set_defaults(fn=cmd_analyze)
+
+    sp = sub.add_parser("chart", help="interactive candlestick chart -> HTML")
+    sp.add_argument("symbol")
+    sp.add_argument("--timeframe", default="1d")
+    sp.add_argument("--period", default=None)
+    sp.add_argument("--overlays", default=None, help="csv: sma20,sma50,sma200,bb,vwap,relvol,ema12,ema26")
+    sp.add_argument("--panes", default=None, help="csv: rsi,macd,stoch")
+    sp.set_defaults(fn=cmd_chart)
+
+    sp = sub.add_parser("news", help="recent news headlines")
+    sp.add_argument("symbol")
+    sp.add_argument("--limit", type=int, default=10)
+    sp.set_defaults(fn=cmd_news)
+
+    sp = sub.add_parser("earnings", help="earnings dates + EPS history")
+    sp.add_argument("symbol")
+    sp.set_defaults(fn=cmd_earnings)
+
+    sp = sub.add_parser("financials", help="income statement / balance sheet / cash flow")
+    sp.add_argument("symbol")
+    sp.add_argument("--quarterly", action="store_true")
+    sp.set_defaults(fn=cmd_financials)
+
+    sp = sub.add_parser("filings", help="recent SEC EDGAR filings")
+    sp.add_argument("symbol")
+    sp.add_argument("--form", default=None, help="e.g. 10-Q, 8-K")
+    sp.add_argument("--limit", type=int, default=10)
+    sp.set_defaults(fn=cmd_filings)
+
+    sp = sub.add_parser("facts", help="SEC company facts (key financials)")
+    sp.add_argument("symbol")
+    sp.set_defaults(fn=cmd_facts)
+
+    sp = sub.add_parser("portfolio", help="portfolio database management")
+    sp.add_argument("portfolio_cmd", choices=["add", "dividend", "list", "positions", "dividends", "import"])
+    sp.add_argument("--db", default=None)
+    sp.add_argument("--file", default=None, help="CSV path for 'import'")
+    sp.add_argument("--symbol", default=None)
+    sp.add_argument("--tx-type", dest="tx_type", default=None, choices=["BUY", "SELL", "SPLIT"])
+    sp.add_argument("--quantity", type=float, default=None)
+    sp.add_argument("--price", type=float, default=None)
+    sp.add_argument("--amount", type=float, default=None)
+    sp.add_argument("--per-share", dest="per_share", type=float, default=None)
+    sp.add_argument("--dist-type", dest="dist_type", default=None, choices=["dividend", "return_of_capital", "unknown"])
+    sp.add_argument("--source", default=None)
+    sp.add_argument("--date", default=None)
+    sp.add_argument("--fees", type=float, default=None)
+    sp.add_argument("--note", default=None)
+    sp.add_argument("--prices", default=None, help="csv of symbols to fetch live prices for positions valuation")
+    sp.set_defaults(fn=cmd_portfolio)
+
+    sp = sub.add_parser("screen", help="screen symbols with rules like rsi_below:35")
+    sp.add_argument("--symbols", default=None)
+    sp.add_argument("--watchlist-file", default=None)
+    sp.add_argument("--rule", action="append", help="key:value, repeatable")
+    sp.set_defaults(fn=cmd_screen)
+
+    sp = sub.add_parser("backtest", help="backtest sma_cross or rsi_reversion on daily data")
+    sp.add_argument("symbol")
+    sp.add_argument("--strategy", default="sma_cross", choices=["sma_cross", "rsi_reversion"])
+    sp.add_argument("--period", default="5y")
+    sp.add_argument("--fast", type=int, default=50)
+    sp.add_argument("--slow", type=int, default=200)
+    sp.add_argument("--buy", type=float, default=30.0)
+    sp.add_argument("--sell", type=float, default=70.0)
+    sp.add_argument("--commission-bps", dest="commission_bps", type=float, default=0.0)
+    sp.add_argument("--slippage-bps", dest="slippage_bps", type=float, default=0.0)
+    sp.set_defaults(fn=cmd_backtest)
+
+    sp = sub.add_parser("alert", help="price/indicator alerts")
+    sp.add_argument("alert_cmd", choices=["add", "list", "remove", "check", "history"])
+    sp.add_argument("--symbol", default=None)
+    sp.add_argument("--condition", default=None)
+    sp.add_argument("--threshold", type=float, default=None)
+    sp.add_argument("--note", default=None)
+    sp.add_argument("--id", type=int, default=None)
+    sp.add_argument("--all", action="store_true")
+    sp.set_defaults(fn=cmd_alert)
+
+    sp = sub.add_parser("report", help="generate the market report (markdown)")
+    sp.add_argument("--symbols", default=None, help="csv; portfolio symbols added automatically")
+    sp.add_argument("--no-portfolio", action="store_true")
+    sp.add_argument("--news", type=int, default=3)
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_report)
+
+    sp = sub.add_parser("verify", help="installation verification")
+    sp.add_argument("--offline", action="store_true", help="skip the live-quote check")
+    sp.set_defaults(fn=cmd_verify)
+
+    sp = sub.add_parser("dashboard", help="web dashboard: set-password | status | serve")
+    sp.add_argument("dashboard_cmd", choices=["set-password", "status", "serve"])
+    sp.add_argument("--host", default=None, help="bind address (default from config)")
+    sp.add_argument("--port", type=int, default=None, help="bind port (default from config)")
+    sp.add_argument("--password-env", dest="password_env", default=None,
+                    help="read the new password from this environment variable instead of prompting")
+    sp.add_argument("--password-stdin", dest="password_stdin", action="store_true",
+                    help="read the new password from stdin (avoids shell history/argv exposure)")
+    sp.set_defaults(fn=cmd_dashboard)
+
+    sp = sub.add_parser("monitor", help="market-hours monitor: status | once | run")
+    sp.add_argument("monitor_cmd", choices=["status", "once", "run"])
+    sp.set_defaults(fn=cmd_monitor)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    import logging
+
+    # yfinance logs provider 404s (e.g. no fundamentals for ETFs) at ERROR level;
+    # the CLI reports those as structured "n/a" results instead, so quiet it.
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+    args = build_parser().parse_args(argv)
+    try:
+        return args.fn(args)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

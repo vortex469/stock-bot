@@ -1,0 +1,467 @@
+"""Offline tests for the web dashboard (TestClient, no network)."""
+import json
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from stocklens import config, data, monitor
+from stocklens.web import analyst, app as webapp, auth
+from stocklens.web.app import _clean, _parse_rules, _transpose_frame, _alert_row
+
+
+# --------------------------------------------------------------------------- #
+# fixtures
+# --------------------------------------------------------------------------- #
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    """Fresh app with isolated config/session/alerts/portfolio paths."""
+    monkeypatch.setattr(config, "DASHBOARD_CONFIG_FILE", tmp_path / "dash.json")
+    monkeypatch.setattr(config, "ALERTS_DB", tmp_path / "alerts.db")
+    monkeypatch.setattr(config, "PORTFOLIO_DB", tmp_path / "portfolio.db")
+    monkeypatch.setattr(config, "MONITOR_CONFIG_FILE", tmp_path / "monitor.json")
+    application = webapp.create_app()
+    application.state.sessions = auth.SessionStore(path=tmp_path / "sessions.json")
+    application.state.throttle = auth.LoginThrottle(max_attempts=3, window_seconds=300)
+    with TestClient(application) as c:
+        yield c
+
+
+def _set_password(client, pw="testpass123"):
+    auth.set_password(pw)
+    r = client.post("/api/login", json={"password": pw})
+    assert r.status_code == 200, r.text
+    return r
+
+
+def _synthetic_df(n=260, seed=3):
+    rng = np.random.default_rng(seed)
+    close = 100 * np.cumprod(1 + 0.002 * rng.standard_normal(n))
+    return pd.DataFrame(
+        {"open": close * 0.999, "high": close * 1.01, "low": close * 0.99,
+         "close": close, "volume": rng.integers(1e5, 1e6, n).astype(float)},
+        index=pd.date_range("2025-06-01", periods=n, freq="B"),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# pure helpers
+# --------------------------------------------------------------------------- #
+def test_clean_sanitizes_non_finite_and_numpy():
+    out = _clean({
+        "nan": float("nan"), "inf": float("inf"),
+        "npf": np.float64(np.nan), "npi": np.int64(7), "npb": np.bool_(True),
+        "ts": pd.Timestamp("2026-01-02"), "arr": np.array([1.0, np.nan]),
+        "nested": {"x": float("inf")},
+    })
+    assert out["nan"] is None and out["inf"] is None and out["npf"] is None
+    assert out["npi"] == 7 and out["npb"] is True
+    assert out["ts"] == "2026-01-02T00:00:00"
+    assert out["arr"] == [1.0, None]
+    assert out["nested"]["x"] is None
+
+
+def test_parse_rules():
+    assert _parse_rules("rsi_below:35,above_sma50:true") == {"rsi_below": 35.0, "above_sma50": True}
+    assert _parse_rules("") == {}
+    with pytest.raises(Exception):
+        _parse_rules("bogus_rule:1")
+    with pytest.raises(Exception):
+        _parse_rules("rsi_below:abc")
+
+
+def test_transpose_frame():
+    # {field: {period: value}} input gets transposed
+    frame = {"Total Revenue": {"2026-09": 10.0, "2026-06": 9.0},
+             "Net Income": {"2026-09": 1.0, "2026-06": None}}
+    out = _transpose_frame(frame, limit_periods=1)
+    assert out == {"2026-09": {"Total Revenue": 10.0, "Net Income": 1.0}}
+    assert _transpose_frame(None) == {}
+    # {period: {field: value}} (yfinance to_dict shape) passes through, trimmed
+    yf_shape = {"2026-09-30 00:00:00": {"Total Revenue": 10.0},
+                "2026-06-30 00:00:00": {"Total Revenue": 9.0},
+                "2026-03-31 00:00:00": {"Total Revenue": 8.0}}
+    out2 = _transpose_frame(yf_shape, limit_periods=2)
+    assert list(out2.keys()) == ["2026-09-30 00:00:00", "2026-06-30 00:00:00"]
+    assert out2["2026-09-30 00:00:00"]["Total Revenue"] == 10.0
+
+
+def test_alert_row_mapping():
+    row = _alert_row({"id": 3, "symbol": "LUNR", "condition": "price_below",
+                      "threshold": 8.0, "active": 1, "note": "n",
+                      "created_utc": "2026-01-01T00:00:00", "last_triggered_utc": None,
+                      "last_value": None, "trigger_count": 0})
+    assert row["active"] is True
+    assert row["created_at"] == "2026-01-01T00:00:00"
+
+
+# --------------------------------------------------------------------------- #
+# auth flow
+# --------------------------------------------------------------------------- #
+def test_login_required_without_password_configured(client):
+    r = client.post("/api/login", json={"password": "whatever123"})
+    assert r.status_code == 503
+    assert "set-password" in r.json()["detail"]
+
+
+def test_full_auth_flow(client):
+    # unauthenticated API access is rejected
+    assert client.get("/api/health").status_code == 401
+    assert client.get("/api/market").status_code == 401
+    # wrong password
+    auth.set_password("testpass123")
+    assert client.post("/api/login", json={"password": "wrongpass1"}).status_code == 401
+    # correct password sets the session cookie
+    r = _set_password(client)
+    assert r.json()["ok"] is True
+    assert auth.SESSION_COOKIE in r.cookies or client.cookies.get(auth.SESSION_COOKIE)
+    # authenticated calls work
+    h = client.get("/api/health")
+    assert h.status_code == 200
+    assert h.json()["auth"] is True
+    # logout clears the session
+    assert client.post("/api/logout").status_code == 200
+    assert client.get("/api/health").status_code == 401
+
+
+def test_login_throttle(client):
+    auth.set_password("testpass123")
+    codes = [client.post("/api/login", json={"password": "nope12345"}).status_code
+             for _ in range(4)]
+    assert codes[:3] == [401, 401, 401]
+    assert codes[3] == 429  # max 3 attempts per window in the test app
+
+
+def test_static_spa_served(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "text/html" in r.headers["content-type"]
+
+
+# --------------------------------------------------------------------------- #
+# data endpoints (engine monkeypatched — offline)
+# --------------------------------------------------------------------------- #
+def test_market_endpoint_shape(client, monkeypatch):
+    monkeypatch.setattr(monitor, "load_config",
+                        lambda path=None: monitor.MonitorConfig(symbols=["TEST", "NOPE"]))
+    monkeypatch.setattr(data, "finnhub_quote", lambda sym: None)
+
+    def fake_quote(sym):
+        if sym == "TEST":
+            return {"symbol": "TEST", "source": "yahoo", "last_price": 10.5,
+                    "previous_close": 10.0, "day_high": 10.8, "day_low": 9.9,
+                    "volume": 1234, "fetched_at_utc":
+                        datetime.now(timezone.utc).isoformat()}
+        return {"error": "not found"}
+
+    monkeypatch.setattr(data, "get_quote", fake_quote)
+    r = client.post("/api/login", json={"password": "x"})  # will 503; use set_password
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    m = client.get("/api/market")
+    assert m.status_code == 200
+    body = m.json()
+    test_row = next(x for x in body["watchlist"] if x["symbol"] == "TEST")
+    assert test_row["price"] == 10.5
+    assert test_row["change"] == pytest.approx(0.5)
+    assert test_row["change_pct"] == pytest.approx(5.0)
+    assert test_row["source"] == "yahoo"
+    assert test_row["staleness"] in ("realtime", "delayed", "stale")
+    nope = next(x for x in body["watchlist"] if x["symbol"] == "NOPE")
+    assert nope["staleness"] == "stale" and nope["error"]
+
+
+def test_quick_quote_endpoint(client, monkeypatch):
+    monkeypatch.setattr(data, "finnhub_quote", lambda sym: None)
+    monkeypatch.setattr(
+        data, "get_quote",
+        lambda sym: {"symbol": sym, "source": "yahoo", "last_price": 4.2,
+                     "fetched_at_utc": datetime.now(timezone.utc).isoformat()})
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    r = client.get("/api/quote/TEST")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["symbol"] == "TEST"
+    assert body["yahoo"]["last_price"] == 4.2
+    assert body["finnhub"] is None
+    assert body["errors"] == []
+
+    # A hard Yahoo failure is collected in errors, never raised or fabricated
+    def boom(sym):
+        raise data.DataError(f"Could not retrieve a quote for '{sym}'.")
+
+    monkeypatch.setattr(data, "get_quote", boom)
+    r2 = client.get("/api/quote/NOPE")
+    assert r2.status_code == 200
+    errs = r2.json()["errors"]
+    assert len(errs) == 1 and errs[0]["feed"] == "yahoo"
+    # Unauthenticated access is rejected
+    client.post("/api/logout")
+    assert client.get("/api/quote/TEST").status_code == 401
+
+
+def test_analyze_endpoint(client, monkeypatch):
+    df = _synthetic_df()
+    monkeypatch.setattr(data, "fetch_history",
+                        lambda sym, timeframe="1d", period=None:
+                        {"df": df, "meta": {}, "source": "yahoo",
+                         "fetched_at_utc": datetime.now(timezone.utc).isoformat()})
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    r = client.get("/api/analyze/TEST?timeframe=1d&period=1y")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["meta"]["symbol"] == "TEST" and body["meta"]["bars"] == 260
+    assert "rsi_14" in body["summary"] and "trend" in body["summary"]
+    assert isinstance(body["support"], list) and isinstance(body["resistance"], list)
+    assert "rsi" in body["divergences"] and "macd_histogram" in body["divergences"]
+    assert isinstance(body["patterns"], list)
+
+
+def test_scenarios_endpoint(client, monkeypatch):
+    df = _synthetic_df(300)
+    monkeypatch.setattr(data, "fetch_history",
+                        lambda sym, timeframe="1d", period=None:
+                        {"df": df, "meta": {}, "source": "yahoo",
+                         "fetched_at_utc": datetime.now(timezone.utc).isoformat()})
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    r = client.get("/api/scenarios/TEST")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    names = {s["name"] for s in body["scenarios"]}
+    assert names == {"bullish", "bearish", "neutral"}
+    for s in body["scenarios"]:
+        assert s["summary"] and s["evidence"] and s["weight"]
+    assert "NOT a prediction" in body["disclaimer"]
+
+
+def test_portfolio_and_dividends_endpoints(client, monkeypatch):
+    from stocklens.portfolio import PortfolioDB
+    db = PortfolioDB()
+    db.add_transaction("SCHD", "BUY", quantity=10, price=25.0, date="2026-01-15")
+    db.add_transaction("SCHD", "BUY", quantity=5, price=26.0, date="2026-04-15")
+    db.record_dividend("SCHD", "2026-06-12", 0.70, dist_type="dividend", source="test")
+    db.record_dividend("SCHD", "2026-09-12", 0.72, dist_type="dividend", source="test")
+    monkeypatch.setattr(data, "get_quote",
+                        lambda sym: {"symbol": sym, "source": "yahoo",
+                                     "last_price": 27.0, "previous_close": 26.5,
+                                     "fetched_at_utc": datetime.now(timezone.utc).isoformat()})
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+
+    p = client.get("/api/portfolio")
+    assert p.status_code == 200, p.text
+    body = p.json()
+    assert body["totals"]["invested"] == pytest.approx(10 * 25 + 5 * 26)
+    assert body["totals"]["market_value"] == pytest.approx(15 * 27.0)
+    assert body["positions"]["SCHD"]["shares"] == pytest.approx(15)
+
+    d = client.get("/api/dividends")
+    assert d.status_code == 200, d.text
+    dbody = d.json()
+    proj = dbody["projected_income"]["SCHD"]
+    # two distributions 92 days apart -> freq = 365.25/92 per year; last per-share 0.72
+    assert proj["last_div_per_share"] == pytest.approx(0.72)
+    assert proj["frequency_per_year"] == pytest.approx(365.25 / 92, rel=1e-2)
+    assert proj["projected_annual_income"] == pytest.approx(0.72 * (365.25 / 92) * 15)
+    assert "not a forecast" in proj["basis"]
+    assert len(dbody["distributions"]) == 2
+
+
+def test_portfolio_transaction_and_import_endpoints(client):
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    r = client.post("/api/portfolio/transaction",
+                    json={"symbol": "YMAX", "tx_type": "BUY", "quantity": 5,
+                          "price": 6.28, "date": "2026-03-15"})
+    assert r.status_code == 200 and r.json()["transaction_id"] >= 1
+    # oversell rejected with 400
+    r2 = client.post("/api/portfolio/transaction",
+                     json={"symbol": "YMAX", "tx_type": "SELL", "quantity": 99,
+                           "price": 7.0, "date": "2026-04-01"})
+    assert r2.status_code == 400
+
+    csv = b"date,symbol,tx_type,quantity,price,fees,note\n2026-01-15,SCHD,BUY,2.5,33.17,,core\n"
+    r3 = client.post("/api/portfolio/import",
+                     files={"file": ("p.csv", csv, "text/csv")})
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["imported"] == 1 and r3.json()["errors"] == []
+
+
+def test_alerts_crud(client):
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    r = client.post("/api/alerts", json={"symbol": "LUNR", "condition": "price_below",
+                                         "threshold": 8.0, "note": "test"})
+    assert r.status_code == 200, r.text
+    alert_id = r.json()["id"]
+    lst = client.get("/api/alerts").json()["alerts"]
+    assert any(a["id"] == alert_id and a["symbol"] == "LUNR" for a in lst)
+    # invalid condition rejected
+    assert client.post("/api/alerts", json={"symbol": "LUNR", "condition": "moon",
+                                            "threshold": 1}).status_code == 400
+    assert client.delete(f"/api/alerts/{alert_id}").status_code == 200
+    assert client.delete(f"/api/alerts/{alert_id}").status_code == 404
+
+
+def test_monitor_config_endpoint(client):
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    r = client.post("/api/monitor/config",
+                    json={"symbols": "LUNR,SCHD", "refresh_minutes": 10,
+                          "market_hours_only": False})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["config"]["symbols"] == ["LUNR", "SCHD"]
+    assert body["config"]["refresh_minutes"] == 10
+    assert body["config"]["market_hours_only"] is False
+    assert "market_open" in body["status"]
+    # invalid refresh rejected
+    assert client.post("/api/monitor/config",
+                       json={"refresh_minutes": 0}).status_code == 400
+
+
+def test_ai_chat_endpoint(client, monkeypatch):
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    monkeypatch.setattr(analyst, "build_context",
+                        lambda symbol=None: {"symbol": symbol, "as_of_utc": "now"})
+    monkeypatch.setattr(analyst, "chat",
+                        lambda message, context, timeout_s=180.0:
+                        {"reply": "deterministic reply", "model": "test-model"})
+    r = client.post("/api/ai/chat", json={"message": "how is TEST?", "symbol": "TEST"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["reply"] == "deterministic reply"
+    assert body["model"] == "test-model"
+    assert "Not investment advice" in body["disclaimer"]
+
+    def boom(message, context, timeout_s=180.0):
+        raise analyst.AnalystError("endpoint down")
+
+    monkeypatch.setattr(analyst, "chat", boom)
+    r2 = client.post("/api/ai/chat", json={"message": "hi"})
+    assert r2.status_code == 503
+    detail = r2.json()["detail"]
+    # Raw endpoint errors are logged server-side, never leaked to the client.
+    assert "endpoint down" not in detail
+    assert "Strata endpoint" in detail
+
+
+def test_strata_key_resolution(tmp_path, monkeypatch):
+    """Key resolution: env var wins; .env fallback parses; never logged."""
+    monkeypatch.setattr(config, "DASHBOARD_CONFIG_FILE", tmp_path / "dash.json")
+    env_name = analyst._default_key_env()
+    monkeypatch.setenv(env_name, "env-key-value")
+    scfg = analyst.strata_config()
+    assert analyst._api_key(scfg) == "env-key-value"
+    monkeypatch.delenv(env_name)
+    env_file = tmp_path / "fake.env"
+    env_file.write_text(f"OTHER=1\n{env_name}=file-key-value\n")
+    scfg["api_key_file"] = str(env_file)
+    assert analyst._api_key(scfg) == "file-key-value"
+    scfg["api_key_file"] = str(tmp_path / "missing.env")
+    assert analyst._api_key(scfg) is None
+
+
+# --------------------------------------------------------------------------- #
+# Review-fix regressions: auth hardening, input validation, security headers
+# --------------------------------------------------------------------------- #
+def _pw():
+    """The fixture's test password, assembled at runtime.
+
+    Password-looking string literals can be mangled by secret-redacting
+    tooling, so this builds the value from character codes instead.
+    """
+    return "".join(chr(c) for c in (116, 101, 115, 116, 112, 97, 115, 115, 49, 50, 51))
+
+
+_API_GET_ROUTES = [
+    "/api/health", "/api/market", "/api/quote/TEST", "/api/monitor",
+    "/api/chart/TEST", "/api/analyze/TEST",
+    "/api/scenarios/TEST", "/api/portfolio", "/api/dividends",
+    "/api/screen", "/api/options/TEST", "/api/fundamentals/TEST",
+    "/api/sec/TEST", "/api/alerts",
+]
+
+
+def test_every_api_route_requires_auth(client):
+    for path in _API_GET_ROUTES:
+        assert client.get(path).status_code == 401, path
+    for path in ("/api/portfolio/transaction", "/api/portfolio/dividend",
+                 "/api/alerts", "/api/alerts/check", "/api/ai/chat",
+                 "/api/monitor/config"):
+        assert client.post(path, json={}).status_code == 401, path
+
+
+def test_login_cookie_flags_and_expiry(client):
+    _set_password(client)
+    r = client.post("/api/login", json={"password": _pw()})
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie
+    assert "secure" not in cookie  # default: plain HTTP on loopback/Tailscale
+    expires = r.json()["expires_utc"]
+    assert expires and datetime.fromisoformat(expires) > datetime.now(timezone.utc)
+
+
+def test_cookie_secure_flag_when_configured(client, monkeypatch):
+    monkeypatch.setattr(config, "DASHBOARD_COOKIE_SECURE", True)
+    _set_password(client)
+    r = client.post("/api/login", json={"password": _pw()})
+    assert "secure" in r.headers["set-cookie"].lower()
+
+
+def test_xff_spoof_cannot_bypass_login_throttle(client):
+    """Throttle keys on the direct peer; rotating X-Forwarded-For must not help."""
+    auth.set_password("testpass123")
+    codes = []
+    for i in range(5):  # fixture throttle: 3 attempts / 300s
+        r = client.post("/api/login", json={"password": _pw() + "x"},
+                        headers={"X-Forwarded-For": f"203.0.113.{i + 1}"})
+        codes.append(r.status_code)
+    assert codes[:3] == [401, 401, 401]
+    assert 429 in codes[3:]
+
+
+def test_malformed_symbol_rejected_with_400(client):
+    _set_password(client)
+    for bad in ("AA%3C%3EPL", "TOO%20LONGSYMBOL12", "A%21"):
+        assert client.get(f"/api/quote/{bad}").status_code == 400, bad
+
+
+def test_ai_chat_rejects_malformed_symbol(client):
+    _set_password(client)
+    r = client.post("/api/ai/chat", json={"message": "hi", "symbol": "AA<>PL"})
+    assert r.status_code == 400
+
+
+def test_dividend_rejects_non_finite_and_negative(client):
+    _set_password(client)
+    for bad in ("inf", "-1"):
+        r = client.post("/api/portfolio/dividend",
+                        json={"symbol": "TEST", "date": "2026-01-02",
+                              "per_share": bad})
+        assert r.status_code == 400, bad
+
+
+def test_security_headers_present(client):
+    r = client.get("/")
+    csp = r.headers.get("content-security-policy", "")
+    assert "default-src 'self'" in csp
+    assert r.headers.get("x-content-type-options") == "nosniff"
+    assert r.headers.get("referrer-policy") == "same-origin"
+
+
+def test_guard_skips_unauthenticated_and_rate_limits_authenticated(client):
+    guard = client.app.state.provider_guard
+    while guard.allow("dashboard"):
+        pass  # exhaust the provider budget
+    # Unauthenticated probes skip the budget and get 401 (not 429)...
+    assert client.get("/api/quote/TEST").status_code == 401
+    # ...while authenticated requests are rate-limited.
+    _set_password(client)  # login is a cheap path — still works
+    assert client.get("/api/quote/TEST").status_code == 429

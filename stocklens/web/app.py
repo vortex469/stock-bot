@@ -1,0 +1,931 @@
+"""StockLens Mission Control — FastAPI application factory.
+
+Thin authenticated shell over the existing StockLens engine (requirement 3):
+every number served here is computed by ``stocklens.data`` / ``analysis`` /
+``indicators`` / ``portfolio`` / ``options`` / ``screener`` / ``alerts`` /
+``monitor`` / ``scenarios`` — the web layer only serializes, maps field names
+and enforces auth + provider rate limits. No LLM in any math path; the Strata
+model only interprets deterministic context (see ``analyst.py``).
+
+Routes match the static SPA in ``web/static/app.js`` exactly.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import re
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from stocklens import (alerts, analysis, charts, config, data, monitor,
+                       options, scenarios, screener, sec, __version__)
+from stocklens.portfolio import PortfolioDB
+from stocklens.web import analyst, auth
+from stocklens.web.auth import require_session
+
+# How many provider-backed endpoints may fire per window (Yahoo politeness +
+# the documented 429s observed on query1.finance.yahoo.com).
+_PROVIDER_WINDOW_SECONDS = 30
+_PROVIDER_MAX_CALLS = 14
+
+_TIMEFRAMES = {"1m", "5m", "15m", "1h", "1d", "1w"}
+
+
+# --------------------------------------------------------------------------- #
+# JSON sanitization: NaN/Inf -> null, numpy -> python, datetimes -> ISO
+# --------------------------------------------------------------------------- #
+def _clean(obj):
+    if obj is None or isinstance(obj, (bool, str, int)):
+        return obj
+    if isinstance(obj, float):
+        return None if (math.isnan(obj) or math.isinf(obj)) else obj
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        f = float(obj)
+        return None if (math.isnan(f) or math.isinf(f)) else f
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.ndarray):
+        return [_clean(v) for v in obj.tolist()]
+    if isinstance(obj, pd.Timestamp):
+        return obj.isoformat()
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    if isinstance(obj, dict):
+        return {str(k): _clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_clean(v) for v in obj]
+    if hasattr(obj, "isoformat"):
+        try:
+            return obj.isoformat()
+        except Exception:
+            pass
+    return str(obj)
+
+
+def _json(payload) -> JSONResponse:
+    return JSONResponse(content=_clean(payload))
+
+
+def _now_utc() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _err(msg: str, status: int = 400) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"detail": msg})
+
+
+# --------------------------------------------------------------------------- #
+# Provider rate limiter (shared across heavy endpoints)
+# --------------------------------------------------------------------------- #
+class _ProviderGuard(BaseHTTPMiddleware):
+    """/api/* provider budget guard.
+
+    Cheap local paths skip the guard. Unauthenticated requests also skip it
+    (the route dependency returns 401 anyway) so anonymous probes cannot drain
+    the provider budget. DELETE is exempted only for the known local-DB path
+    (alert deletion) — never as a blanket method exemption.
+    """
+
+    _CHEAP_PATHS = frozenset({
+        "/api/login", "/api/logout", "/api/health",
+        "/api/monitor", "/api/monitor/config",
+    })
+    _CHEAP_DELETE = re.compile(r"^/api/alerts/\d+$")
+
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        if (not path.startswith("/api/") or path in self._CHEAP_PATHS
+                or self._CHEAP_DELETE.match(path)):
+            return await call_next(request)
+        sessions = getattr(request.app.state, "sessions", None)
+        if sessions is None or not sessions.validate(
+                request.cookies.get(auth.SESSION_COOKIE)):
+            return await call_next(request)  # unauthenticated: route returns 401
+        guard: monitor.RateLimiter = request.app.state.provider_guard
+        if not guard.allow("dashboard"):
+            return _err("provider rate limit reached — try again shortly "
+                        f"({_PROVIDER_MAX_CALLS} data calls / {_PROVIDER_WINDOW_SECONDS}s)",
+                        status=429)
+        return await call_next(request)
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+def _symbol(path_value: str) -> str:
+    """Validate a ticker coming from a URL path or query parameter.
+
+    Rejects anything that is not 1-12 letters/digits/dot/dash. Silently
+    stripping characters would turn e.g. ``AA<>PL`` into ``AAPL`` and query
+    an unintended ticker, so any sanitization that changes the input is a 400.
+    """
+    raw = str(path_value)
+    sym = re.sub(r"[^A-Za-z0-9.\-]", "", raw).upper()
+    if not sym or sym != raw.upper() or len(sym) > 12:
+        raise HTTPException(status_code=400,
+                            detail="invalid symbol: use 1-12 letters/digits (e.g. AAPL)")
+    return sym
+
+
+def _history(sym: str, timeframe: str, period: str) -> dict:
+    if timeframe not in _TIMEFRAMES:
+        raise HTTPException(status_code=400, detail=f"timeframe must be one of {sorted(_TIMEFRAMES)}")
+    try:
+        return data.fetch_history(sym, timeframe=timeframe, period=period or None)
+    except Exception as exc:  # noqa: BLE001 — surface as 502 with detail
+        raise HTTPException(status_code=502, detail=f"{type(exc).__name__}: {exc}")
+
+
+def _price_map(symbols: list[str]) -> dict[str, float]:
+    """Best-effort current prices; missing symbols are simply absent."""
+    out: dict[str, float] = {}
+    for sym in symbols:
+        try:
+            q = data.get_quote(sym)
+            if q and not q.get("error") and q.get("last_price") is not None:
+                out[sym] = float(q["last_price"])
+        except Exception:
+            continue
+    return out
+
+
+def _market_row(sym: str, market_open: bool) -> dict:
+    """One watchlist row: Finnhub primary when keyed, Yahoo fallback, with an
+    explicit realtime/delayed/stale label (requirement 1)."""
+    row: dict = {"symbol": sym}
+    fh = None
+    try:
+        fh = data.finnhub_quote(sym)
+    except Exception:
+        fh = None
+    q = None
+    qerr = None
+    try:
+        q = data.get_quote(sym)
+        if q and q.get("error"):
+            qerr = q["error"]
+            q = None
+    except Exception as exc:
+        qerr = f"{type(exc).__name__}: {exc}"
+
+    if fh and fh.get("price") is not None:
+        row.update({
+            "price": fh["price"],
+            "change": fh.get("change"),
+            "change_pct": fh.get("change_pct"),
+            "day_low": fh.get("low"),
+            "day_high": fh.get("high"),
+            "volume": (q or {}).get("volume"),
+            "source": "finnhub",
+            "fetched_at_utc": fh.get("fetched_at_utc"),
+            "staleness": monitor.classify_staleness("finnhub", fh.get("fetched_at_utc"), market_open),
+        })
+        return row
+    if q:
+        prev = q.get("previous_close")
+        last = q.get("last_price")
+        change = pct = None
+        if last is not None and prev:
+            change = last - prev
+            pct = change / prev * 100.0
+        row.update({
+            "price": last,
+            "change": change,
+            "change_pct": pct,
+            "day_low": q.get("day_low"),
+            "day_high": q.get("day_high"),
+            "volume": q.get("volume"),
+            "source": "yahoo",
+            "fetched_at_utc": q.get("fetched_at_utc"),
+            "staleness": monitor.classify_staleness("yahoo", q.get("fetched_at_utc"), market_open),
+        })
+        return row
+    row.update({"price": None, "change": None, "change_pct": None,
+                "day_low": None, "day_high": None, "volume": None,
+                "source": None, "fetched_at_utc": None, "staleness": "stale",
+                "error": qerr or "no data"})
+    return row
+
+
+def _parse_rules(rules: str) -> dict:
+    """'rsi_below:35,above_sma50:true' -> {'rsi_below': 35.0, 'above_sma50': True}."""
+    out: dict = {}
+    for part in (rules or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            raise HTTPException(status_code=400, detail=f"bad rule {part!r} (expected key:value)")
+        key, _, val = part.partition(":")
+        key = key.strip().lower()
+        val = val.strip().lower()
+        if val in ("true", "false"):
+            out[key] = val == "true"
+        else:
+            try:
+                out[key] = float(val)
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"bad rule {part!r} (value must be a number or true/false)")
+    known = {"rsi_above", "rsi_below", "price_above", "price_below",
+             "change_pct_above", "change_pct_below", "relvol_above", "relvol_below",
+             "above_sma50", "below_sma50", "golden_cross", "death_cross"}
+    unknown = set(out) - known
+    if unknown:
+        raise HTTPException(status_code=400,
+                            detail=f"unknown rule keys {sorted(unknown)}; available: {sorted(known)}")
+    return out
+
+
+def _project_income(db: PortfolioDB, positions: dict, prices: dict) -> dict:
+    """Deterministic dividend projection from distribution HISTORY only.
+
+    Assumption (always stated): next-12-month income = latest per-share
+    distribution x frequency x shares held. Frequency = 365.25 / median
+    ex-date interval when >= 2 distributions exist, else 4 (quarterly).
+    This is an extrapolation of past payments, NOT a forecast or a company
+    commitment — surfaced as ``basis`` on every row.
+    """
+    out: dict = {}
+    for sym, pos in sorted(positions.items()):
+        shares = pos.get("shares") or 0.0
+        dists = db.distributions(sym)
+        if shares <= 0 or not dists:
+            continue
+        per_share = float(dists[-1]["amount_per_share"])
+        ex_dates = []
+        for d in dists:
+            try:
+                ex_dates.append(datetime.fromisoformat(str(d["ex_date"])).date())
+            except (ValueError, KeyError):
+                continue
+        if len(ex_dates) >= 2:
+            gaps = [(b - a).days for a, b in zip(ex_dates, ex_dates[1:]) if (b - a).days > 0]
+            if gaps:
+                gaps.sort()
+                median_gap = gaps[len(gaps) // 2]
+                freq = 365.25 / median_gap if median_gap > 0 else 4.0
+                freq_note = f"median interval {median_gap} days"
+            else:
+                freq, freq_note = 4.0, "assumed quarterly (no usable intervals)"
+        else:
+            freq, freq_note = 4.0, "assumed quarterly (single distribution)"
+        projected = per_share * freq * shares
+        price = prices.get(sym)
+        mv = pos.get("market_value")
+        if mv is None and price:
+            mv = shares * price
+        yield_pct = (projected / mv * 100.0) if mv else None
+        out[sym] = {
+            "shares": shares,
+            "last_div_per_share": per_share,
+            "last_ex_date": str(dists[-1]["ex_date"]),
+            "frequency_per_year": round(freq, 2),
+            "projected_annual_income": projected,
+            "yield_pct": yield_pct,
+            "basis": (f"latest distribution ${per_share:.4f}/share on {dists[-1]['ex_date']} "
+                      f"x {shares:g} shares x {freq:.2f}/yr ({freq_note}). "
+                      "Historical extrapolation — not a forecast."),
+        }
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# App factory
+# --------------------------------------------------------------------------- #
+def create_app() -> FastAPI:
+    app = FastAPI(title="StockLens Mission Control", version=__version__,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(_ProviderGuard)
+    app.state.sessions = auth.SessionStore()
+    app.state.throttle = auth.LoginThrottle()
+    app.state.provider_guard = monitor.RateLimiter(
+        {"dashboard": (_PROVIDER_MAX_CALLS / _PROVIDER_WINDOW_SECONDS,
+                       _PROVIDER_MAX_CALLS)})
+
+    # ------------------------------ auth ---------------------------------- #
+    @app.post("/api/login")
+    def login(request: Request, payload: dict = Body(...)):
+        ip = auth.client_ip(request)
+        allowed, retry = app.state.throttle.check(ip)
+        if not allowed:
+            return _err(f"too many login attempts — retry in {retry}s", status=429)
+        if not auth.password_configured():
+            return _err("dashboard password not configured — run: "
+                        "stocklens dashboard set-password", status=503)
+        password = str(payload.get("password") or "")
+        if not auth._verify_login_password(password):
+            app.state.throttle.record_failure(ip)
+            return _err("invalid password", status=401)
+        app.state.throttle.reset(ip)
+        token = app.state.sessions.create(ip)
+        max_age = int(config.SESSION_TTL_HOURS * 3600)
+        expires_utc = (datetime.now(timezone.utc)
+                       + timedelta(seconds=max_age)).isoformat(timespec="seconds")
+        resp = _json({"ok": True, "expires_utc": expires_utc})
+        resp.set_cookie(auth.SESSION_COOKIE, token, max_age=max_age,
+                        httponly=True, samesite="lax", path="/",
+                        secure=bool(config.DASHBOARD_COOKIE_SECURE))
+        return resp
+
+    @app.post("/api/logout")
+    def logout(request: Request):
+        token = request.cookies.get(auth.SESSION_COOKIE)
+        app.state.sessions.revoke(token)
+        resp = _json({"ok": True})
+        resp.delete_cookie(auth.SESSION_COOKIE, path="/")
+        return resp
+
+    # ------------------------------ health -------------------------------- #
+    @app.get("/api/health")
+    def health(_: str = Depends(require_session)):
+        return _json({
+            "version": __version__,
+            "time_utc": _now_utc(),
+            "market_open": monitor.is_market_open(),
+            "finnhub_keyed": bool(data.get_finnhub_key()),
+            "auth": True,
+        })
+
+    # --------------------------- market overview -------------------------- #
+    @app.get("/api/market")
+    def market(_: str = Depends(require_session)):
+        cfg = monitor.load_config()
+        market_open = monitor.is_market_open()
+        rows = [_market_row(sym, market_open) for sym in cfg.symbols]
+        return _json({"watchlist": rows, "as_of_utc": _now_utc(),
+                      "market_open": market_open})
+
+    # ----------------------------- quick quote ---------------------------- #
+    @app.get("/api/quote/{symbol}")
+    def quick_quote(symbol: str, _: str = Depends(require_session)):
+        """Per-feed quote snapshot for the market view's Quick Quote panel.
+
+        Returns ``{yahoo, finnhub, errors}`` — each feed is either its quote
+        dict (carrying ``source``/``fetched_at_utc`` provenance) or None, and
+        feed-level failures are collected in ``errors`` instead of aborting
+        the whole response. Never fabricates a price: a feed that cannot
+        produce one is simply absent.
+        """
+        sym = _symbol(symbol)
+        out: dict = {"symbol": sym, "errors": []}
+        try:
+            out["yahoo"] = data.get_quote(sym)
+        except data.DataError as exc:
+            out["errors"].append({"feed": "yahoo", "message": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append({"feed": "yahoo",
+                                  "message": f"{type(exc).__name__}: {exc}"})
+        try:
+            out["finnhub"] = data.finnhub_quote(sym)
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append({"feed": "finnhub",
+                                  "message": f"{type(exc).__name__}: {exc}"})
+        return _json(out)
+
+    # ------------------------------ monitor ------------------------------- #
+    @app.get("/api/monitor")
+    def monitor_status(_: str = Depends(require_session)):
+        cfg = monitor.load_config()
+        state = monitor.load_state()
+        return _json(monitor.status(cfg, state))
+
+    @app.post("/api/monitor/config")
+    def monitor_config_set(request: Request,
+                                 payload: dict = Body(...),
+                                 _: str = Depends(require_session)):
+        cfg = monitor.load_config()
+        if "symbols" in payload:
+            syms = payload["symbols"]
+            if isinstance(syms, str):
+                syms = [s for s in re.split(r"[,\s]+", syms) if s]
+            if not isinstance(syms, list) or not syms:
+                return _err("symbols must be a non-empty list or comma string")
+            clean = [re.sub(r"[^A-Za-z0-9.\-]", "", str(s)).upper() for s in syms]
+            if any(not s for s in clean) or len(clean) > 25:
+                return _err("invalid symbols (max 25)")
+            cfg.symbols = clean
+        if "refresh_minutes" in payload:
+            try:
+                rm = int(payload["refresh_minutes"])
+            except (TypeError, ValueError):
+                return _err("refresh_minutes must be an integer")
+            if not 1 <= rm <= 240:
+                return _err("refresh_minutes must be between 1 and 240")
+            cfg.refresh_minutes = rm
+        if "market_hours_only" in payload:
+            cfg.market_hours_only = bool(payload["market_hours_only"])
+        monitor.save_config(cfg)
+        return _json(monitor.status(cfg, monitor.load_state()))
+
+    # ------------------------------- chart -------------------------------- #
+    @app.get("/api/chart/{symbol}")
+    def chart(symbol: str,
+                    timeframe: str = Query("1d"),
+                    period: str = Query("1y"),
+                    overlays: str = Query("sma20,sma50,bb"),
+                    panes: str = Query("volume,rsi,macd"),
+                    _: str = Depends(require_session)):
+        sym = _symbol(symbol)
+        hist = _history(sym, timeframe, period)
+        df = hist["df"]
+        fig = charts.build_chart(
+            df,
+            meta={"symbol": sym, "timeframe": timeframe, "period": period,
+                  "source": hist.get("source"),
+                  "fetched_at_utc": hist.get("fetched_at_utc")},
+            overlays=[o for o in overlays.split(",") if o],
+            panes=[p for p in panes.split(",") if p],
+        )
+        figure = fig.to_dict()
+        figure["meta"] = {"symbol": sym, "timeframe": timeframe, "period": period,
+                          "bars": int(len(df)), "source": hist.get("source"),
+                          "fetched_at_utc": hist.get("fetched_at_utc")}
+        return _json(figure)
+
+    # -------------------------- technical analysis ------------------------ #
+    @app.get("/api/analyze/{symbol}")
+    def analyze(symbol: str,
+                      timeframe: str = Query("1d"),
+                      period: str = Query("1y"),
+                      _: str = Depends(require_session)):
+        sym = _symbol(symbol)
+        hist = _history(sym, timeframe, period)
+        df = hist["df"]
+        summary = analysis.technical_summary(df)
+        levels = analysis.find_support_resistance(df) or []
+        support = [{"price": lv.get("price"), "strength": lv.get("touches")}
+                   for lv in levels if lv.get("kind") == "support"]
+        resistance = [{"price": lv.get("price"), "strength": lv.get("touches")}
+                      for lv in levels if lv.get("kind") == "resistance"]
+        close = df["close"]
+        divergences = {}
+        try:
+            divergences["rsi"] = analysis.detect_divergence(close, df["rsi_14"], name="rsi")
+            divergences["macd_histogram"] = analysis.detect_divergence(
+                close, df["macd_histogram"], name="macd_histogram")
+        except Exception:
+            divergences = {"rsi": [], "macd_histogram": []}
+        pats = analysis_patterns_summarize(df)
+        last_idx = df.index[-1]
+        return _json({
+            "meta": {"symbol": sym, "timeframe": timeframe, "period": period,
+                     "bars": int(len(df)), "source": hist.get("source"),
+                     "as_of_utc": hist.get("fetched_at_utc"),
+                     "last_bar": last_idx.isoformat() if hasattr(last_idx, "isoformat") else str(last_idx)},
+            "summary": summary,
+            "support": support,
+            "resistance": resistance,
+            "divergences": divergences,
+            "patterns": pats,
+        })
+
+    # ------------------------------ scenarios ----------------------------- #
+    @app.get("/api/scenarios/{symbol}")
+    def scenario_route(symbol: str,
+                             timeframe: str = Query("1d"),
+                             period: str = Query("1y"),
+                             _: str = Depends(require_session)):
+        sym = _symbol(symbol)
+        hist = _history(sym, timeframe, period)
+        try:
+            payload = scenarios.build_scenarios(hist["df"], symbol=sym,
+                                                timeframe=timeframe, period=period)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        return _json(payload)
+
+    # ------------------------------ portfolio ----------------------------- #
+    @app.get("/api/portfolio")
+    def portfolio_view(_: str = Depends(require_session)):
+        db = PortfolioDB()
+        positions = db.positions()
+        syms = list(positions.keys())
+        prices = _price_map(syms) if syms else {}
+        pos = db.positions(prices, annualize_income=False)
+        totals = db.totals()
+        trades = db.trades()
+        first_date = trades[0]["date"] if trades else None
+        # totals() computes unpriced aggregates internally; recompute priced view
+        invested = totals.get("invested")
+        priced = all(p.get("market_value") is not None for p in pos.values()) if pos else True
+        market_value = sum(p["market_value"] for p in pos.values()) if priced and pos else None
+        unrealized = sum(p["unrealized_pnl"] for p in pos.values()) if priced and pos else None
+        realized = totals.get("realized_pnl", 0.0)
+        divs = totals.get("dividends_total", 0.0)
+        roc = totals.get("roc_total", 0.0)
+        total_return = None
+        if priced and pos and invested:
+            total_return = (market_value + realized + divs + roc - invested) / invested
+        return _json({
+            "totals": {
+                "invested": invested,
+                "market_value": market_value,
+                "unrealized_pnl": unrealized,
+                "realized_pnl": realized,
+                "dividends_total": divs,
+                "roc_total": roc,
+                "total_return": total_return,
+                "total_return_pct": total_return * 100.0 if total_return is not None else None,
+                "first_date": first_date,
+            },
+            "positions": pos,
+            "as_of_utc": _now_utc(),
+            "prices_source": "yahoo" if prices else None,
+        })
+
+    @app.post("/api/portfolio/transaction")
+    def portfolio_add_transaction(payload: dict = Body(...),
+                                        _: str = Depends(require_session)):
+        try:
+            tx_id = PortfolioDB().add_transaction(
+                symbol=str(payload.get("symbol") or ""),
+                tx_type=str(payload.get("tx_type") or ""),
+                quantity=payload.get("quantity"),
+                price=payload.get("price"),
+                date=payload.get("date") or None,
+                fees=payload.get("fees") or 0.0,
+                note=str(payload.get("note") or ""),
+            )
+        except ValueError as exc:
+            return _err(str(exc), status=400)
+        return _json({"ok": True, "transaction_id": tx_id})
+
+    @app.post("/api/portfolio/dividend")
+    def portfolio_add_dividend(payload: dict = Body(...),
+                                     _: str = Depends(require_session)):
+        try:
+            per_share = float(payload.get("per_share") or 0)
+        except (TypeError, ValueError):
+            return _err("per_share must be a number")
+        if not math.isfinite(per_share) or per_share < 0:
+            return _err("per_share must be a finite non-negative number")
+        dist_type = str(payload.get("dist_type") or "dividend")
+        if dist_type not in ("dividend", "return_of_capital"):
+            return _err("dist_type must be dividend|return_of_capital")
+        try:
+            row_id = PortfolioDB().record_dividend(
+                symbol=str(payload.get("symbol") or ""),
+                ex_date=str(payload.get("date") or ""),
+                amount_per_share=per_share,
+                dist_type=dist_type,
+                source=str(payload.get("source") or ""),
+            )
+        except ValueError as exc:
+            return _err(str(exc), status=400)
+        if row_id is None:
+            return _json({"ok": True, "duplicate": True,
+                          "detail": "identical distribution already recorded"})
+        return _json({"ok": True, "duplicate": False, "distribution_id": row_id})
+
+    @app.post("/api/portfolio/import")
+    async def portfolio_import(file: UploadFile,
+                               _: str = Depends(require_session)):
+        if not file.filename:
+            return _err("missing file")
+        # Read at most limit+1 bytes so an oversized upload is rejected before
+        # the rest is buffered into memory.
+        raw = await file.read(5_000_001)
+        if len(raw) > 5_000_000:
+            return _err("file too large (max 5 MB)")
+        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+            tmp.write(raw)
+            tmp_path = Path(tmp.name)
+        try:
+            result = PortfolioDB().import_csv(tmp_path)
+        except ValueError as exc:
+            return _err(str(exc), status=400)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        errors = [f"row {e.get('row')}: {e.get('error')}"
+                  for e in result.get("errors", [])]
+        return _json({"ok": result.get("ok"), "imported": result.get("imported", 0),
+                      "skipped": result.get("skipped", 0), "errors": errors})
+
+    # ------------------------------ dividends ----------------------------- #
+    @app.get("/api/dividends")
+    def dividends_view(_: str = Depends(require_session)):
+        db = PortfolioDB()
+        positions = db.positions()
+        syms = [s for s, p in positions.items() if (p.get("shares") or 0) > 0]
+        prices = _price_map(syms) if syms else {}
+        pos = db.positions(prices)
+        totals = db.totals()
+        dists = db.distributions()
+        return _json({
+            "totals": {"dividends_total": totals.get("dividends_total"),
+                       "roc_total": totals.get("roc_total")},
+            "distributions": dists,
+            "projected_income": _project_income(db, pos, prices),
+            "as_of_utc": _now_utc(),
+            "disclaimer": ("Projected income extrapolates the latest recorded "
+                           "distribution history; it is not a forecast and not "
+                           "a company commitment."),
+        })
+
+    # ------------------------------ screener ------------------------------ #
+    @app.get("/api/screen")
+    def screen_view(symbols: str = Query(""),
+                          rules: str = Query(""),
+                          max_symbols: int = Query(25, ge=1, le=100),
+                          _: str = Depends(require_session)):
+        rule_dict = _parse_rules(rules)
+        try:
+            syms = [_symbol(s) for s in re.split(r"[,\s]+", symbols) if s.strip()]
+        except HTTPException:
+            return _err("invalid symbol in list", status=400)
+        if not syms:
+            syms = list(monitor.load_config().symbols)
+        try:
+            results = screener.screen(syms, rule_dict, max_symbols=max_symbols)
+        except ValueError as exc:  # client input errors (e.g. too many symbols)
+            return _err(str(exc), status=400)
+        except Exception as exc:  # noqa: BLE001
+            return _err(f"{type(exc).__name__}: {exc}", status=502)
+        out = []
+        for r in results:
+            if r.error:
+                passed, values = None, {}
+            else:
+                passed = screener._matches(r, rule_dict) if rule_dict else True
+                values = {"price": r.price, "change_pct": r.change_pct,
+                          "rsi14": r.rsi14, "sma20": r.sma20, "sma50": r.sma50,
+                          "sma200": r.sma200, "rel_volume": r.rel_volume,
+                          "atr14": r.atr14, "macd_hist": r.macd_hist,
+                          "bb_percent_b": r.bb_percent_b, "above_sma50": r.above_sma50,
+                          "golden_cross_recent": r.golden_cross_recent}
+            out.append({"symbol": r.symbol, "passed": passed, "values": values,
+                        "as_of": r.as_of, "error": r.error})
+        return _json({"rules": [f"{k}:{v}" for k, v in rule_dict.items()],
+                      "results": out, "as_of_utc": _now_utc()})
+
+    # ------------------------------- options ------------------------------ #
+    @app.get("/api/options/{symbol}")
+    def options_view(symbol: str,
+                           expiry: str = Query(None),
+                           _: str = Depends(require_session)):
+        sym = _symbol(symbol)
+        try:
+            chain = options.fetch_chain(sym, expiry=expiry)
+        except Exception as exc:  # noqa: BLE001
+            return _err(f"{type(exc).__name__}: {exc}", status=502)
+        analysis_out = options.analyze_chain(chain)
+        return _json({"chain": chain, "analysis": analysis_out})
+
+    # ----------------------------- fundamentals --------------------------- #
+    @app.get("/api/fundamentals/{symbol}")
+    def fundamentals(symbol: str,
+                           quarterly: int = Query(1),
+                           _: str = Depends(require_session)):
+        sym = _symbol(symbol)
+        errors: list[str] = []
+        fin = data.get_financials(sym, quarterly=bool(quarterly))
+        financials = {}
+        for src_key, out_key, limit in (("income", "income_stmt", 8),
+                                        ("balance_sheet", "balance_sheet", 6),
+                                        ("cashflow", "cash_flow", 6)):
+            frame = fin.get(src_key)
+            financials[out_key] = _transpose_frame(frame, limit) if frame else {}
+        key_metrics: dict = {}
+        try:
+            prof = data.get_profile(sym)
+            for k in ("longName", "sector", "industry", "marketCap", "trailingPE",
+                      "forwardPE", "priceToBook", "dividendYield", "payoutRatio",
+                      "beta", "fullTimeEmployees", "country"):
+                if prof.get(k) is not None:
+                    key_metrics[k] = prof[k]
+            key_metrics["profile_source"] = prof.get("source")
+        except Exception as exc:
+            errors.append(f"profile: {type(exc).__name__}: {exc}")
+        try:
+            fm = data.finnhub_metrics(sym)
+            if fm:
+                key_metrics["finnhub_metrics"] = fm
+                key_metrics["finnhub_source"] = "finnhub"
+        except Exception:
+            pass
+        return _json({"symbol": sym, "key_metrics": key_metrics,
+                      "financials": financials, "errors": errors,
+                      "as_of_utc": _now_utc(),
+                      "source": fin.get("source", "yahoo")})
+
+    # ------------------------------ sec / news ---------------------------- #
+    @app.get("/api/sec/{symbol}")
+    def sec_view(symbol: str,
+                       limit: int = Query(10, ge=1, le=50),
+                       _: str = Depends(require_session)):
+        sym = _symbol(symbol)
+        errors: list[str] = []
+        sec.LAST_ERROR = None
+        filings = sec.recent_filings(sym, count=limit)
+        if filings is None:
+            errors.append(sec.LAST_ERROR or f"no filings data for {sym}")
+        news = []
+        try:
+            news = data.get_news(sym, limit=limit) or []
+        except Exception as exc:
+            errors.append(f"news: {type(exc).__name__}: {exc}")
+        return _json({
+            "filings": [{"form": f.get("form"), "date": f.get("filed"),
+                         "title": (f"report period {f['report_date']}"
+                                   if f.get("report_date") else None),
+                         "accession": f.get("accession"),
+                         "url": f.get("url")}
+                        for f in (filings or [])],
+            "news": [{"title": n.get("title"), "url": n.get("link"),
+                      "datetime": n.get("published_utc"),
+                      "source": n.get("publisher")}
+                     for n in news],
+            "errors": errors,
+            "as_of_utc": _now_utc(),
+        })
+
+    # -------------------------------- alerts ------------------------------ #
+    @app.get("/api/alerts")
+    def alerts_list(_: str = Depends(require_session)):
+        rows = alerts.list_alerts(active_only=False)
+        return _json({"alerts": [_alert_row(r) for r in rows],
+                      "as_of_utc": _now_utc()})
+
+    @app.post("/api/alerts")
+    def alerts_add(payload: dict = Body(...),
+                         _: str = Depends(require_session)):
+        symbol = str(payload.get("symbol") or "").strip().upper()
+        condition = str(payload.get("condition") or "").strip()
+        threshold = payload.get("threshold")
+        note = str(payload.get("note") or "")
+        if not symbol or not re.fullmatch(r"[A-Za-z0-9.\-]{1,12}", symbol):
+            return _err("invalid symbol")
+        try:
+            threshold = float(threshold)
+        except (TypeError, ValueError):
+            return _err("threshold must be a number")
+        known = {"price_above", "price_below", "change_pct_above", "change_pct_below",
+                 "rsi_above", "rsi_below", "volume_above"}
+        if condition not in known:
+            return _err(f"condition must be one of {sorted(known)}")
+        try:
+            alert_id = alerts.add_alert(symbol, condition, threshold, note=note)
+        except ValueError as exc:
+            return _err(str(exc), status=400)
+        return _json({"ok": True, "id": alert_id})
+
+    @app.delete("/api/alerts/{alert_id}")
+    def alerts_delete(alert_id: int, _: str = Depends(require_session)):
+        removed = alerts.delete_alert(alert_id)
+        if not removed:
+            return _err(f"no active alert with id {alert_id}", status=404)
+        return _json({"ok": True, "removed": alert_id})
+
+    @app.post("/api/alerts/check")
+    def alerts_check(_: str = Depends(require_session)):
+        try:
+            fired = alerts.check_alerts()
+        except Exception as exc:  # noqa: BLE001
+            return _err(f"{type(exc).__name__}: {exc}", status=502)
+        active = alerts.list_alerts(active_only=True)
+        return _json({"fired": [_alert_row(r) for r in fired],
+                      "checked": len(active), "as_of_utc": _now_utc()})
+
+    # ------------------------------- AI analyst --------------------------- #
+    @app.post("/api/ai/chat")
+    def ai_chat(payload: dict = Body(...),
+                      _: str = Depends(require_session)):
+        message = str(payload.get("message") or "").strip()
+        if not message:
+            return _err("message is required")
+        if len(message) > 4000:
+            return _err("message too long (max 4000 chars)")
+        symbol = None
+        raw_symbol = str(payload.get("symbol") or "").strip()
+        if raw_symbol:
+            symbol = _symbol(raw_symbol)  # 400 on malformed input
+        try:
+            context = analyst.build_context(symbol)
+        except Exception:  # noqa: BLE001 — context is best-effort
+            context = {"symbol": symbol}
+        try:
+            result = analyst.chat(message, context)
+        except analyst.AnalystError as exc:
+            # AnalystError embeds the internal endpoint URL and raw OSError
+            # text — log it, return a generic message to the client.
+            logging.getLogger(__name__).warning("AI analyst error: %s", exc)
+            return _err("AI analyst unavailable — check the Strata endpoint "
+                        "configuration (details in server logs)", status=503)
+        return _json({"reply": result["reply"], "model": result["model"],
+                      "context_used": {k: v for k, v in context.items()
+                                       if k in ("symbol", "quote", "technical_summary",
+                                                "support", "resistance", "recent_headlines",
+                                                "portfolio_totals", "as_of_utc")},
+                      "disclaimer": analyst.DISCLAIMER})
+
+    # --------------------------- security headers -------------------------- #
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        resp.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        return resp
+
+    # ------------------------------- static ------------------------------- #
+    static_dir = Path(config.STATIC_DIR)
+    if not (static_dir / "index.html").exists():
+        (static_dir / "index.html").write_text(
+            "<!doctype html><meta charset='utf-8'><title>StockLens</title>"
+            "<p style='font-family:sans-serif;padding:2rem'>Dashboard frontend "
+            "not built yet — run the web/static build or check web/static/index.html.</p>")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        fav = static_dir / "favicon.ico"
+        if fav.exists():
+            return FileResponse(fav)
+        return _err("not found", status=404)
+
+    # The SPA references assets under /static/ (index.html + app.js messages);
+    # register that mount BEFORE the catch-all so it wins prefix matching.
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static_assets")
+    app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
+    return app
+
+
+# --------------------------------------------------------------------------- #
+# Small helpers used by routes
+# --------------------------------------------------------------------------- #
+def analysis_patterns_summarize(df: pd.DataFrame, last_n: int = 10) -> list[dict]:
+    """Recent detected candlestick patterns, newest last_n bars."""
+    from stocklens import patterns
+    try:
+        detected = patterns.detect_patterns(df)
+        return patterns.summarize(detected, last_n=last_n)
+    except Exception:
+        return []
+
+
+def _looks_like_period(key) -> bool:
+    """True for date-like statement column keys such as '2026-09-30 00:00:00'."""
+    s = str(key)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y/%m/%d"):
+        try:
+            datetime.strptime(s, fmt)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _transpose_frame(frame, limit_periods: int = 8) -> dict:
+    """Normalize financial statements to ``{period: {field: value}}``.
+
+    yfinance frames carry fields as index and periods as columns, so
+    ``to_dict()`` already yields ``{period: {field: value}}`` — keep that
+    shape and trim to the newest ``limit_periods`` (yfinance orders columns
+    newest-first). Inputs of the opposite shape ``{field: {period: value}}``
+    are transposed. The SPA's statement renderer treats outer keys as
+    periods, so this normalization is what the frontend contract requires.
+    """
+    if not isinstance(frame, dict) or not frame:
+        return {}
+    first_key = next(iter(frame))
+    if _looks_like_period(first_key) and isinstance(frame[first_key], dict):
+        periods = list(frame.keys())[:limit_periods]
+        return {p: frame[p] for p in periods}
+    # {field: {period: value}} -> {period: {field: value}}
+    periods: list[str] = []
+    for row in frame.values():
+        if isinstance(row, dict):
+            for p in row.keys():
+                if p not in periods:
+                    periods.append(p)
+    periods = periods[:limit_periods]
+    return {p: {field: (row or {}).get(p) for field, row in frame.items()}
+            for p in periods}
+
+
+def _alert_row(r: dict) -> dict:
+    return {
+        "id": r.get("id"),
+        "symbol": r.get("symbol"),
+        "condition": r.get("condition"),
+        "threshold": r.get("threshold"),
+        "active": bool(r.get("active")),
+        "note": r.get("note"),
+        "created_at": r.get("created_utc"),
+        "last_triggered": r.get("last_triggered_utc"),
+        "last_value": r.get("last_value"),
+        "trigger_count": r.get("trigger_count"),
+    }

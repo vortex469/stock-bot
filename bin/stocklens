@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Convenience wrapper: ~/stock-analyst/bin/stocklens <command> ...
+exec "$HOME/stock-analyst/.venv/bin/python" -m stocklens "$@"

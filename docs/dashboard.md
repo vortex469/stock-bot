@@ -1,0 +1,126 @@
+# StockLens Dashboard (v0.2)
+
+A local, authenticated web dashboard over the StockLens engine. All numbers are
+computed deterministically by the Python engine; the local LLM only interprets
+computed figures. No trade execution — the dashboard is read-only with respect
+to any brokerage.
+
+## Running it
+
+```bash
+cd ~/stock-analyst
+.venv/bin/python -m stocklens dashboard serve            # binds 127.0.0.1:8730
+.venv/bin/python -m stocklens dashboard status           # config/auth status
+.venv/bin/python -m stocklens dashboard set-password     # prompts via stdin
+```
+
+**Service management (systemd, user-level):** the dashboard runs as
+`stocklens-dashboard.service` (`Restart=always`, restarts within ~5 s, starts
+at boot — user lingering is enabled).
+
+```bash
+systemctl --user status stocklens-dashboard.service
+systemctl --user restart stocklens-dashboard.service
+journalctl --user -u stocklens-dashboard.service -f
+# unit file: ~/.config/systemd/user/stocklens-dashboard.service
+```
+
+**Backups:** `.venv/bin/python scripts/backup_db.py [--keep N]` snapshots the
+SQLite stores (online-backup API) and JSON state into `data/backups/<ts>/`,
+verifying integrity; `--restore <dir>` runs a recovery drill.
+
+- Default bind: `127.0.0.1:8730` (loopback only). Override with `--host/--port`
+  or `STOCKLENS_DASHBOARD_HOST` / `STOCKLENS_DASHBOARD_PORT`.
+- To reach it from your phone: do **not** expose the port raw. Use Tailscale
+  HTTPS (`tailscale serve`) or an SSH tunnel — full procedure with the required
+  env vars in **`docs/remote-access.md`**. The app itself enforces session
+  auth on every `/api/*` route.
+
+## Authentication
+
+- `dashboard set-password` stores a PBKDF2-HMAC-SHA256 hash (240k iterations,
+  random salt) in `~/.config/stock-analyst/dashboard.json` (mode 0600). The
+  plaintext password is never stored and never passed through argv — use the
+  interactive prompt or `--password-stdin`.
+- Sessions: server-side random tokens (`data/sessions.json`, 0600), 168 h TTL,
+  HttpOnly + SameSite=Lax cookies. Set `STOCKLENS_DASHBOARD_COOKIE_SECURE=1`
+  to add the `Secure` flag (do this when serving over HTTPS/Tailscale TLS).
+- Login throttling: 5 attempts / 5 min per IP (in-memory). The client IP is
+  the direct peer address; `X-Forwarded-For` is honored **only** when the
+  request comes from a peer listed in `STOCKLENS_TRUSTED_PROXIES`
+  (comma-separated IPs, e.g. `127.0.0.1` behind a local reverse proxy).
+  Default (unset): XFF is ignored entirely, so it cannot be used to spoof the
+  throttle key.
+- No password set → every `/api/*` route returns 503 (fail closed).
+
+## Security headers
+
+Every response carries:
+
+- `Content-Security-Policy: default-src 'self'; script-src 'self';
+  style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self';
+  connect-src 'self'; frame-ancestors 'none'; base-uri 'self';
+  form-action 'self'` — no third-party scripts, no framing, same-origin
+  fetches only.
+- `X-Content-Type-Options: nosniff`
+- `Referrer-Policy: same-origin`
+
+Symbol path parameters are validated strictly (1–12 chars, letters/digits/`.`/
+`-` only) — malformed input is rejected with 400 rather than silently
+rewritten. AI-analyst upstream errors are logged server-side and returned to
+clients as a generic 503, never echoed.
+
+## Sections (11 views)
+
+| Route | Contents |
+|---|---|
+| `#/market` | Watchlist quotes with staleness badges, monitor status, Quick Quote (per-feed) |
+| `#/chart` | Plotly candlesticks + SMA/EMA/BB/VWAP overlays, RSI/MACD/stochastic/volume panes |
+| `#/analyze` | Indicators, support/resistance, divergences, patterns, scenario outlook |
+| `#/portfolio` | Positions, totals, transactions, CSV import |
+| `#/dividends` | Distribution history + projected income (an estimate, never a forecast) |
+| `#/screen` | Rule-based screener over the watchlist |
+| `#/options` | Chain analytics: greeks, IV, PCR, expected move, ITM probabilities, liquidity warnings |
+| `#/fundamentals` | Key metrics + income/balance/cash-flow statements (period-keyed) |
+| `#/sec` | EDGAR filings + news |
+| `#/alerts` | Alert CRUD + on-demand check |
+| `#/ai` | Local LLM chat — interprets engine-computed figures only |
+
+## Data classification & provenance
+
+Every payload carries `source` and `fetched_at_utc`. Quotes are labelled:
+
+- **realtime** — Finnhub feed, fresh (market open, age < 120 s). Requires a
+  Finnhub key (`STOCKLENS_FINNHUB_KEY` / `FINNHUB_API_KEY`); without one this
+  label never appears.
+- **delayed** — Yahoo Finance (typically ≤ 15 min old). The default provider.
+- **stale** — anything older, or a feed error. Shown with the error text,
+  never replaced by invented values.
+
+Missing data degrades visibly: empty panels say "unavailable" and show the
+backend error; the UI never fabricates numbers. Options analytics additionally
+expose an `assumptions` dict (European BS, q=0, IV gate 1–500%, etc.) and flag
+wide spreads / zero activity / stale quotes per contract.
+
+## Product rules (enforced in code + review)
+
+1. Deterministic Python computes all numbers; the LLM never estimates.
+2. No automatic trade execution anywhere.
+3. Portfolio is empty by default — never seeded with estimated holdings.
+4. Projected dividend income is labelled an estimate, not a forecast.
+5. Provider rate limits are enforced process-wide (`monitor.RateLimiter`).
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest tests/ -q          # offline suite (network-marked tests deselected)
+.venv/bin/python -m pytest tests/ -q -m network   # live provider tests
+```
+
+## Troubleshooting
+
+- **Port busy**: `ss -tlnp | grep 8730`, kill the stale pid, relaunch.
+- **Forgot password**: rerun `dashboard set-password` (no old password needed
+  on localhost).
+- **All quotes stale**: Yahoo throttling (HTTP 429) is transient; wait and
+  refresh, or add a Finnhub key for realtime data.
