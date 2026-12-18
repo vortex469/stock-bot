@@ -327,11 +327,85 @@ def cmd_backtest(args) -> int:
     return 0
 
 
+def cmd_ta(args) -> int:
+    """v0.3 technical analysis package (frozen contract §E).
+
+    Default output is a compact human summary; --json emits the full
+    ``ta.technical_package`` payload. Degrades block by block, never
+    fabricates: unusable inputs land in ``errors``/``notes``.
+    """
+    from . import config as C
+    from . import ta
+
+    if args.timeframes:
+        tfs = tuple(t.strip() for t in args.timeframes.split(",") if t.strip())
+    else:
+        tfs = ta.DEFAULT_TIMEFRAMES
+    bad = [t for t in tfs if t not in C.TIMEFRAMES]
+    if bad:
+        print(f"error: unknown timeframes {bad}; allowed: {sorted(C.TIMEFRAMES)}",
+              file=sys.stderr)
+        return 2
+    try:
+        payload = ta.technical_package(
+            args.symbol,
+            timeframes=tfs,
+            lookback=args.lookback,
+            benchmarks=not args.no_benchmarks,
+            validate=args.validate,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        _out(payload)
+        return 0
+
+    # compact human summary
+    score = payload.get("primary", {}).get("score", {})
+    print(f"{payload['symbol']} — technical package ({payload['generated_at_utc']})")
+    if score.get("score") is not None:
+        print(f"score: {score['score']}/100 ({score.get('classification')})"
+              f" — measured {score.get('measured')}, hypothetical {score.get('hypothetical')}")
+    else:
+        print(f"score: unavailable ({score.get('note', 'no data')})")
+    regime = payload.get("regime") or {}
+    if regime.get("regime"):
+        print(f"regime: {regime['regime']} — {regime.get('label', '')}")
+    levels = payload.get("primary", {}).get("levels", {})
+    for name, side in (("resistance", levels.get("resistance")),
+                       ("support", levels.get("support"))):
+        if side:
+            print(f"nearest {name}: {side.get('price')} ({side.get('strength', '')})")
+    breakouts = payload.get("primary", {}).get("breakouts", [])
+    if breakouts:
+        latest = breakouts[-1]
+        print(f"latest breakout: {latest.get('type')} @ {latest.get('price')}"
+              f" on {latest.get('ts', '?')[:10]} (volume confirmed: {latest.get('volume_confirmed')})")
+    if payload.get("errors"):
+        print(f"errors ({len(payload['errors'])}): " + "; ".join(payload["errors"][:5]))
+    if payload.get("notes"):
+        for note in payload["notes"][:5]:
+            print(f"note: {note}")
+    return 0
+
+
 def cmd_alert(args) -> int:
     from . import alerts as A
 
     if args.alert_cmd == "add":
-        aid = A.add_alert(args.symbol, args.condition, args.threshold, note=args.note or "")
+        if not args.condition:
+            print("error: alert add needs --condition (e.g. price_above or "
+                  "score_above:SYM:N)", file=sys.stderr)
+            return 2
+        try:
+            aid = A.add_alert(args.symbol or "", args.condition,
+                              args.threshold if args.threshold is not None else 0.0,
+                              args.note or "")
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         _out({"ok": True, "alert_id": aid})
         return 0
     if args.alert_cmd == "list":
@@ -397,7 +471,8 @@ def cmd_verify(args) -> int:
     for mod in ("pandas", "numpy", "yfinance", "plotly", "finnhub"):
         check(f"import {mod}", lambda m=mod: _mod_version(m))
     for mod in ("config", "data", "sec", "indicators", "patterns", "analysis",
-                "charts", "portfolio", "screener", "backtest", "alerts", "report"):
+                "charts", "portfolio", "screener", "backtest", "alerts", "report",
+                "volume", "vwap", "fibonacci", "relative", "regime", "scenarios", "ta"):
         check(f"module stocklens.{mod}", lambda m=mod: __import__(f"stocklens.{m}", fromlist=["x"]).__name__)
     from .config import CREDENTIALS_FILE, finnhub_available
 
@@ -499,6 +574,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--commission-bps", dest="commission_bps", type=float, default=0.0)
     sp.add_argument("--slippage-bps", dest="slippage_bps", type=float, default=0.0)
     sp.set_defaults(fn=cmd_backtest)
+
+    sp = sub.add_parser("ta", help="v0.3 technical analysis package (multi-timeframe)")
+    sp.add_argument("symbol")
+    sp.add_argument("--timeframes", default=None,
+                    help="csv of timeframes (default: 15m,1h,1d,1wk)")
+    sp.add_argument("--lookback", type=int, default=None,
+                    help="swing-analysis lookback in bars (default auto)")
+    sp.add_argument("--no-benchmarks", dest="no_benchmarks", action="store_true",
+                    help="skip SPY/QQQ/sector benchmark fetches")
+    sp.add_argument("--validate", action="store_true",
+                    help="also run the historical signal validation pass")
+    sp.add_argument("--json", action="store_true", help="full technical_package JSON")
+    sp.set_defaults(fn=cmd_ta)
 
     sp = sub.add_parser("alert", help="price/indicator alerts")
     sp.add_argument("alert_cmd", choices=["add", "list", "remove", "check", "history"])

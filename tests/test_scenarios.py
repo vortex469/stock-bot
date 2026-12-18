@@ -116,16 +116,22 @@ def test_short_history_does_not_crash():
 
 
 def test_invalidation_levels_are_data_bound():
-    """Invalidation text must reference levels derived from the data, never invented."""
+    """Invalidation must quote data-derived levels or the explicit no-level
+    note (v0.3 contract §4: never None, never invented numbers)."""
     df = _downtrend()
     payload = sc.build_scenarios(df, symbol="TEST")
     bear = next(s for s in payload["scenarios"] if s["name"] == "bearish")
     close = float(df["close"].iloc[-1])
     inv = bear["invalidation"]
-    if inv:
-        nums = [float(x) for x in re.findall(r"\d+\.\d+", inv)]
-        assert nums, "invalidation should quote a concrete level when one exists"
-        assert any(v >= close * 0.9 for v in nums)
+    assert inv, "v0.3: invalidation is never None"
+    if inv == "no structural invalidation identified":
+        # This fixture's drift dominates its noise so strongly that the
+        # +-5-bar pivot scan finds zero swing points — no level exists to
+        # quote; the explicit note is the contract-compliant output.
+        return
+    nums = [float(x) for x in re.findall(r"\d+\.\d+", inv)]
+    assert nums, "invalidation should quote a concrete level when one exists"
+    assert any(v >= close * 0.9 for v in nums)
 
 
 def test_too_short_raises():

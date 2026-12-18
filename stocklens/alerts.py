@@ -13,6 +13,20 @@ Conditions (spec strings):
   rsi_above:SYMBOL:70         RSI(14) daily > x   (needs a fetch)
   rsi_below:SYMBOL:30         RSI(14) daily < x
   volume_above:SYMBOL:2       relative volume > x (vs 20d avg)
+
+v0.3 additions (frozen contract §E) — evaluated with the v0.3 TA engine on a
+fresh fetch; per-condition fetch errors are recorded, never fatal:
+  score_above:SYM:N / score_below:SYM:N   technical_score (0-100) vs N
+  rvol_above:SYM:N                        RVOL(20) > N
+  breakout_above:SYM                      confirmed breakout of a strength level
+  breakdown_below:SYM                     confirmed breakdown of a strength level
+  vwap_above:SYM / vwap_below:SYM         close vs session VWAP
+  regime:SYM:LABEL / regime:LABEL         regime label (bullish|bearish|
+                                          sideways|high_vol) vs SPY benchmark
+
+add_alert accepts both the bare-kind form (``add_alert("TEST", "score_above",
+65)``) and the full spec form (``add_alert("", "score_above:TEST:65")`` — the
+spec symbol wins when both are given).
 """
 from __future__ import annotations
 
@@ -33,7 +47,8 @@ CREATE TABLE IF NOT EXISTS alerts (
     active INTEGER NOT NULL DEFAULT 1,
     last_triggered_utc TEXT,
     last_value REAL,
-    trigger_count INTEGER NOT NULL DEFAULT 0
+    trigger_count INTEGER NOT NULL DEFAULT 0,
+    param TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS alert_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,6 +60,31 @@ CREATE TABLE IF NOT EXISTS alert_events (
 """
 
 COOLDOWN = timedelta(hours=12)
+
+#: v0.3 condition grammar (frozen contract §E).
+V3_CONDITION_KINDS = (
+    "score_above",
+    "score_below",
+    "rvol_above",
+    "breakout_above",
+    "breakdown_below",
+    "vwap_above",
+    "vwap_below",
+    "regime",
+)
+
+#: v0.3 kinds whose spec carries a parameter (``KIND:SYM:PARAM``).
+V3_PARAM_KINDS = ("score_above", "score_below", "rvol_above", "regime")
+
+#: Valid labels for ``regime:`` conditions — must match regime.detect_regime.
+REGIME_LABELS = ("bullish", "bearish", "sideways", "high_vol")
+
+V2_CONDITION_KINDS = (
+    "price_above", "price_below", "change_pct_above", "change_pct_below",
+    "rsi_above", "rsi_below", "volume_above",
+)
+
+CONDITIONS = V2_CONDITION_KINDS + V3_CONDITION_KINDS
 
 
 def _utcnow() -> str:
@@ -65,20 +105,66 @@ def _conn(path=None):
 def init_db(path=None) -> None:
     with _conn(path) as con:
         con.executescript(_SCHEMA)
+        # backward-compatible migration: v0.2 databases lack `param`
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(alerts)")}
+        if "param" not in cols:
+            con.execute("ALTER TABLE alerts ADD COLUMN param TEXT NOT NULL DEFAULT ''")
 
 
 def add_alert(symbol: str, condition: str, threshold: float, note: str = "", path=None) -> int:
-    """Create an alert. `condition` is a bare kind (price_above, rsi_below...)."""
+    """Create an alert.
+
+    Accepts the bare-kind form (``add_alert("TEST", "score_above", 65)``) and
+    the full spec form (``add_alert("", "score_above:TEST:65")``). When both a
+    symbol argument and a spec symbol are given, the spec symbol wins.
+    ``regime`` conditions carry a label param instead of a numeric threshold.
+    """
     init_db(path)
-    kind = condition.strip().lower()
-    allowed = {"price_above", "price_below", "change_pct_above", "change_pct_below",
-               "rsi_above", "rsi_below", "volume_above"}
-    if kind not in allowed:
-        raise ValueError(f"Unknown condition '{condition}'. Allowed: {sorted(allowed)}")
+    raw = str(condition).strip()
+    kind = raw.lower()
+    param = ""
+    spec_symbol = ""
+    if ":" in raw:
+        parts = [p.strip() for p in raw.split(":") if p.strip() != ""]
+        kind = parts[0].lower()
+        if kind not in V3_CONDITION_KINDS:
+            raise ValueError(f"Unknown condition '{condition}'. Allowed: {sorted(CONDITIONS)}")
+        if kind == "regime":
+            # regime:LABEL  or  regime:SYM:LABEL
+            if len(parts) == 2:
+                param = parts[1].lower()
+            elif len(parts) == 3:
+                spec_symbol, param = parts[1], parts[2].lower()
+            else:
+                raise ValueError("regime condition must be regime:LABEL or regime:SYM:LABEL")
+            if param not in REGIME_LABELS:
+                raise ValueError(
+                    f"Invalid regime label '{param}'. Allowed: {list(REGIME_LABELS)}"
+                )
+            threshold = 0.0
+        else:
+            # KIND:SYM:PARAM
+            if len(parts) != 3:
+                raise ValueError(f"{kind} condition must be KIND:SYM:PARAM")
+            spec_symbol, thr_txt = parts[1], parts[2]
+            try:
+                threshold = float(thr_txt)
+            except ValueError:
+                raise ValueError(
+                    f"{kind} threshold must be a number, got '{thr_txt}'"
+                ) from None
+    if kind not in CONDITIONS:
+        raise ValueError(f"Unknown condition '{condition}'. Allowed: {sorted(CONDITIONS)}")
+    if kind == "regime" and not param:
+        raise ValueError("regime condition requires a label (regime:LABEL or regime:SYM:LABEL)")
+    sym = (spec_symbol or str(symbol)).strip().upper()
+    if not sym:
+        raise ValueError("alert needs a symbol (argument or inside the condition spec)")
     with _conn(path) as con:
         cur = con.execute(
-            "INSERT INTO alerts (symbol, condition, threshold, note, created_utc) VALUES (?,?,?,?,?)",
-            (symbol.upper(), kind, float(threshold), note, _utcnow()),
+            "INSERT INTO alerts (symbol, condition, threshold, note, created_utc, param) "
+            "VALUES (?,?,?,?,?,?)",
+            (sym, kind, float(threshold), note, _utcnow(), param),
         )
         return int(cur.lastrowid)
 
@@ -97,9 +183,99 @@ def delete_alert(alert_id: int, path=None) -> bool:
         return cur.rowcount > 0
 
 
-def _evaluate(alert: dict, quotes: dict, indicator_fetch=None) -> tuple[bool, float | None, str]:
+def _evaluate_v3(alert, kind, sym, thr, param, indicator_fetch, benchmark_fetch):
+    """Evaluate a v0.3 condition with the TA engine on a fresh fetch.
+
+    Returns (fired, observed_value, detail). Any fetch/evaluation error is
+    returned as a non-firing detail string — per-condition errors are recorded,
+    never fatal (frozen contract §E).
+    """
+    from . import regime as _reg
+    from . import ta as _ta
+    from . import vwap as _vw
+    from . import volume as _vol
+
+    def _no(detail):
+        return False, None, detail
+
+    try:
+        df = indicator_fetch(sym)
+    except Exception as exc:  # noqa: BLE001
+        return _no(f"fetch failed: {exc}")
+    if df is None or getattr(df, "empty", True):
+        return _no("no history")
+
+    try:
+        if kind in ("score_above", "score_below"):
+            levels = _ta.strength_levels(df)
+            score = _ta.technical_score(df, levels=levels).get("score")
+            if score is None:
+                return _no("score unavailable (insufficient data)")
+            fired = score > thr if kind == "score_above" else score < thr
+            op = ">" if kind == "score_above" else "<"
+            return fired, float(score), f"score {score} vs {op} {thr}"
+
+        if kind == "rvol_above":
+            rvol = _vol.relative_volume_analysis(df).get("current")
+            if rvol is None:
+                return _no("RVOL unavailable (insufficient history)")
+            return rvol > thr, float(rvol), f"RVOL {rvol:.2f} vs > {thr}"
+
+        if kind in ("breakout_above", "breakdown_below"):
+            want = "breakout" if kind == "breakout_above" else "breakdown"
+            levels = _ta.strength_levels(df)
+            events = _ta.detect_breakouts(df, levels)
+            # "recent" = confirmed cross within the last 10 bars
+            cutoff = df.index[max(0, len(df) - 10)].isoformat()
+            recent = [
+                e for e in events
+                if e.get("type") == want and e.get("volume_confirmed")
+                and str(e.get("ts", "")) >= cutoff
+            ]
+            if not recent:
+                return _no(f"no confirmed {want} within the last 10 bars")
+            latest = recent[-1]
+            detail = (f"confirmed {want} of {latest.get('level_price')} "
+                      f"at {latest.get('ts')} (close {latest.get('close')})")
+            obs = latest.get("close")
+            return True, (float(obs) if obs is not None else None), detail
+
+        if kind in ("vwap_above", "vwap_below"):
+            session = _vw.vwap_analysis(df).get("session") or {}
+            vwap_price = session.get("vwap")
+            close = float(df["close"].iloc[-1])
+            if vwap_price is None or vwap_price != vwap_price:
+                return _no("session VWAP unavailable")
+            fired = close > vwap_price if kind == "vwap_above" else close < vwap_price
+            op = ">" if kind == "vwap_above" else "<"
+            return fired, float(vwap_price), f"close {close} vs VWAP {float(vwap_price):.2f} {op}"
+
+        if kind == "regime":
+            if benchmark_fetch is None:
+                return _no("benchmark unavailable")
+            try:
+                bench_df = benchmark_fetch("SPY")
+            except Exception as exc:  # noqa: BLE001
+                return _no(f"benchmark fetch failed: {exc}")
+            if bench_df is None or getattr(bench_df, "empty", True):
+                return _no("benchmark history unavailable")
+            result = _reg.detect_regime(bench_df, symbol_frame=df)
+            actual = result.get("regime")
+            if actual is None:
+                return _no("regime unavailable")
+            return actual == param, None, f"regime {actual} vs {param}"
+
+        return _no("unknown condition")
+    except Exception as exc:  # noqa: BLE001
+        return _no(f"evaluation failed: {type(exc).__name__}: {exc}")
+
+
+def _evaluate(alert: dict, quotes: dict, indicator_fetch=None, benchmark_fetch=None) -> tuple[bool, float | None, str]:
     """Return (fired, observed_value, detail). indicator_fetch(symbol)->df for rsi/volume."""
     sym, kind, thr = alert["symbol"], alert["condition"], alert["threshold"]
+    if kind in V3_CONDITION_KINDS:
+        return _evaluate_v3(alert, kind, sym, thr, alert.get("param") or "",
+                            indicator_fetch, benchmark_fetch)
     q = quotes.get(sym)
     if q is None or q.get("last_price") is None:
         return False, None, "no quote available"
@@ -139,10 +315,11 @@ def _evaluate(alert: dict, quotes: dict, indicator_fetch=None) -> tuple[bool, fl
     return False, None, "unknown condition"
 
 
-def check_alerts(path=None, quote_fetch=None) -> list[dict]:
+def check_alerts(path=None, quote_fetch=None, indicator_fetch=None) -> list[dict]:
     """Evaluate all active alerts against live quotes.
 
     quote_fetch: callable(symbol) -> quote dict (defaults to stocklens.data.get_quote).
+    indicator_fetch: callable(symbol) -> df (defaults to 6mo daily history).
     Returns the list of alerts that fired THIS run (deduped by cooldown).
     """
     init_db(path)
@@ -155,10 +332,24 @@ def check_alerts(path=None, quote_fetch=None) -> list[dict]:
             except Exception:
                 return None
 
-    def indicator_fetch(symbol):
-        from .data import fetch_history
+    if indicator_fetch is None:
+        def indicator_fetch(symbol):
+            from .data import fetch_history
 
-        return fetch_history(symbol, "1d", period="6mo")["df"]
+            return fetch_history(symbol, "1d", period="6mo")["df"]
+
+    bench_cache: dict[str, object] = {}
+
+    def benchmark_fetch(symbol):
+        """Lazy-cached benchmark history (only regime conditions need it)."""
+        if symbol not in bench_cache:
+            from .data import fetch_history
+
+            try:
+                bench_cache[symbol] = fetch_history(symbol, "1d", period="2y")["df"]
+            except Exception:
+                bench_cache[symbol] = None
+        return bench_cache[symbol]
 
     fired = []
     now = datetime.now(timezone.utc)
@@ -169,7 +360,7 @@ def check_alerts(path=None, quote_fetch=None) -> list[dict]:
             sym = a["symbol"]
             if sym not in cache:
                 cache[sym] = quote_fetch(sym)
-            did_fire, val, detail = _evaluate(a, cache, indicator_fetch)
+            did_fire, val, detail = _evaluate(a, cache, indicator_fetch, benchmark_fetch)
             if not did_fire:
                 continue
             last = a.get("last_triggered_utc")

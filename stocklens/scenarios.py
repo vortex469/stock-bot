@@ -181,6 +181,49 @@ def build_scenarios(df: pd.DataFrame, symbol: str = "", timeframe: str = "1d",
             return f"close above SMA200 ({sma200:.2f})"
         return None
 
+    # --- v0.3 invalidation fallback (contract §4) ---------------------------------
+    def _fallback_invalidation(direction):
+        """Derive an invalidation when the primary structural derivation
+        returned None: nearest level beyond *direction* from a wider 250-bar
+        strength-level scan (same machinery as ``ta.strength_levels``).
+        Explicit note when the data shows none — never a fabricated level."""
+        try:
+            # Wider cluster set than the default top-6-by-touches: the
+            # fallback must not miss a genuine structural level just because
+            # more-touched clusters crowd it out. Defensive widening — when
+            # the wider scan still shows no level, the explicit no-level note
+            # is emitted rather than a fabricated price.
+            wide = _an.find_support_resistance(df, lookback=250, max_levels=50) or []
+        except Exception:  # noqa: BLE001 — best-effort fallback
+            wide = []
+        below = [lv for lv in wide if lv["price"] < close]
+        above = [lv for lv in wide if lv["price"] > close]
+        if direction == "below":
+            if below:
+                pick = max(below, key=lambda lv: (lv["price"], -lv["touches"]))
+                return (f"close below {pick['price']:.2f} (wider 250-bar level, "
+                        f"{pick['touches']} touches)")
+        elif direction == "above":
+            if above:
+                pick = min(above, key=lambda lv: (lv["price"], -lv["touches"]))
+                return (f"close above {pick['price']:.2f} (wider 250-bar level, "
+                        f"{pick['touches']} touches)")
+        else:  # range
+            if below and above:
+                lo = max(below, key=lambda lv: (lv["price"], -lv["touches"]))
+                hi = min(above, key=lambda lv: (lv["price"], -lv["touches"]))
+                return (f"close outside the wider 250-bar range "
+                        f"({lo['price']:.2f} - {hi['price']:.2f})")
+            if below:
+                pick = max(below, key=lambda lv: (lv["price"], -lv["touches"]))
+                return (f"close below {pick['price']:.2f} (wider 250-bar level, "
+                        f"{pick['touches']} touches)")
+            if above:
+                pick = min(above, key=lambda lv: (lv["price"], -lv["touches"]))
+                return (f"close above {pick['price']:.2f} (wider 250-bar level, "
+                        f"{pick['touches']} touches)")
+        return "no structural invalidation identified"
+
     atr_pct = (atr / close * 100) if (atr is not None and atr == atr and close) else None
     uncertainty_base = (
         f"ATR(14) = {_fmt(atr)} ≈ {_fmt(atr_pct, 1)}% of price per bar — levels can be "
@@ -286,7 +329,7 @@ def build_scenarios(df: pd.DataFrame, symbol: str = "", timeframe: str = "1d",
                 f"invalidation level; targets are the resistance clusters above."
             ),
             "evidence": bull_ev or ["No bullish evidence identified in the current data"],
-            "invalidation": _below_structural(),
+            "invalidation": _below_structural() or _fallback_invalidation("below"),
             "uncertainty": uncertainty_base,
             "weight": weights["bullish"],
         },
@@ -298,7 +341,7 @@ def build_scenarios(df: pd.DataFrame, symbol: str = "", timeframe: str = "1d",
                 f"invalidation level; supports below are the downside references."
             ),
             "evidence": bear_ev or ["No bearish evidence identified in the current data"],
-            "invalidation": _above_structural(),
+            "invalidation": _above_structural() or _fallback_invalidation("above"),
             "uncertainty": uncertainty_base,
             "weight": weights["bearish"],
         },
@@ -310,7 +353,7 @@ def build_scenarios(df: pd.DataFrame, symbol: str = "", timeframe: str = "1d",
                 "until one side's invalidation level triggers."
             ),
             "evidence": neut_ev or ["No range context identified — insufficient structure in data"],
-            "invalidation": range_inv if (sup or res) else None,
+            "invalidation": range_inv if (sup or res) else _fallback_invalidation("range"),
             "uncertainty": uncertainty_base,
             "weight": weights["neutral"],
         },

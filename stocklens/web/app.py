@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from stocklens import (alerts, analysis, charts, config, data, monitor,
-                       options, scenarios, screener, sec, __version__)
+                       options, scenarios, screener, sec, ta, __version__)
 from stocklens.portfolio import PortfolioDB
 from stocklens.web import analyst, auth
 from stocklens.web.auth import require_session
@@ -504,6 +504,36 @@ def create_app() -> FastAPI:
             return _err(str(exc), status=422)
         return _json(payload)
 
+    # --------------------------- v0.3 technical analysis -------------------- #
+    @app.get("/api/ta/{symbol}")
+    def ta_route(symbol: str,
+                 timeframes: str = Query("15m,1h,1d,1wk"),
+                 lookback: int = Query(260, ge=2, le=2000),
+                 validate: bool = Query(False),
+                 benchmarks: bool = Query(True),
+                 _: str = Depends(require_session)):
+        """Full v0.3 technical package (frozen contract §E).
+
+        Provider-budgeted (not a cheap path): one call may fan out to several
+        timeframes plus benchmarks. Response = ``ta.technical_package``
+        payload, degrading block by block with ``errors`` recorded.
+        """
+        sym = _symbol(symbol)
+        tfs = tuple(t.strip() for t in timeframes.split(",") if t.strip())
+        if not tfs:
+            return _err("timeframes must be a non-empty comma-separated list")
+        bad = [t for t in tfs if t not in config.TIMEFRAMES]
+        if bad:
+            return _err(f"unknown timeframes {bad}; allowed: {sorted(config.TIMEFRAMES)}")
+        try:
+            payload = ta.technical_package(sym, timeframes=tfs,
+                                           lookback=lookback,
+                                           benchmarks=benchmarks,
+                                           validate=validate)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        return _json(payload)
+
     # ------------------------------ portfolio ----------------------------- #
     @app.get("/api/portfolio")
     def portfolio_view(_: str = Depends(require_session)):
@@ -763,18 +793,26 @@ def create_app() -> FastAPI:
         condition = str(payload.get("condition") or "").strip()
         threshold = payload.get("threshold")
         note = str(payload.get("note") or "")
-        if not symbol or not re.fullmatch(r"[A-Za-z0-9.\-]{1,12}", symbol):
+        # v0.3 spec form (KIND:SYM:PARAM) may carry the symbol inside the
+        # condition, so a bare payload symbol is only required otherwise.
+        spec_form = ":" in condition
+        if not spec_form and (not symbol
+                              or not re.fullmatch(r"[A-Za-z0-9.\-]{1,12}", symbol)):
             return _err("invalid symbol")
+        base_kind = condition.split(":", 1)[0].strip().lower()
+        known = set(alerts.CONDITIONS)
+        if base_kind not in known:
+            return _err(f"condition must be one of {sorted(known)} "
+                        "(v0.3 spec form: KIND:SYM:PARAM)")
+        if not spec_form:
+            try:
+                threshold = float(threshold)
+            except (TypeError, ValueError):
+                return _err("threshold must be a number")
         try:
-            threshold = float(threshold)
-        except (TypeError, ValueError):
-            return _err("threshold must be a number")
-        known = {"price_above", "price_below", "change_pct_above", "change_pct_below",
-                 "rsi_above", "rsi_below", "volume_above"}
-        if condition not in known:
-            return _err(f"condition must be one of {sorted(known)}")
-        try:
-            alert_id = alerts.add_alert(symbol, condition, threshold, note=note)
+            alert_id = alerts.add_alert(symbol, condition,
+                                        0.0 if threshold is None else float(threshold),
+                                        note)
         except ValueError as exc:
             return _err(str(exc), status=400)
         return _json({"ok": True, "id": alert_id})
@@ -922,6 +960,7 @@ def _alert_row(r: dict) -> dict:
         "symbol": r.get("symbol"),
         "condition": r.get("condition"),
         "threshold": r.get("threshold"),
+        "param": r.get("param") or "",
         "active": bool(r.get("active")),
         "note": r.get("note"),
         "created_at": r.get("created_utc"),
