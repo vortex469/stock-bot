@@ -30,6 +30,7 @@ spec symbol wins when both are given).
 """
 from __future__ import annotations
 
+import math
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -79,12 +80,24 @@ V3_PARAM_KINDS = ("score_above", "score_below", "rvol_above", "regime")
 #: Valid labels for ``regime:`` conditions — must match regime.detect_regime.
 REGIME_LABELS = ("bullish", "bearish", "sideways", "high_vol")
 
+#: v0.4 condition grammar (frozen v0.4 contract §4.1).
+V4_CONDITION_KINDS = (
+    "pcr_above",
+    "pcr_below",
+    "atm_iv_above",
+    "atm_iv_below",
+    "uoa",
+)
+
+#: v0.4 kinds whose spec carries a parameter (``KIND:SYM:PARAM``).
+V4_PARAM_KINDS = ("pcr_above", "pcr_below", "atm_iv_above", "atm_iv_below")
+
 V2_CONDITION_KINDS = (
     "price_above", "price_below", "change_pct_above", "change_pct_below",
     "rsi_above", "rsi_below", "volume_above",
 )
 
-CONDITIONS = V2_CONDITION_KINDS + V3_CONDITION_KINDS
+CONDITIONS = V2_CONDITION_KINDS + V3_CONDITION_KINDS + V4_CONDITION_KINDS
 
 
 def _utcnow() -> str:
@@ -127,7 +140,7 @@ def add_alert(symbol: str, condition: str, threshold: float, note: str = "", pat
     if ":" in raw:
         parts = [p.strip() for p in raw.split(":") if p.strip() != ""]
         kind = parts[0].lower()
-        if kind not in V3_CONDITION_KINDS:
+        if kind not in V3_CONDITION_KINDS + V4_CONDITION_KINDS:
             raise ValueError(f"Unknown condition '{condition}'. Allowed: {sorted(CONDITIONS)}")
         if kind == "regime":
             # regime:LABEL  or  regime:SYM:LABEL
@@ -142,6 +155,12 @@ def add_alert(symbol: str, condition: str, threshold: float, note: str = "", pat
                     f"Invalid regime label '{param}'. Allowed: {list(REGIME_LABELS)}"
                 )
             threshold = 0.0
+        elif kind == "uoa":
+            # v0.4: uoa:SYMBOL — activity detection carries no threshold.
+            if len(parts) != 2:
+                raise ValueError("uoa condition must be uoa:SYMBOL (no threshold)")
+            spec_symbol = parts[1]
+            threshold = 0.0
         else:
             # KIND:SYM:PARAM
             if len(parts) != 3:
@@ -153,6 +172,10 @@ def add_alert(symbol: str, condition: str, threshold: float, note: str = "", pat
                 raise ValueError(
                     f"{kind} threshold must be a number, got '{thr_txt}'"
                 ) from None
+            if not math.isfinite(threshold):
+                raise ValueError(
+                    f"{kind} threshold must be a finite number, got '{thr_txt}'"
+                )
     if kind not in CONDITIONS:
         raise ValueError(f"Unknown condition '{condition}'. Allowed: {sorted(CONDITIONS)}")
     if kind == "regime" and not param:
@@ -270,12 +293,118 @@ def _evaluate_v3(alert, kind, sym, thr, param, indicator_fetch, benchmark_fetch)
         return _no(f"evaluation failed: {type(exc).__name__}: {exc}")
 
 
-def _evaluate(alert: dict, quotes: dict, indicator_fetch=None, benchmark_fetch=None) -> tuple[bool, float | None, str]:
+def _evaluate_v4(alert, kind, sym, thr, param, options_fetch):
+    """Evaluate a v0.4 options condition with the options engine.
+
+    options_fetch: callable(symbol) -> options_package dict (check_alerts
+    defaults it to options_intel.options_package). Returns
+    (fired, observed_value, detail). Fetch/evaluation errors come back as
+    non-firing detail strings — per-condition isolation identical to v0.3
+    (frozen v0.4 contract §4.1).
+    """
+
+    def _no(detail):
+        return False, None, detail
+
+    try:
+        pkg = options_fetch(sym)
+    except Exception as exc:  # noqa: BLE001
+        return _no(f"options fetch failed: {type(exc).__name__}: {exc}")
+    if not isinstance(pkg, dict):
+        return _no("options package unavailable")
+    analysis = pkg.get("analysis") or {}
+
+    try:
+        if kind in ("pcr_above", "pcr_below"):
+            put_call = analysis.get("put_call") or {}
+            pcr = put_call.get("pcr_volume")
+            if pcr is None:
+                # Tolerate a totals-nested shape too (never fabricate: None
+                # stays None and the alert degrades with a note).
+                pcr = (put_call.get("totals") or {}).get("pcr_volume")
+            if pcr is None:
+                return _no("put/call volume ratio unavailable (no volume data)")
+            pcr = float(pcr)
+            fired = pcr > thr if kind == "pcr_above" else pcr < thr
+            op = ">" if kind == "pcr_above" else "<"
+            return fired, pcr, f"PCR(volume) {pcr:.3f} vs {op} {thr}"
+
+        if kind in ("atm_iv_above", "atm_iv_below"):
+            iv_pct = _atm_iv_percent(analysis)
+            if iv_pct is None:
+                return _no("ATM implied volatility unavailable")
+            fired = iv_pct > thr if kind == "atm_iv_above" else iv_pct < thr
+            op = ">" if kind == "atm_iv_above" else "<"
+            return fired, float(iv_pct), f"ATM IV {iv_pct:.1f}% vs {op} {thr}%"
+
+        if kind == "uoa":
+            uoa = analysis.get("unusual_activity") or {}
+            events = uoa.get("events")
+            if not isinstance(events, list):
+                return _no("unusual-activity data unavailable")
+            if not events:
+                note = uoa.get("note")
+                suffix = f" ({note})" if note else ""
+                return _no(f"no unusual activity{suffix}")
+            ratios = [
+                float(e["vol_oi_ratio"])
+                for e in events
+                if isinstance(e, dict)
+                and isinstance(e.get("vol_oi_ratio"), (int, float))
+                and e["vol_oi_ratio"] == e["vol_oi_ratio"]
+            ]
+            obs = max(ratios) if ratios else None
+            latest = events[-1] if isinstance(events[-1], dict) else {}
+            detail = (
+                f"{len(events)} unusual-activity event(s); latest "
+                f"{latest.get('type', '?')} strike {latest.get('strike', '?')} "
+                f"vol/OI {latest.get('vol_oi_ratio', 'n/a')}"
+            )
+            return True, (obs if obs is not None else None), detail
+
+        return _no("unknown condition")
+    except Exception as exc:  # noqa: BLE001
+        return _no(f"evaluation failed: {type(exc).__name__}: {exc}")
+
+
+def _atm_iv_percent(analysis: dict) -> float | None:
+    """ATM implied volatility in percent from an options package analysis.
+
+    Preference order: ``expected_move.iv_method_spot`` (selected expiry,
+    fraction -> percent), then the ``iv_skew`` ATM bucket mean, then the
+    first ``expiry_analysis`` entry with a valid ``atm_iv``. Returns None
+    when none is available — never a fabricated value (frozen v0.4 contract
+    §4.1: ATM IV in percent).
+    """
+    em = analysis.get("expected_move") or {}
+    iv = em.get("iv_method_spot")
+    if isinstance(iv, (int, float)) and iv == iv and iv > 0:
+        return float(iv) * 100.0
+    skew = analysis.get("iv_skew") or {}
+    iv = ((skew.get("buckets") or {}).get("atm") or {}).get("mean_iv")
+    if isinstance(iv, (int, float)) and iv == iv and iv > 0:
+        return float(iv) * 100.0
+    put_call = analysis.get("put_call") or {}
+    for entry in put_call.get("expiry_analysis") or []:
+        if not isinstance(entry, dict):
+            continue
+        iv = entry.get("atm_iv")
+        if isinstance(iv, (int, float)) and iv == iv and iv > 0:
+            return float(iv) * 100.0
+    return None
+
+
+def _evaluate(alert: dict, quotes: dict, indicator_fetch=None, benchmark_fetch=None, options_fetch=None) -> tuple[bool, float | None, str]:
     """Return (fired, observed_value, detail). indicator_fetch(symbol)->df for rsi/volume."""
     sym, kind, thr = alert["symbol"], alert["condition"], alert["threshold"]
     if kind in V3_CONDITION_KINDS:
         return _evaluate_v3(alert, kind, sym, thr, alert.get("param") or "",
                             indicator_fetch, benchmark_fetch)
+    if kind in V4_CONDITION_KINDS:
+        if options_fetch is None:
+            return False, None, "options data unavailable"
+        return _evaluate_v4(alert, kind, sym, thr, alert.get("param") or "",
+                            options_fetch)
     q = quotes.get(sym)
     if q is None or q.get("last_price") is None:
         return False, None, "no quote available"
@@ -315,11 +444,13 @@ def _evaluate(alert: dict, quotes: dict, indicator_fetch=None, benchmark_fetch=N
     return False, None, "unknown condition"
 
 
-def check_alerts(path=None, quote_fetch=None, indicator_fetch=None) -> list[dict]:
+def check_alerts(path=None, quote_fetch=None, indicator_fetch=None, options_fetch=None) -> list[dict]:
     """Evaluate all active alerts against live quotes.
 
     quote_fetch: callable(symbol) -> quote dict (defaults to stocklens.data.get_quote).
     indicator_fetch: callable(symbol) -> df (defaults to 6mo daily history).
+    options_fetch: callable(symbol) -> options_package dict (defaults to
+    options_intel.options_package without payoffs — v0.4 conditions only).
     Returns the list of alerts that fired THIS run (deduped by cooldown).
     """
     init_db(path)
@@ -337,6 +468,15 @@ def check_alerts(path=None, quote_fetch=None, indicator_fetch=None) -> list[dict
             from .data import fetch_history
 
             return fetch_history(symbol, "1d", period="6mo")["df"]
+
+    if options_fetch is None:
+        def options_fetch(symbol):
+            # Lazy import: v0.4 conditions only. Any failure (including a
+            # missing options_intel module) degrades to a non-firing detail
+            # inside _evaluate_v4 — alerts checks never crash the run.
+            from . import options_intel
+
+            return options_intel.options_package(symbol, include_payoffs=False)
 
     bench_cache: dict[str, object] = {}
 
@@ -360,7 +500,7 @@ def check_alerts(path=None, quote_fetch=None, indicator_fetch=None) -> list[dict
             sym = a["symbol"]
             if sym not in cache:
                 cache[sym] = quote_fetch(sym)
-            did_fire, val, detail = _evaluate(a, cache, indicator_fetch, benchmark_fetch)
+            did_fire, val, detail = _evaluate(a, cache, indicator_fetch, benchmark_fetch, options_fetch)
             if not did_fire:
                 continue
             last = a.get("last_triggered_utc")

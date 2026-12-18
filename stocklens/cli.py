@@ -391,6 +391,194 @@ def cmd_ta(args) -> int:
     return 0
 
 
+def cmd_options(args) -> int:
+    """v0.4 options intelligence (frozen v0.4 contract §4.3).
+
+    Forms:
+      stocklens options SYMBOL [--expiry E] [--no-payoffs] [--json]
+      stocklens options payoff SYMBOL --strategy NAME [--expiry E]
+      stocklens options calendar SYMBOL
+
+    Read-only analysis — no trade execution anywhere (contract §0.3).
+    Exit 0 success, 2 invalid input/symbol, 1 unexpected failure.
+    """
+    from . import options_intel
+
+    toks = list(args.options_args)
+    mode = "package"
+    if toks and toks[0] in ("payoff", "calendar"):
+        mode, toks = toks[0], toks[1:]
+
+    # Manual token parse: the direct form must keep working while `payoff`
+    # and `calendar` act as subcommand words (argparse choices would reject
+    # a bare symbol). Same manual-validation convention as cmd_ta.
+    symbol = None
+    expiry = None
+    strategy = None
+    no_payoffs = False
+    as_json = False
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "--expiry" and i + 1 < len(toks):
+            expiry = toks[i + 1]
+            i += 2
+            continue
+        if t == "--strategy" and i + 1 < len(toks):
+            strategy = toks[i + 1]
+            i += 2
+            continue
+        if t == "--no-payoffs":
+            no_payoffs = True
+            i += 1
+            continue
+        if t == "--json":
+            as_json = True
+            i += 1
+            continue
+        if t.startswith("--"):
+            print(f"error: unknown option {t}", file=sys.stderr)
+            return 2
+        if symbol is None:
+            symbol = t
+            i += 1
+            continue
+        print(f"error: unexpected argument {t!r}", file=sys.stderr)
+        return 2
+    if not symbol:
+        print("error: options needs a symbol "
+              "(options SYMBOL | options payoff SYMBOL --strategy NAME | "
+              "options calendar SYMBOL)", file=sys.stderr)
+        return 2
+
+    if mode == "package":
+        try:
+            payload = options_intel.options_package(
+                symbol, expiry=expiry, include_payoffs=not no_payoffs)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:  # noqa: BLE001
+            print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        if as_json:
+            _out(payload)
+            return 0
+        # Compact human summary (contract §4.3).
+        print(f"{payload.get('symbol')} — options package "
+              f"({payload.get('generated_at_utc')}) "
+              f"[{payload.get('data_class')} · {payload.get('source')}]")
+        spot = payload.get("spot")
+        print(f"spot: {spot if spot is not None else 'n/a'}")
+        print(f"selected expiry: {payload.get('selected_expiry') or 'n/a'}")
+        analysis = payload.get("analysis") or {}
+        put_call = analysis.get("put_call") or {}
+        pcr_v = put_call.get("pcr_volume")
+        pcr_oi = put_call.get("pcr_oi")
+        print(f"PCR volume: {pcr_v if pcr_v is not None else 'n/a'} | "
+              f"PCR OI: {pcr_oi if pcr_oi is not None else 'n/a'}")
+        em = analysis.get("expected_move") or {}
+        em_pct = em.get("pct_of_spot")
+        iv = em.get("iv_method_spot")
+        iv_pct = f"{float(iv) * 100:.1f}%" if isinstance(iv, (int, float)) else "n/a"
+        # pct_of_spot is a fraction (straddle/spot) — scale to percent for display.
+        em_disp = f"±{em_pct * 100:.2f}%" if isinstance(em_pct, (int, float)) else "n/a"
+        print(f"expected move: {em_disp} "
+              f"(ATM IV {iv_pct}, {em.get('days_to_expiry', '?')}d)")
+        mp = analysis.get("max_pain") or {}
+        print(f"max pain: {mp.get('strike') if mp.get('strike') is not None else 'n/a'}"
+              + (f" ({mp.get('note')})" if mp.get("strike") is None and mp.get("note") else ""))
+        liq = analysis.get("liquidity") or {}
+        print(f"liquidity: {liq.get('score') if liq.get('score') is not None else 'n/a'}"
+              f" ({liq.get('grade') or 'unrated'})")
+        uoa = analysis.get("unusual_activity") or {}
+        events = uoa.get("events") or []
+        print(f"unusual activity: {len(events)} event(s)"
+              + (f" — {uoa.get('note')}" if not events and uoa.get("note") else ""))
+        for err in (payload.get("errors") or [])[:5]:
+            print(f"error: {err}")
+        return 0
+
+    if mode == "calendar":
+        try:
+            cal = options_intel.expiration_calendar(symbol)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:  # noqa: BLE001
+            print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        if as_json:
+            _out(cal)
+            return 0
+        print(f"{symbol} — expiration calendar "
+              f"({len(cal.get('expirations') or [])} expiry(ies), "
+              f"source: {cal.get('source', 'yahoo')})")
+        for e in cal.get("expirations") or []:
+            cadence = e.get("cadence") or ""
+            dte = e.get("dte", "?")
+            print(f"  {e.get('expiry')}  DTE {str(dte):>3}  {cadence}")
+        return 0
+
+    # mode == "payoff"
+    if not strategy:
+        print("error: options payoff needs --strategy NAME", file=sys.stderr)
+        return 2
+    try:
+        payoffs = options_intel.standard_payoffs(symbol, expiry=expiry)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    entry = next((p for p in payoffs
+                  if str(p.get("strategy", "")).lower()
+                  == strategy.strip().lower()), None)
+    if entry is None:
+        allowed = sorted(getattr(options_intel, "STANDARD_STRATEGIES", []) or
+                         [p.get("strategy") for p in payoffs])
+        print(f"error: unknown strategy {strategy!r}; allowed: {allowed}",
+              file=sys.stderr)
+        return 2
+    payoff_block = entry.get("payoff")
+    if not isinstance(payoff_block, dict):
+        print(f"error: payoff unavailable for {strategy.strip().lower()}: "
+              f"{entry.get('note') or 'no chain data'}", file=sys.stderr)
+        return 2
+    try:
+        html_path = options_intel.render_payoff_html(payoff_block, symbol)
+    except Exception:  # noqa: BLE001
+        html_path = None
+    if as_json:
+        _out({"payoff": payoff_block, "html_path": html_path,
+              "symbol": symbol,
+              "generated_at_utc": payload_now()})
+        return 0
+    print(f"{symbol} — {entry.get('strategy', strategy)} payoff "
+          f"(analysis only — no trade execution)")
+    print(f"max profit: {payoff_block.get('max_profit') if payoff_block.get('max_profit') is not None else 'unbounded/unknown'} | "
+          f"max loss: {payoff_block.get('max_loss') if payoff_block.get('max_loss') is not None else 'unknown'}")
+    bes = payoff_block.get("breakevens") or []
+    print(f"breakevens: {', '.join(str(b) for b in bes) if bes else 'none'}")
+    if payoff_block.get("premium_missing"):
+        print("warning: premium data missing — payoff uses model prices "
+              "(see note)")
+    if payoff_block.get("note"):
+        print(f"note: {payoff_block['note']}")
+    if html_path:
+        print(f"chart: {html_path}")
+    return 0
+
+
+def payload_now() -> str:
+    """UTC timestamp helper for CLI payloads (kept tiny to avoid imports
+    at module scope)."""
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 def cmd_alert(args) -> int:
     from . import alerts as A
 
@@ -472,7 +660,8 @@ def cmd_verify(args) -> int:
         check(f"import {mod}", lambda m=mod: _mod_version(m))
     for mod in ("config", "data", "sec", "indicators", "patterns", "analysis",
                 "charts", "portfolio", "screener", "backtest", "alerts", "report",
-                "volume", "vwap", "fibonacci", "relative", "regime", "scenarios", "ta"):
+                "volume", "vwap", "fibonacci", "relative", "regime", "scenarios",
+                "ta", "options", "options_intel"):
         check(f"module stocklens.{mod}", lambda m=mod: __import__(f"stocklens.{m}", fromlist=["x"]).__name__)
     from .config import CREDENTIALS_FILE, finnhub_available
 
@@ -587,6 +776,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also run the historical signal validation pass")
     sp.add_argument("--json", action="store_true", help="full technical_package JSON")
     sp.set_defaults(fn=cmd_ta)
+
+    # v0.4: `options` doubles as a namespace — REMAINDER keeps the direct
+    # form (options SYMBOL) working while payoff/calendar subcommand words
+    # are routed inside cmd_options (argparse choices would reject a symbol).
+    sp = sub.add_parser("options", help="v0.4 options intelligence (package | payoff | calendar)")
+    sp.add_argument("options_args", nargs=argparse.REMAINDER,
+                    help="SYMBOL | payoff SYMBOL --strategy NAME | calendar SYMBOL")
+    sp.set_defaults(fn=cmd_options)
 
     sp = sub.add_parser("alert", help="price/indicator alerts")
     sp.add_argument("alert_cmd", choices=["add", "list", "remove", "check", "history"])

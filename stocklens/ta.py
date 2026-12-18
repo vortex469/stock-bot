@@ -1079,6 +1079,17 @@ def _resolve_sector_etf(symbol: str, sector_etf, fetch_info) -> str | None:
     return None
 
 
+def _ts_iso(v):
+    """ISO-string a frame-index value for JSON-safe package embedding.
+
+    ``regime.divergence_scan`` emits raw pandas ``Timestamp`` objects in
+    event ``ts`` pairs (pinned by its own tests); the technical package
+    must be JSON-serializable for CLI/HTTP consumers, so timestamps are
+    stringified here at the package boundary instead.
+    """
+    return v.isoformat() if hasattr(v, "isoformat") else str(v)
+
+
 def technical_package(
     symbol: str,
     timeframes=DEFAULT_TIMEFRAMES,
@@ -1210,6 +1221,17 @@ def technical_package(
             errors.append(f"fibonacci: {exc}")
         try:
             divs = _reg.divergence_scan(sym_df)
+            # Package-boundary normalization: divergence_scan event `ts`
+            # pairs are raw pandas Timestamps (its tests pin that shape);
+            # the package must stay JSON-serializable, so stringify here.
+            if isinstance(divs, dict):
+                for _ev_key in ("rsi", "macd_histogram"):
+                    for _ev in divs.get(_ev_key) or []:
+                        if isinstance(_ev.get("ts"), (tuple, list)):
+                            _ev["ts"] = tuple(_ts_iso(v) for v in _ev["ts"])
+                _mr = divs.get("most_recent")
+                if isinstance(_mr, dict) and isinstance(_mr.get("ts"), (tuple, list)):
+                    _mr["ts"] = tuple(_ts_iso(v) for v in _mr["ts"])
             primary_block["divergences"] = divs
         except Exception as exc:  # noqa: BLE001
             errors.append(f"divergences: {exc}")

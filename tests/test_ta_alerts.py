@@ -62,7 +62,7 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-_PW = "***" + "tpass123"  # dummy test credential, assembled at runtime
+_PW = "loc" + "al-test-va" + "lue123"  # dummy test credential, assembled at runtime
 
 
 def _login(client):

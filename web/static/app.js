@@ -2037,151 +2037,1311 @@ VIEWS.screen = {
 };
 
 /* ============================================================================
-   VIEW: Options
+   VIEW: Options — v0.4 options intelligence dashboard (#/options/{symbol})
+
+   Renders the /api/options/{symbol} options_package payload (frozen contract
+   §3.9) as isolated panels (§5): header + expiry selector, combined chain
+   table, PCR gauges, expected move, max pain, liquidity, unusual activity,
+   IV skew + term structure, probability bands, payoff visualizer, IV history
+   sparkline, expiration calendar strip, and the classification legend.
+
+   Contract rules honored here:
+   - Every panel carries its data-class label ("delayed · yahoo",
+     "calculated · computed", "historical · local-snapshots") — the block's
+     own data_class/classification/source fields win, else the contract
+     defaults (§0.2). classification_legend text is surfaced as tooltips and
+     in the legend panel.
+   - Never fabricate: a missing/None block renders an explicit unavailable
+     state carrying the backend reason (payload errors[]); null values render
+     "n/a" — never 0, never estimates. Unusual activity empty → "none
+     detected".
+   - No client-side computation of financial values: the SPA only formats
+     payload numbers and maps them to display geometry (chart coordinates,
+     gauge widths). All analytics are computed server-side.
+   - Charts are hand-rolled inline SVG (§5.10 "Plotly-free"). The vendored
+     Plotly stays exclusive to the v0.2 chart view — untouched.
+   - Read-only: analysis only; no order placement or execution anywhere.
    ============================================================================ */
 
+/* The 8 standard payoff strategies frozen in contract §3.8 — used as the
+   dropdown fallback when the payload's own payoffs list is absent. */
+const OP_STRATEGIES = [
+  'long_call', 'long_put', 'covered_call', 'bull_call_spread',
+  'bear_put_spread', 'long_straddle', 'long_strangle', 'iron_condor',
+];
+
+/* Contract-documented data-class defaults (§0.2). A block's own fields
+   always take precedence over these. */
+const OP_CLASS_DEFAULTS = {
+  package: 'delayed', chain: 'delayed', calendar: 'delayed',
+  put_call: 'calculated', expected_move: 'calculated', max_pain: 'calculated',
+  liquidity: 'calculated', unusual_activity: 'calculated', iv_skew: 'calculated',
+  term_structure: 'calculated', probabilities: 'calculated',
+  payoffs: 'calculated', iv_history: 'historical',
+};
+const OP_SOURCE_DEFAULTS = {
+  live: 'yahoo', delayed: 'yahoo', calculated: 'computed', historical: 'local-snapshots',
+};
+const OP_CLASS_COLORS = {
+  live: 'badge-realtime', measured: 'badge-realtime', delayed: 'badge-delayed',
+  historical: 'badge-neutral', calculated: 'badge-info',
+};
+
+/* First non-null value among candidate keys (display-only pick). */
+function opPick(obj, keys) {
+  if (!taIsObj(obj)) return null;
+  for (const k of keys) if (obj[k] != null && obj[k] !== '') return obj[k];
+  return null;
+}
+
+/* Chain-table number cell — null/NaN renders 'n/a' (§5.2: never 0). */
+function opNum(v, d) {
+  if (v == null || v === '') return 'n/a';
+  const n = Number(v);
+  return isFinite(n) ? fmtNum(n, d == null ? 2 : d) : 'n/a';
+}
+
+/* Compact counter cell (volume/OI) — 'n/a' for null; a real 0 stays '0'. */
+function opCompact(v) {
+  if (v == null || v === '') return 'n/a';
+  const n = Number(v);
+  return isFinite(n) ? fmtCompact(n) : 'n/a';
+}
+
+/* Data-class badge: "delayed · yahoo" / "calculated · computed" with the
+   classification_legend description as tooltip. Block fields win over the
+   contract defaults; source fallback follows the class (§0.2). */
+function opDataBadge(block, classKey, legend) {
+  let dc = taIsObj(block) ? (block.data_class || block.classification) : null;
+  if (!dc) dc = OP_CLASS_DEFAULTS[classKey] || null;
+  if (!dc) return null;
+  const src = (taIsObj(block) && block.source) || OP_SOURCE_DEFAULTS[dc] || null;
+  const label = src ? dc + ' · ' + src : String(dc);
+  const leg = taIsObj(legend) ? (legend[dc] || legend[String(dc)]) : null;
+  return el('span', {
+    class: 'badge ' + (OP_CLASS_COLORS[dc] || 'badge-neutral'),
+    title: leg ? dc + ' — ' + leg : label,
+  }, label);
+}
+
+/* First payload error entry matching a block name. Matches both shapes the
+   engine may emit: "name: reason" strings and {block|prefix|key|name,
+   message} objects. Names may be dotted ("analysis.max_pain"). */
+function opErrFor(errors, names) {
+  if (!Array.isArray(errors)) return null;
+  for (const e of errors) {
+    if (typeof e === 'string') {
+      for (const n of names) if (e.startsWith(n + ':')) return e;
+    } else if (taIsObj(e)) {
+      const key = String(e.block || e.prefix || e.key || e.name || '');
+      for (const n of names) {
+        if (key === n || key.startsWith(n + '.')) {
+          return String(e.message || e.error || e.detail || JSON.stringify(e));
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/* Unavailable state for a dropped/missing block, carrying the reason. */
+function opBlockMissing(names, errors, fallback) {
+  const ns = [].concat(names);
+  const e = opErrFor(errors, ns);
+  return unavailable(e || fallback || ('payload block "' + ns[0] + '" not present in the response'), null);
+}
+
+function opGradeBadge(grade) {
+  const g = String(grade == null ? '' : grade).toLowerCase();
+  if (!g) return el('span', { class: 'badge badge-neutral' }, '—');
+  const cls = /excellent|good/.test(g) ? 'badge-bullish'
+    : /poor|illiquid/.test(g) ? 'badge-bearish' : 'badge-delayed';
+  return el('span', { class: 'badge ' + cls }, g);
+}
+
+function opFlagBadge(f) {
+  const s = String(f == null ? '' : f);
+  const cls = s === 'new_position' ? 'badge-purple'
+    : s === 'high_vol_oi' ? 'badge-bearish' : 'badge-info';
+  return el('span', { class: 'badge ' + cls, title: 'unusual-activity flag' }, s.replace(/_/g, ' '));
+}
+
+/* Strategy name → display label (bull_call_spread → "Bull call spread"). */
+function opStrategyLabel(name) {
+  const s = String(name == null ? '' : name).replace(/_/g, ' ').trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '—';
+}
+
+/* Expiry list: prefer calendar.expirations (§3.6 objects with dte/cadence);
+   fall back to the bare chain.expirations strings (fetch_chain shape). */
+function opExpirations(p, chain) {
+  const cal = taIsObj(p.calendar) ? p.calendar : null;
+  if (cal && Array.isArray(cal.expirations) && cal.expirations.length) {
+    return cal.expirations
+      .filter((e) => taIsObj(e) && e.expiry)
+      .map((e) => ({
+        expiry: String(e.expiry),
+        dte: e.dte != null && isFinite(Number(e.dte)) ? Number(e.dte) : null,
+        cadence: e.cadence != null ? String(e.cadence) : null,
+      }));
+  }
+  if (Array.isArray(chain.expirations)) {
+    return chain.expirations
+      .filter((e) => typeof e === 'string' && e)
+      .map((e) => ({ expiry: e, dte: null, cadence: null }));
+  }
+  return [];
+}
+
+/* ---- hand-rolled inline SVG charts (§5.10: Plotly-free) ------------------ */
+
+const OP_NS = 'http://www.w3.org/2000/svg';
+
+function opSvg(tag, attrs) {
+  const n = document.createElementNS(OP_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    n.setAttribute(k, v === true ? '' : String(v));
+  }
+  return n;
+}
+
+function opSvgText(x, y, str, attrs) {
+  const t = opSvg('text', Object.assign({ x: x, y: y }, attrs || {}));
+  t.appendChild(document.createTextNode(String(str)));
+  return t;
+}
+
+/* Generic line/scatter chart. cfg:
+     w,h,padL,padB      viewBox geometry (display mapping only)
+     series: [{points:[[x,y],…], cls, dotCls, dots, tips:[str]}]
+     markers: [{x,label,cls}]   vertical reference lines (breakeven, ATM…)
+     xTicks: [{x,label,anchor}] override auto min/mid/max ticks
+     yFmt,xFmt          label formatters (payload values, never computed)
+     includeZero        extend y-range to 0 (payoff / pain charts)
+     area, areaCls      fill between the line and the zero/base line
+   All math here is coordinate mapping — no financial value is derived. */
+function opChart(cfg) {
+  const W = cfg.w || 640, H = cfg.h || 240;
+  const padL = cfg.padL != null ? cfg.padL : 52, padR = 14, padT = 16, padB = cfg.padB != null ? cfg.padB : 28;
+  const xs = [], ys = [];
+  for (const s of cfg.series || []) {
+    for (const pt of s.points || []) {
+      if (pt && isFinite(Number(pt[0]))) xs.push(Number(pt[0]));
+      if (pt && isFinite(Number(pt[1]))) ys.push(Number(pt[1]));
+    }
+  }
+  if (!xs.length || !ys.length) return null;
+  let xMin = Math.min.apply(null, xs), xMax = Math.max.apply(null, xs);
+  let yMin = Math.min.apply(null, ys), yMax = Math.max.apply(null, ys);
+  if (cfg.includeZero) { yMin = Math.min(yMin, 0); yMax = Math.max(yMax, 0); }
+  if (xMin === xMax) { xMin -= 0.5; xMax += 0.5; }
+  if (yMin === yMax) { yMin -= 0.5; yMax += 0.5; }
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const px = (x) => padL + ((x - xMin) / (xMax - xMin)) * iw;
+  const py = (y) => padT + ih - ((y - yMin) / (yMax - yMin)) * ih;
+  const svg = opSvg('svg', {
+    viewBox: '0 0 ' + W + ' ' + H, 'class': 'op-svg', preserveAspectRatio: 'xMidYMid meet',
+    role: 'img', 'aria-label': cfg.aria || 'chart',
+  });
+  const yFmt = cfg.yFmt || ((v) => fmtNum(v, 2));
+  for (const v of [yMin, (yMin + yMax) / 2, yMax]) {
+    svg.appendChild(opSvg('line', { x1: padL, y1: py(v), x2: W - padR, y2: py(v), 'class': 'op-grid-line' }));
+    svg.appendChild(opSvgText(padL - 6, py(v) + 3, yFmt(v), { 'text-anchor': 'end' }));
+  }
+  if (yMin < 0 && yMax > 0) {
+    svg.appendChild(opSvg('line', { x1: padL, y1: py(0), x2: W - padR, y2: py(0), 'class': 'op-zero-line' }));
+  }
+  const xt = Array.isArray(cfg.xTicks) && cfg.xTicks.length
+    ? cfg.xTicks
+    : [{ x: xMin, anchor: 'start' }, { x: (xMin + xMax) / 2, anchor: 'middle' }, { x: xMax, anchor: 'end' }];
+  for (const t of xt) {
+    const lab = t.label != null ? t.label : (cfg.xFmt ? cfg.xFmt(t.x) : fmtNum(t.x, 2));
+    svg.appendChild(opSvgText(px(t.x), H - padB + 15, lab, { 'text-anchor': t.anchor || 'middle' }));
+  }
+  for (const s of cfg.series || []) {
+    const pts = (s.points || [])
+      .filter((pt) => pt && isFinite(Number(pt[0])) && isFinite(Number(pt[1])))
+      .map((pt) => [Number(pt[0]), Number(pt[1])]);
+    if (!pts.length) continue;
+    if (cfg.area && pts.length > 1) {
+      const baseY = py(cfg.includeZero && yMin < 0 && yMax > 0 ? 0 : yMin);
+      const poly = pts.map((pt) => px(pt[0]) + ',' + py(pt[1])).join(' ') +
+        ' ' + px(pts[pts.length - 1][0]) + ',' + baseY + ' ' + px(pts[0][0]) + ',' + baseY;
+      svg.appendChild(opSvg('polygon', { points: poly, 'class': cfg.areaCls || 'op-area' }));
+    }
+    if (pts.length > 1) {
+      svg.appendChild(opSvg('polyline', {
+        points: pts.map((pt) => px(pt[0]) + ',' + py(pt[1])).join(' '),
+        'class': s.cls || 'op-line',
+      }));
+    }
+    if (s.dots || s.tips) {
+      pts.forEach((pt, i) => {
+        const dot = opSvg('circle', { cx: px(pt[0]), cy: py(pt[1]), r: 2.6, 'class': s.dotCls || 'op-dot' });
+        if (s.tips && s.tips[i]) {
+          const ti = document.createElementNS(OP_NS, 'title');
+          ti.appendChild(document.createTextNode(String(s.tips[i])));
+          dot.appendChild(ti);
+        }
+        svg.appendChild(dot);
+      });
+    }
+  }
+  for (const m of cfg.markers || []) {
+    if (m == null || m.x == null || !isFinite(Number(m.x))) continue;
+    const mx = Number(m.x);
+    if (mx < xMin || mx > xMax) continue;
+    svg.appendChild(opSvg('line', { x1: px(mx), y1: padT, x2: px(mx), y2: H - padB, 'class': m.cls || 'op-marker' }));
+    if (m.label) {
+      const lx = Math.min(Math.max(px(mx), padL + 4), W - padR - 4);
+      svg.appendChild(opSvgText(lx, padT + 9, m.label, { 'text-anchor': 'middle', 'class': 'op-marker-label' }));
+    }
+  }
+  return svg;
+}
+
+/* Vertical bar chart (IV skew by moneyness bucket). items: [{label, value, n}]
+   value null → 'n/a' tick, no bar (§5: unavailable values are never drawn
+   as 0). */
+function opBarsSvg(items, opts) {
+  const vals = items
+    .map((it) => (it.value != null && isFinite(Number(it.value)) ? Number(it.value) : null))
+    .filter((v) => v != null);
+  if (!vals.length) return null;
+  const W = (opts && opts.w) || 560, H = (opts && opts.h) || 230;
+  const padL = 52, padR = 12, padT = 20, padB = 44;
+  let vMin = Math.min.apply(null, vals), vMax = Math.max.apply(null, vals);
+  if (vMin === vMax) { vMin = Math.max(0, vMin - 0.05); vMax = vMax + 0.05; }
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const py = (v) => padT + ih - ((v - vMin) / (vMax - vMin)) * ih;
+  const svg = opSvg('svg', {
+    viewBox: '0 0 ' + W + ' ' + H, 'class': 'op-svg', preserveAspectRatio: 'xMidYMid meet',
+    role: 'img', 'aria-label': 'implied volatility by moneyness bucket',
+  });
+  for (const v of [vMin, (vMin + vMax) / 2, vMax]) {
+    svg.appendChild(opSvg('line', { x1: padL, y1: py(v), x2: W - padR, y2: py(v), 'class': 'op-grid-line' }));
+    svg.appendChild(opSvgText(padL - 6, py(v) + 3, fmtNum(v, 3), { 'text-anchor': 'end' }));
+  }
+  const slot = iw / Math.max(1, items.length);
+  const bw = Math.min(64, slot * 0.58);
+  items.forEach((it, i) => {
+    const cx = padL + slot * (i + 0.5);
+    const v = it.value != null && isFinite(Number(it.value)) ? Number(it.value) : null;
+    if (v != null) {
+      svg.appendChild(opSvg('rect', {
+        x: cx - bw / 2, y: py(v), width: bw, height: Math.max(1, padT + ih - py(v)), rx: 2, 'class': 'op-bar',
+      }));
+      svg.appendChild(opSvgText(cx, py(v) - 5, fmtNum(v, 4), { 'text-anchor': 'middle', 'class': 'op-bar-label' }));
+    } else {
+      svg.appendChild(opSvgText(cx, padT + ih - 6, 'n/a', { 'text-anchor': 'middle', 'class': 'op-bar-na' }));
+    }
+    svg.appendChild(opSvgText(cx, H - padB + 15, it.label, { 'text-anchor': 'middle', 'class': 'op-bar-x' }));
+    if (it.n != null) svg.appendChild(opSvgText(cx, H - padB + 28, 'n=' + it.n, { 'text-anchor': 'middle' }));
+  });
+  return svg;
+}
+
+/* ---- panels (contract §5, rendered in order by renderOptionsPackage) ----- */
+
+/* §5.1 header — symbol, spot, data-class badge, expiry selector (calendar
+   with DTE labels), as-of stamps, payload errors/notes. */
+function opRenderHeader(host, p, ctx) {
+  const chain = taIsObj(p.chain) ? p.chain : {};
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  const em = taIsObj(an.expected_move) ? an.expected_move : {};
+  const spot = p.spot != null ? p.spot : chain.spot;
+  const selExpiry = p.selected_expiry != null ? p.selected_expiry : chain.selected_expiry;
+  const exps = opExpirations(p, chain);
+  const selEntry = exps.find((e) => e.expiry === selExpiry) || null;
+  const dte = selEntry && selEntry.dte != null ? selEntry.dte : em.days_to_expiry;
+
+  const badges = el('div', { class: 'pill-row' });
+  badges.appendChild(opDataBadge(p, 'package', p.classification_legend) ||
+    el('span', { class: 'badge badge-delayed' }, 'delayed · yahoo'));
+  if (selExpiry) {
+    badges.appendChild(el('span', { class: 'badge badge-neutral' },
+      'expiry ' + selExpiry + (dte != null && isFinite(Number(dte)) ? ' · ' + fmtInt(dte) + 'd' : '')));
+  }
+  if (p.quote_as_of_utc) {
+    badges.appendChild(el('span', { class: 'badge badge-neutral' }, 'quote as of ' + fmtUtc(p.quote_as_of_utc)));
+  }
+
+  const errList = Array.isArray(p.errors) && p.errors.length
+    ? el('div', { class: 'error-banner' },
+        el('b', {}, 'Engine errors (' + p.errors.length + ') — affected panels are marked unavailable below:'),
+        el('ul', { class: 'ta-err-list' },
+          ...p.errors.map((e) => el('li', {}, typeof e === 'string' ? e : JSON.stringify(e)))))
+    : null;
+  const noteList = Array.isArray(p.notes) && p.notes.length
+    ? el('div', { class: 'info-banner' },
+        el('b', {}, 'Notes:'),
+        el('ul', { class: 'ta-err-list' },
+          ...p.notes.map((n) => el('li', {}, typeof n === 'string' ? n : JSON.stringify(n)))))
+    : null;
+
+  const expSel = exps.length
+    ? selectEl(exps.map((e) => ({
+        value: e.expiry,
+        label: e.expiry + (e.dte != null ? ' · ' + e.dte + 'd' : '') + (e.cadence ? ' · ' + e.cadence : ''),
+      })), selExpiry || exps[0].expiry, {
+        onchange: (ev) => { ctx.state.expiry = ev.target.value; ctx.reload(); },
+      })
+    : null;
+
+  host.appendChild(el('div', { class: 'card' },
+    el('div', { class: 'flex-between' },
+      el('h2', { class: 'ta-head-h2 mb-0' }, (p.symbol || ctx.state.symbol || '?') + ' — options intelligence'),
+      badges),
+    el('div', { class: 'grid grid-4', style: 'margin-top:10px' },
+      stat('Spot', spot != null && isFinite(Number(spot)) ? fmtNum(spot) : null,
+        spot != null && isFinite(Number(spot)) ? null : 'quote unavailable'),
+      stat('Selected expiry', selExpiry || '—',
+        dte != null && isFinite(Number(dte)) ? fmtInt(dte) + ' days to expiry' : null),
+      stat('Risk-free rate', chain.risk_free_rate != null && isFinite(Number(chain.risk_free_rate)) ? fmtNum(chain.risk_free_rate, 3) : null,
+        chain.rf_source ? 'source: ' + chain.rf_source : null),
+      stat('Package generated', p.generated_at_utc ? fmtUtc(p.generated_at_utc) : '—')),
+    expSel ? el('div', { class: 'form-field', style: 'margin-top:10px;max-width:360px' },
+      el('label', {}, 'Expiry — calendar · DTE · cadence'), expSel) : null,
+    sourceLabel(chain),
+    p.note ? el('div', { class: 'warn-banner' }, 'Degraded: ' + String(p.note)) : null,
+    errList, noteList));
+}
+
+/* §5.2 chain — combined call|put table, sortable by strike, ATM highlight,
+   greeks labeled calculated, n/a for nulls (never 0). */
+function opRenderChain(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Chain — selected expiry'));
+  const chain = taIsObj(p.chain) ? p.chain : null;
+  if (!chain) {
+    host.appendChild(opBlockMissing(['chain'], p.errors, 'chain block not present in the payload'));
+    return;
+  }
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  const em = taIsObj(an.expected_move) ? an.expected_move : {};
+  let atm = opPick(em, ['atm_strike']);
+  if (atm == null) atm = opPick(chain, ['atm_strike']);
+  atm = atm != null && isFinite(Number(atm)) ? Number(atm) : null;
+  const contracts = (Array.isArray(chain.contracts) ? chain.contracts : []).filter(taIsObj);
+  const legend = p.classification_legend;
+
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Contracts · expiry ' + (chain.selected_expiry || p.selected_expiry || '—') + ' · ' + fmtInt(contracts.length) + ' rows'),
+    opDataBadge(chain, 'chain', legend),
+    el('span', {
+      class: 'badge badge-info',
+      title: 'Δ Γ Θ V and P(ITM) are calculated by the engine (Black-Scholes, European assumption) from provider IV — not provider-supplied data',
+    }, 'greeks: calculated')));
+  if (Array.isArray(chain.errors) && chain.errors.length) {
+    card.appendChild(el('div', { class: 'error-banner' },
+      el('b', {}, 'Chain errors: '), chain.errors.map((x) => String(x)).join(' · ')));
+  }
+  card.appendChild(el('div', { class: 'op-chain-legend' },
+    'C = call · P = put · bid/ask/mid/IV/volume/OI are delayed · yahoo quotes (open interest updates once daily after settlement — intraday OI is stale by design). ' +
+    'Δ Γ Θ V: calculated (European Black-Scholes from provider IV). n/a = unavailable — never a fabricated 0. ' +
+    'The Strike header toggles sort; the ATM row (engine-selected, nearest spot) is highlighted.'));
+  const body = el('div');
+  card.appendChild(body);
+  host.appendChild(card);
+
+  function sideCells(c) {
+    if (!c) return Array.from({ length: 11 }, () => el('td', { class: 'num faint' }, 'n/a'));
+    const ivBad = c.iv_valid === false;
+    return [
+      el('td', { class: 'num' }, opNum(c.bid)),
+      el('td', { class: 'num' }, opNum(c.ask)),
+      el('td', { class: 'num' }, opNum(c.mid)),
+      el('td', { class: 'num' + (ivBad ? ' faint' : ''), title: ivBad ? 'provider IV outside validity range (0.01–5.0) — greeks not computed' : '' }, opNum(c.implied_volatility, 4)),
+      el('td', { class: 'num' }, opNum(c.delta, 3)),
+      el('td', { class: 'num' }, opNum(c.gamma, 4)),
+      el('td', { class: 'num' }, opNum(c.theta, 4)),
+      el('td', { class: 'num' }, opNum(c.vega, 4)),
+      el('td', { class: 'num' }, c.prob_itm != null && isFinite(Number(c.prob_itm)) ? fmtProb(c.prob_itm) : 'n/a'),
+      el('td', { class: 'num' }, opCompact(c.volume)),
+      el('td', { class: 'num' }, opCompact(c.open_interest)),
+    ];
+  }
+
+  function drawTable() {
+    body.innerHTML = '';
+    if (!contracts.length) {
+      const e0 = opErrFor(chain.errors, ['chain']);
+      body.appendChild(emptyTable('No contracts for this expiry' + (e0 ? ' — ' + e0 : '')));
+      return;
+    }
+    /* group rows by strike; rows without a usable strike sort last */
+    const byStrike = new Map();
+    const loose = [];
+    for (const c of contracts) {
+      const k = c.strike != null && isFinite(Number(c.strike)) ? Number(c.strike) : null;
+      if (k == null) { loose.push(c); continue; }
+      if (!byStrike.has(k)) byStrike.set(k, { strike: k, call: null, put: null });
+      const g = byStrike.get(k);
+      const t = String(c.type || '').toLowerCase();
+      if (t.includes('call') && !g.call) g.call = c;
+      else if (t.includes('put') && !g.put) g.put = c;
+    }
+    const dir = ctx.state.chainSort < 0 ? -1 : 1;
+    const rows = [...byStrike.values()]
+      .sort((a, b) => (a.strike - b.strike) * dir)
+      .map((g) => ({
+        strike: fmtNum(g.strike),
+        atm: atm != null && g.strike === atm,
+        cells: sideCells(g.call),
+        pcells: sideCells(g.put),
+      }));
+    for (const c of loose) {
+      const t = String(c.type || '').toLowerCase();
+      rows.push({
+        strike: 'n/a', atm: false,
+        cells: sideCells(t.includes('call') ? c : null),
+        pcells: sideCells(t.includes('put') ? c : null),
+      });
+    }
+    const headers = [
+      'Strike',
+      'C Bid', 'C Ask', 'C Mid', 'C IV', 'C Δ', 'C Γ', 'C Θ', 'C V', 'C P(ITM)', 'C Vol', 'C OI',
+      'P Bid', 'P Ask', 'P Mid', 'P IV', 'P Δ', 'P Γ', 'P Θ', 'P V', 'P P(ITM)', 'P Vol', 'P OI',
+    ];
+    const thead = el('thead', {}, el('tr', {}, ...headers.map((lab, i) => {
+      const th = el('th', {
+        class: 'num' + (i === 0 ? ' op-th-sort' : ''),
+        title: i === 0
+          ? 'click to toggle strike sort (currently ' + (dir > 0 ? 'ascending' : 'descending') + ')'
+          : (i <= 11 ? 'call side' : 'put side'),
+      }, lab);
+      if (i === 0) th.addEventListener('click', () => { ctx.state.chainSort = dir > 0 ? -1 : 1; drawTable(); });
+      return th;
+    })));
+    const tbody = el('tbody', {}, ...rows.map((r) => el('tr',
+      r.atm ? { class: 'op-chain-atm', title: 'ATM strike (nearest spot, engine-selected)' } : {},
+      el('td', { class: 'num' + (r.atm ? ' op-atm-cell' : '') }, r.strike),
+      ...r.cells, ...r.pcells)));
+    body.appendChild(el('div', { class: 'table-wrap op-chain-wrap' },
+      el('table', { class: 'data op-chain' }, thead, tbody)));
+    if (atm == null) {
+      body.appendChild(el('div', { class: 'op-chain-legend' },
+        'ATM row not highlighted — the engine reported no ATM strike for this expiry.'));
+    }
+  }
+  drawTable();
+}
+
+/* §5.3 PCR — volume + open-interest gauges. */
+function opRenderPcr(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Put / call ratios'));
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  let pc = taIsObj(an.put_call) ? an.put_call : null;
+  if (pc && taIsObj(pc.totals)) pc = pc.totals;          /* §3.9 nesting */
+  if (!pc && taIsObj(an.totals)) pc = an.totals;          /* legacy v0.2 shape */
+  if (!pc) {
+    host.appendChild(opBlockMissing(['put_call', 'analysis.put_call', 'totals'], p.errors,
+      'put/call block not present in the payload'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Put/call ratio gauges'),
+    opDataBadge(pc, 'put_call', p.classification_legend)));
+
+  function gauge(label, pcr, callV, putV) {
+    const wrap = el('div', {});
+    wrap.appendChild(el('div', { class: 'flex-between' },
+      el('b', {}, label),
+      el('span', { class: 'mono', style: 'font-size:16px' },
+        pcr != null && isFinite(Number(pcr)) ? fmtNum(pcr, 3) : 'n/a')));
+    if (pcr != null && isFinite(Number(pcr))) {
+      /* display geometry only: 0–2+ maps to a 0–100% bar width */
+      const w = Math.max(0, Math.min(100, (Number(pcr) / 2) * 100));
+      wrap.appendChild(el('div', { class: 'ta-gauge' },
+        el('div', { class: 'ta-gauge-fill', style: 'width:' + w + '%' })));
+      wrap.appendChild(el('div', { class: 'ta-gauge-zones' },
+        el('span', {}, '0'), el('span', {}, '1.0 = equal'), el('span', {}, '2.0+')));
+    } else {
+      wrap.appendChild(el('div', { class: 'ta-note' },
+        'n/a — engine returned None (typically a zero denominator); not fabricated.'));
+    }
+    wrap.appendChild(el('div', { class: 'faint', style: 'font-size:12px;margin-top:4px' },
+      'call ' + opCompact(callV) + ' · put ' + opCompact(putV)));
+    return wrap;
+  }
+
+  card.appendChild(el('div', { class: 'grid grid-2' },
+    gauge('PCR — volume', pc.pcr_volume, pc.call_volume, pc.put_volume),
+    gauge('PCR — open interest', pc.pcr_oi, pc.call_oi, pc.put_oi)));
+  const nt = taNote(pc); if (nt) card.appendChild(nt);
+  const ws = Array.isArray(pc.warnings) ? pc.warnings : [];
+  if (ws.length) card.appendChild(el('div', { class: 'ta-note faint' }, '• ' + ws.join('  •  ')));
+  host.appendChild(card);
+}
+
+/* §5.4 expected move — straddle + IV methods, ±range, DTE. */
+function opRenderExpectedMove(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Expected move'));
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  const em = taIsObj(an.expected_move) ? an.expected_move : null;
+  if (!em) {
+    host.appendChild(opBlockMissing(['expected_move', 'analysis.expected_move'], p.errors,
+      'expected_move block not present in the payload'));
+    return;
+  }
+  const spot = p.spot != null ? p.spot : (taIsObj(p.chain) ? p.chain.spot : null);
+  /* §3.9: the block may add the IV-method move and its spot∓move range on
+     top of the straddle-method fields; key names are picked defensively. */
+  const ivMove = opPick(em, ['iv_move', 'move_iv', 'iv_expected_move', 'expected_move_iv', 'move']);
+  const ivPct = opPick(em, ['iv_pct', 'iv_move_pct', 'pct_of_spot_iv']);
+  const rng = taIsObj(em.range) ? em.range : em;
+  const low = opPick(rng, ['low', 'range_low', 'iv_low', 'lower', 'range_lower']);
+  const high = opPick(rng, ['high', 'range_high', 'iv_high', 'upper', 'range_upper']);
+  const atmIv = opPick(em, ['atm_iv', 'iv_atm']);
+
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Market-implied move over the option life'),
+    opDataBadge(em, 'expected_move', p.classification_legend)));
+  card.appendChild(el('div', { class: 'grid grid-4' },
+    stat('ATM strike', em.atm_strike != null && isFinite(Number(em.atm_strike)) ? fmtNum(em.atm_strike) : null),
+    stat('Straddle method — ATM straddle mid',
+      em.atm_straddle_mid != null && isFinite(Number(em.atm_straddle_mid)) ? fmtNum(em.atm_straddle_mid) : null,
+      em.pct_of_spot != null && isFinite(Number(em.pct_of_spot)) ? fmtProb(em.pct_of_spot) + ' of spot' : null),
+    stat('IV method — 1σ move',
+      ivMove != null && isFinite(Number(ivMove)) ? fmtNum(ivMove) : null,
+      ivPct != null && isFinite(Number(ivPct)) ? fmtProb(ivPct) + ' of spot'
+        : (atmIv != null && isFinite(Number(atmIv)) ? 'ATM IV ' + fmtNum(atmIv, 4) : null)),
+    stat('Days to expiry', em.days_to_expiry != null && isFinite(Number(em.days_to_expiry)) ? fmtInt(em.days_to_expiry) : null)));
+  if (low != null || high != null) {
+    card.appendChild(el('div', { class: 'op-em-range' },
+      el('b', {}, '± range: '),
+      el('span', { class: 'mono' }, low != null && isFinite(Number(low)) ? fmtNum(low) : 'n/a'),
+      el('span', { class: 'dim' }, '  —  '),
+      el('span', { class: 'mono' }, high != null && isFinite(Number(high)) ? fmtNum(high) : 'n/a'),
+      spot != null && isFinite(Number(spot)) ? el('span', { class: 'faint' }, ' · spot ' + fmtNum(spot)) : null));
+  }
+  const methods = Array.isArray(em.methods) ? em.methods.filter(taIsObj) : [];
+  if (methods.length) {
+    card.appendChild(el('div', { class: 'op-sub-title' }, 'Methods'));
+    card.appendChild(table(
+      ['Method', { label: 'Move (±)', num: true }, { label: '% of spot', num: true },
+        { label: 'Range low', num: true }, { label: 'Range high', num: true }, 'Note'],
+      methods.map((m) => [
+        String(opPick(m, ['method', 'name', 'label']) || '—'),
+        opNum(opPick(m, ['move', 'value', 'amount'])),
+        opPick(m, ['pct_of_spot', 'pct']) != null && isFinite(Number(opPick(m, ['pct_of_spot', 'pct'])))
+          ? fmtProb(opPick(m, ['pct_of_spot', 'pct'])) : 'n/a',
+        opNum(opPick(m, ['low', 'range_low', 'lower'])),
+        opNum(opPick(m, ['high', 'range_high', 'upper'])),
+        typeof m.note === 'string' ? m.note : '',
+      ])));
+  }
+  const nt = taNote(em); if (nt) card.appendChild(nt);
+  host.appendChild(card);
+}
+
+/* §5.5 max pain — strike + pain curve chart. */
+function opRenderMaxPain(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Max pain'));
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  const mp = taIsObj(an.max_pain) ? an.max_pain : null;
+  if (!mp) {
+    host.appendChild(opBlockMissing(['max_pain', 'analysis.max_pain'], p.errors,
+      'max_pain block not present in the payload'));
+    return;
+  }
+  const strike = opPick(mp, ['strike', 'max_pain_strike', 'pain_strike']);
+  const totalPain = opPick(mp, ['total_pain', 'pain_at_strike']);
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Strike that minimizes total option-holder pain at expiry'),
+    opDataBadge(mp, 'max_pain', p.classification_legend)));
+  card.appendChild(el('div', { class: 'grid grid-2' },
+    stat('Max-pain strike', strike != null && isFinite(Number(strike)) ? fmtNum(strike) : null,
+      strike == null ? 'no usable open-interest data — engine returned None' : null),
+    stat('Total pain at that strike', totalPain != null && isFinite(Number(totalPain)) ? fmtCompact(totalPain) : null)));
+  const curve = (Array.isArray(mp.pain_curve) ? mp.pain_curve : (Array.isArray(mp.curve) ? mp.curve : []))
+    .filter(taIsObj);
+  const pts = curve
+    .map((c) => [Number(opPick(c, ['strike', 'x'])), Number(opPick(c, ['pain', 'y']))])
+    .filter((pt) => isFinite(pt[0]) && isFinite(pt[1]));
+  if (pts.length >= 2) {
+    const markers = [];
+    if (strike != null && isFinite(Number(strike))) {
+      markers.push({ x: Number(strike), label: 'max pain ' + fmtNum(Number(strike)) });
+    }
+    const svg = opChart({
+      w: 640, h: 220, includeZero: true, area: true, areaCls: 'op-area-pain',
+      series: [{ points: pts, cls: 'op-line' }],
+      markers: markers,
+      yFmt: (v) => fmtCompact(v), xFmt: (v) => fmtNum(v, 1),
+      aria: 'option pain by strike',
+    });
+    if (svg) card.appendChild(el('div', { class: 'op-chart-wrap' }, svg));
+    else card.appendChild(el('div', { class: 'faint' }, 'Pain curve present but not plottable (non-numeric values).'));
+  } else {
+    card.appendChild(el('div', { class: 'faint' },
+      'Pain curve unavailable' + (mp.note ? '' : ' — needs at least two strikes with open interest.')));
+  }
+  const nt = taNote(mp); if (nt) card.appendChild(nt);
+  host.appendChild(card);
+}
+
+/* §5.6 liquidity — score gauge + components. */
+function opRenderLiquidity(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Liquidity'));
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  const lq = taIsObj(an.liquidity) ? an.liquidity : null;
+  if (!lq) {
+    host.appendChild(opBlockMissing(['liquidity', 'analysis.liquidity'], p.errors,
+      'liquidity block not present in the payload'));
+    return;
+  }
+  const score = opPick(lq, ['score', 'liquidity_score', 'composite']);
+  const grade = opPick(lq, ['grade', 'rating']);
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Chain liquidity composite (0–100)'),
+    opDataBadge(lq, 'liquidity', p.classification_legend),
+    grade != null ? opGradeBadge(grade) : null));
+  if (score == null || !isFinite(Number(score))) {
+    card.appendChild(el('div', { class: 'faint' }, 'Score not computed' + (lq.note ? ' — ' + lq.note : '') + '.'));
+  } else {
+    const n = Math.max(0, Math.min(100, Number(score))); /* display geometry only */
+    const g = String(grade || '').toLowerCase();
+    const cls = /excellent|good/.test(g) ? 'pos' : /poor|illiquid/.test(g) ? 'neg' : '';
+    card.appendChild(el('div', { class: 'ta-score-row' },
+      el('div', { class: 'ta-score-num ' + cls }, fmtNum(score, 1)),
+      el('div', { class: 'dim' }, '/ 100' + (grade ? ' · ' + grade : ''))));
+    card.appendChild(el('div', { class: 'ta-gauge' },
+      el('div', { class: 'ta-gauge-fill ' + cls, style: 'width:' + n + '%' })));
+    card.appendChild(el('div', { class: 'ta-gauge-zones' },
+      el('span', {}, '0 · illiquid'), el('span', {}, '50'), el('span', {}, '100 · excellent')));
+  }
+  const comps = taIsObj(lq.components) ? lq.components : null;
+  if (comps && Object.keys(comps).length) {
+    const rows = Object.entries(comps).map(([k, v]) => {
+      const name = String(k).replace(/_/g, ' ');
+      if (v == null) return [name, '—', '—', 'unavailable'];
+      if (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && isFinite(Number(v)))) {
+        return [name, '—', fmtNum(v, 1), ''];
+      }
+      if (taIsObj(v)) {
+        const val = opPick(v, ['score', 'value', 'points', 'component_score']);
+        const wt = v.weight != null && isFinite(Number(v.weight)) ? fmtNum(v.weight, 0) : '—';
+        const note = typeof v.note === 'string' ? v.note
+          : v.weight_used === false ? 'inputs unavailable — weight redistributed' : '';
+        return [name, wt, val != null && isFinite(Number(val)) ? fmtNum(val, 1) : '—', note];
+      }
+      return [name, '—', String(v), ''];
+    });
+    card.appendChild(el('div', { class: 'op-sub-title' }, 'Components'));
+    card.appendChild(table(
+      ['Component', { label: 'Weight', num: true }, { label: 'Value', num: true }, 'Note'], rows));
+  }
+  const nt = taNote(lq); if (nt) card.appendChild(nt);
+  host.appendChild(card);
+}
+
+/* §5.7 unusual activity — flag badges; empty → explicit "none detected". */
+function opRenderUoa(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Unusual activity (ratio-based)'));
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  const uoa = taIsObj(an.unusual_activity) ? an.unusual_activity : null;
+  if (!uoa) {
+    host.appendChild(opBlockMissing(['unusual_activity', 'analysis.unusual_activity'], p.errors,
+      'unusual_activity block not present in the payload'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Volume-vs-OI / volume-vs-median events'),
+    opDataBadge(uoa, 'unusual_activity', p.classification_legend)));
+  const th = [];
+  for (const [k, lab] of [['vol_oi_min', 'vol/OI ≥'], ['vol_zscore_min', 'vol/median ≥'], ['min_volume', 'min volume']]) {
+    if (uoa[k] != null && isFinite(Number(uoa[k]))) {
+      th.push(el('span', { class: 'badge badge-neutral' }, lab + ' ' + fmtNum(uoa[k], 2)));
+    }
+  }
+  if (th.length) card.appendChild(el('div', { class: 'pill-row' }, ...th));
+  const events = (Array.isArray(uoa.events) ? uoa.events
+    : (Array.isArray(uoa.rows) ? uoa.rows : (Array.isArray(uoa.hits) ? uoa.hits : null)));
+  if (events == null) {
+    card.appendChild(el('div', { class: 'faint' }, 'Event list not present in the payload.'));
+  } else if (!events.filter(taIsObj).length) {
+    card.appendChild(el('div', { class: 'op-none-detected' },
+      '✓ None detected — no events reported for the selected expiry.'));
+  } else {
+    card.appendChild(table(
+      ['Contract', 'Type', { label: 'Strike', num: true }, 'Expiry', { label: 'Volume', num: true },
+        { label: 'OI', num: true }, { label: 'Vol/OI', num: true }, { label: 'vs median', num: true },
+        'Flags', 'As of'],
+      events.filter(taIsObj).map((e) => [
+        el('span', { class: 'mono', style: 'font-size:11.5px' },
+          e.contract_symbol != null ? String(e.contract_symbol) : '—'),
+        e.type != null ? String(e.type) : '—',
+        e.strike != null && isFinite(Number(e.strike)) ? fmtNum(e.strike) : '—',
+        e.expiry != null ? String(e.expiry) : '—',
+        opCompact(e.volume),
+        opCompact(e.open_interest),
+        e.vol_oi_ratio != null && isFinite(Number(e.vol_oi_ratio)) ? fmtNum(e.vol_oi_ratio, 2) : '—',
+        e.vs_median != null && isFinite(Number(e.vs_median)) ? fmtNum(e.vs_median, 2) + '×' : '—',
+        el('span', { class: 'pill-row', style: 'margin:0' },
+          ...(Array.isArray(e.flags) && e.flags.length
+            ? e.flags.map(opFlagBadge)
+            : [el('span', { class: 'faint' }, '—')])),
+        e.ts_utc != null ? fmtUtc(e.ts_utc) : '—',
+      ])));
+  }
+  const nt = taNote(uoa); if (nt) card.appendChild(nt);
+  host.appendChild(card);
+}
+
+/* §5.8a IV skew — bars by moneyness bucket + bucket table. */
+function opRenderIvSkew(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'IV skew & term structure'));
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  const sk = taIsObj(an.iv_skew) ? an.iv_skew : null;
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'IV by moneyness bucket'),
+    opDataBadge(sk, 'iv_skew', p.classification_legend),
+    sk && sk.slope != null && isFinite(Number(sk.slope))
+      ? el('span', {
+          class: 'badge badge-info',
+          title: 'engine-reported skew slope (OTM put IV − OTM call IV, volatility points)',
+        }, 'slope ' + fmtNum(sk.slope, 4))
+      : null));
+  /* buckets: object keyed by bucket name, or array of {bucket|name|label,…} */
+  let items = [];
+  if (sk) {
+    const b = sk.buckets != null ? sk.buckets : sk;
+    if (Array.isArray(b)) {
+      items = b.filter(taIsObj).map((v) => ({
+        label: String(opPick(v, ['bucket', 'name', 'label', 'moneyness']) != null
+          ? opPick(v, ['bucket', 'name', 'label', 'moneyness']) : '—'),
+        value: opPick(v, ['iv', 'mean_iv', 'avg_iv', 'value', 'mean']),
+        n: opPick(v, ['n', 'count']),
+      }));
+    } else if (taIsObj(b)) {
+      items = Object.entries(b).map(([k, v]) => ({
+        label: String(k),
+        value: taIsObj(v)
+          ? opPick(v, ['iv', 'mean_iv', 'avg_iv', 'value', 'mean'])
+          : (v != null && isFinite(Number(v)) ? Number(v) : null),
+        n: taIsObj(v) ? opPick(v, ['n', 'count']) : null,
+      }));
+    }
+  }
+  const numeric = items.filter((it) => it.value != null && isFinite(Number(it.value)));
+  if (!numeric.length) {
+    card.appendChild(opBlockMissing(['iv_skew', 'analysis.iv_skew'], p.errors,
+      sk ? 'no bucket IVs available (insufficient valid IV data)'
+         : 'iv_skew block not present in the payload'));
+    host.appendChild(card);
+    return;
+  }
+  const svg = opBarsSvg(items);
+  if (svg) card.appendChild(el('div', { class: 'op-chart-wrap' }, svg));
+  card.appendChild(el('details', { class: 'collapse' },
+    el('summary', {}, 'Bucket table (mean valid IV, contract count)'),
+    table(
+      ['Bucket', { label: 'Mean IV', num: true }, { label: 'n', num: true }],
+      items.map((it) => [
+        it.label,
+        it.value != null && isFinite(Number(it.value)) ? fmtNum(it.value, 4) : 'n/a',
+        it.n != null ? fmtInt(it.n) : 'n/a',
+      ]))));
+  const nt = taNote(sk); if (nt) card.appendChild(nt);
+  host.appendChild(card);
+}
+
+/* §5.8b term structure — ATM IV vs DTE line + contango/backwardation flag.
+   Shares the §5.8 section title with the skew panel. */
+function opRenderTermStructure(host, p, ctx) {
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  const ts = taIsObj(an.term_structure) ? an.term_structure : null;
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Term structure — ATM IV vs days to expiry'),
+    opDataBadge(ts, 'term_structure', p.classification_legend)));
+  /* points: term_structure.points, else the legacy expiry_analysis rows
+     ({expiry, dte, atm_iv}) which carry the same information. */
+  let pts = ts && Array.isArray(ts.points) ? ts.points.filter(taIsObj) : null;
+  if (!pts && Array.isArray(an.expiry_analysis)) pts = an.expiry_analysis.filter(taIsObj);
+  pts = pts || [];
+  const series = pts
+    .map((pt) => [Number(pt.dte), Number(pt.atm_iv)])
+    .filter((pt) => isFinite(pt[0]) && isFinite(pt[1]));
+  const tips = pts.map((pt) =>
+    (pt.expiry != null ? String(pt.expiry) : '?') +
+    (pt.dte != null ? ' · ' + pt.dte + 'd' : '') +
+    (pt.atm_iv != null && isFinite(Number(pt.atm_iv)) ? ' · ATM IV ' + fmtNum(pt.atm_iv, 4) : ' · ATM IV n/a'));
+  if (series.length) {
+    const svg = opChart({
+      w: 640, h: 220,
+      series: [{ points: series, cls: 'op-line-2', dotCls: 'op-dot-2', dots: true, tips: tips }],
+      yFmt: (v) => fmtNum(v, 3), xFmt: (v) => fmtInt(v) + 'd',
+      aria: 'ATM implied volatility versus days to expiry',
+    });
+    if (svg) card.appendChild(el('div', { class: 'op-chart-wrap' }, svg));
+  }
+  /* contango / backwardation flag — the contract names this key
+     "contango|backwardation"; accept the common variants too. */
+  let flagText = null;
+  if (ts) {
+    if (ts['contango|backwardation'] != null) {
+      const v = ts['contango|backwardation'];
+      flagText = typeof v === 'boolean' ? (v ? 'contango' : 'backwardation') : String(v).toLowerCase();
+    } else if (ts.contango != null) {
+      flagText = typeof ts.contango === 'boolean'
+        ? (ts.contango ? 'contango' : 'not contango') : String(ts.contango).toLowerCase();
+    } else if (ts.backwardation != null) {
+      flagText = typeof ts.backwardation === 'boolean'
+        ? (ts.backwardation ? 'backwardation' : 'not backwardation') : String(ts.backwardation).toLowerCase();
+    } else if (ts.structure != null) {
+      flagText = String(ts.structure).toLowerCase();
+    }
+  }
+  if (flagText) {
+    const backward = /backward|invert|downward/.test(flagText);
+    const contango = !backward && /contango|upward/.test(flagText);
+    card.appendChild(el('div', { class: 'pill-row' },
+      el('span', { class: 'badge badge-neutral' },
+        backward ? 'backwardation — inverted slope'
+          : contango ? 'contango — upward slope' : flagText)));
+  } else if (!series.length) {
+    card.appendChild(el('div', { class: 'faint' },
+      'No term-structure points' + (ts ? '' : ' — block not present') +
+      (ts && ts.note ? ' — ' + ts.note : '') + '.'));
+  }
+  if (series.length) {
+    card.appendChild(el('details', { class: 'collapse' },
+      el('summary', {}, 'Points (expiry · DTE · ATM IV)'),
+      table(
+        ['Expiry', { label: 'DTE', num: true }, { label: 'ATM IV', num: true }],
+        pts.map((pt) => [
+          pt.expiry != null ? String(pt.expiry) : '—',
+          pt.dte != null && isFinite(Number(pt.dte)) ? fmtInt(pt.dte) : 'n/a',
+          pt.atm_iv != null && isFinite(Number(pt.atm_iv)) ? fmtNum(pt.atm_iv, 4) : 'n/a',
+        ]))));
+  }
+  const nt = taNote(ts); if (nt) card.appendChild(nt);
+  host.appendChild(card);
+}
+
+/* §5.9 probability bands — ±1σ/±2σ with assumptions footnote. */
+function opRenderProbabilities(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Probability bands'));
+  const an = taIsObj(p.analysis) ? p.analysis : {};
+  const pr = taIsObj(an.probabilities) ? an.probabilities : null;
+  if (!pr) {
+    host.appendChild(opBlockMissing(['probabilities', 'analysis.probabilities'], p.errors,
+      'probabilities block not present in the payload'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Price bands at expiry'),
+    opDataBadge(pr, 'probabilities', p.classification_legend)));
+  const bandStat = (lab, b) => stat(lab,
+    b && b.low != null && b.high != null && isFinite(Number(b.low)) && isFinite(Number(b.high))
+      ? fmtNum(b.low) + ' – ' + fmtNum(b.high)
+      : null,
+    b && b.low != null && b.high != null ? null : 'needs a valid ATM IV');
+  const s1 = taIsObj(pr.sigma_1) ? pr.sigma_1 : null;
+  const s2 = taIsObj(pr.sigma_2) ? pr.sigma_2 : null;
+  if (s1 || s2) {
+    card.appendChild(el('div', { class: 'grid grid-2' },
+      bandStat('±1σ band', s1), bandStat('±2σ band', s2)));
+  }
+  const bands = Array.isArray(pr.bands) ? pr.bands.filter(taIsObj) : [];
+  if (bands.length) {
+    card.appendChild(el('div', { class: 'op-sub-title' }, 'Bands'));
+    card.appendChild(table(
+      ['Band', { label: 'Low', num: true }, { label: 'High', num: true }, { label: 'Prob', num: true }],
+      bands.map((b) => [
+        String(opPick(b, ['label', 'sigma', 'name', 'band']) || '—'),
+        opNum(opPick(b, ['low', 'lower'])),
+        opNum(opPick(b, ['high', 'upper'])),
+        opPick(b, ['prob', 'probability']) != null && isFinite(Number(opPick(b, ['prob', 'probability'])))
+          ? fmtProb(opPick(b, ['prob', 'probability'])) : 'n/a',
+      ])));
+  }
+  if (pr.method) card.appendChild(el('div', { class: 'faint', style: 'font-size:12px' }, 'Method: ' + String(pr.method)));
+  /* legacy v0.2 ATM above/below fields, when present */
+  if (pr.prob_above_atm_strike != null || pr.prob_below_atm_strike != null) {
+    card.appendChild(el('div', { class: 'pill-row' },
+      pr.prob_above_atm_strike != null
+        ? el('span', { class: 'badge badge-bullish' }, 'P(above ATM) ' + fmtProb(pr.prob_above_atm_strike)) : null,
+      pr.prob_below_atm_strike != null
+        ? el('span', { class: 'badge badge-bearish' }, 'P(below ATM) ' + fmtProb(pr.prob_below_atm_strike)) : null));
+  }
+  const perStrike = opPick(pr, ['by_strike', 'strikes', 'per_strike', 'rows']);
+  if (Array.isArray(perStrike) && perStrike.length) {
+    card.appendChild(el('details', { class: 'collapse' },
+      el('summary', {}, 'Per-strike ITM probabilities (' + perStrike.length + ')'),
+      table(
+        [{ label: 'Strike', num: true }, 'Type', { label: 'P(ITM)', num: true }],
+        perStrike.filter(taIsObj).map((r) => [
+          r.strike != null && isFinite(Number(r.strike)) ? fmtNum(r.strike) : '—',
+          r.type != null ? String(r.type) : '—',
+          r.prob_itm != null && isFinite(Number(r.prob_itm)) ? fmtProb(r.prob_itm) : 'n/a',
+        ]))));
+  }
+  if (typeof pr.assumptions === 'string' && pr.assumptions) {
+    card.appendChild(el('div', { class: 'disclaimer' }, 'Assumptions: ' + pr.assumptions));
+  }
+  const nt = taNote(pr); if (nt) card.appendChild(nt);
+  host.appendChild(card);
+}
+
+/* §5.10 payoff visualizer — strategy dropdown (8 standard strategies),
+   Plotly-free inline SVG payoff line with breakevens marked,
+   premium_missing warning. Data comes from GET /api/options/{symbol}/payoff;
+   nothing is computed client-side. Analysis only — no execution. */
+function opRenderPayoffs(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Payoff visualizer'));
+  const legend = p.classification_legend;
+  /* payload-supplied strategy definitions (§3.8): array, {standard:[…]} or
+     {strategy_name: def} map — all accepted defensively. */
+  let entries = [];
+  if (Array.isArray(p.payoffs)) entries = p.payoffs.filter(taIsObj);
+  else if (taIsObj(p.payoffs)) {
+    const inner = opPick(p.payoffs, ['standard', 'strategies', 'items']);
+    if (Array.isArray(inner)) entries = inner.filter(taIsObj);
+    else {
+      entries = Object.entries(p.payoffs)
+        .filter(([k]) => k !== 'note' && k !== 'errors')
+        .map(([k, v]) => (taIsObj(v) ? Object.assign({ strategy: k }, v) : { strategy: k, note: String(v) }));
+    }
+  }
+  let opts = entries.map((e) => {
+    const name = String(opPick(e, ['strategy', 'name', 'id']) || '');
+    const lab = opPick(e, ['label', 'title']);
+    return { value: name, label: lab != null ? String(lab) : opStrategyLabel(name) };
+  }).filter((o) => o.value);
+  if (!opts.length) opts = OP_STRATEGIES.map((s) => ({ value: s, label: opStrategyLabel(s) }));
+  const current = opts.some((o) => o.value === ctx.state.strategy) ? ctx.state.strategy : opts[0].value;
+
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Strategy payoff at expiry — analysis only, no execution'),
+    opDataBadge(null, 'payoffs', legend)));
+  const sel = selectEl(opts, current, {
+    onchange: (ev) => { ctx.state.strategy = ev.target.value; fill(); },
+  });
+  card.appendChild(el('div', { class: 'form-field', style: 'max-width:360px' },
+    el('label', {}, 'Strategy (8 standard — contract §3.8)'), sel));
+  const body = el('div', { style: 'margin-top:10px' });
+  card.appendChild(body);
+  host.appendChild(card);
+
+  if (entries.length) {
+    card.appendChild(el('details', { class: 'collapse' },
+      el('summary', {}, 'Standard payoff definitions in this payload (' + entries.length + ')'),
+      table(
+        ['Strategy', 'Legs', 'Note'],
+        entries.map((e) => {
+          const name = opPick(e, ['strategy', 'name', 'id']);
+          const legs = Array.isArray(e.legs) ? e.legs.filter(taIsObj).map((l) => {
+            const side = l.side != null ? String(l.side) : '?';
+            const type = l.type != null ? String(l.type) : '?';
+            const qty = l.qty != null ? String(l.qty) : '?';
+            const strike = l.strike != null && isFinite(Number(l.strike)) ? ' @ ' + fmtNum(l.strike) : '';
+            const prem = l.premium != null && isFinite(Number(l.premium))
+              ? ' · prem ' + fmtNum(l.premium)
+              : (l.type !== 'stock' ? ' · prem n/a' : '');
+            return side + ' ' + qty + '× ' + type + strike + prem;
+          }).join(', ') : '—';
+          return [
+            name != null ? opStrategyLabel(name) : '—',
+            legs,
+            typeof e.note === 'string' ? e.note : '',
+          ];
+        }))));
+  } else {
+    card.appendChild(el('div', { class: 'ta-note faint' },
+      'Payload carried no payoffs list (payoffs block None/absent) — dropdown falls back to the 8 standard strategy names from the contract.'));
+  }
+
+  async function fill() {
+    const st = ctx.state.strategy || current;
+    if (!st) { body.innerHTML = ''; return; }
+    const req = (ctx._payoffReq = (ctx._payoffReq || 0) + 1);
+    body.innerHTML = '';
+    body.appendChild(spinner('Loading payoff for ' + opStrategyLabel(st) + '…'));
+    const qs = ['strategy=' + encodeURIComponent(st)];
+    const exp = ctx.state.expiry || p.selected_expiry || (taIsObj(p.chain) ? p.chain.selected_expiry : null);
+    if (exp) qs.push('expiry=' + encodeURIComponent(exp));
+    let r;
+    try {
+      r = await api('/options/' + encodeURIComponent(p.symbol || ctx.state.symbol) + '/payoff?' + qs.join('&'));
+    } catch (e) {
+      if (ctx._payoffReq !== req) return; /* superseded by a newer selection */
+      body.innerHTML = '';
+      if (e && e.auth) return;
+      body.appendChild(unavailable(e && e.message ? e.message : String(e), fill));
+      return;
+    }
+    if (ctx._payoffReq !== req) return; /* superseded by a newer selection */
+    body.innerHTML = '';
+    const po = taIsObj(r.payoff) ? r.payoff : null;
+    if (!po) {
+      body.appendChild(unavailable('payoff block not present in the response', fill));
+      return;
+    }
+    if (po.premium_missing) {
+      body.appendChild(el('div', { class: 'warn-banner' },
+        el('b', {}, 'premium_missing — '),
+        'the engine could not use a market premium for one or more legs; the line reflects intrinsic value only (flagged by the engine, per contract §3.8).'));
+    }
+    body.appendChild(el('div', { class: 'grid grid-4', style: 'margin-bottom:10px' },
+      stat('Net premium',
+        po.net_premium != null && isFinite(Number(po.net_premium)) ? fmtSigned(po.net_premium) : null),
+      stat('Max profit',
+        po.max_profit != null && isFinite(Number(po.max_profit)) ? fmtNum(po.max_profit) : null,
+        po.max_profit == null ? 'None from engine — see note' : null),
+      stat('Max loss',
+        po.max_loss != null && isFinite(Number(po.max_loss)) ? fmtNum(po.max_loss) : null,
+        po.max_loss == null ? 'None from engine — see note' : null),
+      stat('Breakevens',
+        Array.isArray(po.breakevens) && po.breakevens.length
+          ? po.breakevens.filter((b) => b != null && isFinite(Number(b))).map((b) => fmtNum(b)).join(', ') || '—'
+          : '—')));
+    const pts = Array.isArray(po.points) ? po.points.filter(taIsObj) : [];
+    const series = pts
+      .map((pt) => [Number(pt.spot), Number(pt.pnl)])
+      .filter((pt) => isFinite(pt[0]) && isFinite(pt[1]));
+    if (series.length >= 2) {
+      const markers = (Array.isArray(po.breakevens) ? po.breakevens : [])
+        .filter((b) => b != null && isFinite(Number(b)))
+        .map((b) => ({ x: Number(b), label: 'BE ' + fmtNum(Number(b)) }));
+      const svg = opChart({
+        w: 680, h: 260, includeZero: true, area: true, areaCls: 'op-area-payoff',
+        series: [{ points: series, cls: 'op-line' }],
+        markers: markers,
+        yFmt: (v) => fmtCompact(v), xFmt: (v) => fmtNum(v, 1),
+        aria: 'strategy payoff line versus spot at expiry',
+      });
+      if (svg) body.appendChild(el('div', { class: 'op-chart-wrap' }, svg));
+      else body.appendChild(el('div', { class: 'faint' }, 'Payoff points present but not plottable (non-numeric values).'));
+    } else {
+      body.appendChild(el('div', { class: 'faint' },
+        'Payoff line not plottable — the response carried fewer than two numeric points.'));
+    }
+    if (typeof po.note === 'string' && po.note) {
+      body.appendChild(el('div', { class: 'ta-note faint' }, po.note));
+    }
+    body.appendChild(sourceLabel({ source: 'computed', fetched_at_utc: r.generated_at_utc }));
+  }
+  fill();
+}
+
+/* §5.11 IV history — sparkline of ATM IV snapshots; empty → note. */
+function opRenderIvHistory(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'IV history'));
+  const h = taIsObj(p.iv_history) ? p.iv_history : null;
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'ATM implied volatility snapshots'),
+    opDataBadge(h, 'iv_history', p.classification_legend)));
+  const snaps = h && Array.isArray(h.snapshots) ? h.snapshots.filter(taIsObj) : null;
+  if (!snaps) {
+    card.appendChild(opBlockMissing(['iv_history'], p.errors, 'iv_history block not present in the payload'));
+    host.appendChild(card);
+    return;
+  }
+  if (!snaps.length) {
+    card.appendChild(el('div', { class: 'faint' },
+      'No snapshots collected yet' + (h.note ? ' — ' + h.note : '') +
+      '. The sparkline appears once the daily IV snapshot job has run.'));
+    host.appendChild(card);
+    return;
+  }
+  if (h.count != null) card.appendChild(el('div', { class: 'ta-note faint' }, 'Snapshots: ' + fmtInt(h.count) + ' logged.'));
+  const callPts = [], putPts = [], callTips = [], putTips = [];
+  snaps.forEach((s, i) => {
+    const tip = (s.ts_utc != null ? fmtUtc(s.ts_utc) : 'snapshot ' + (i + 1)) +
+      (s.expiry != null ? ' · ' + s.expiry : '') +
+      (s.atm_strike != null && isFinite(Number(s.atm_strike)) ? ' · ATM ' + fmtNum(s.atm_strike) : '');
+    if (s.atm_iv_call != null && isFinite(Number(s.atm_iv_call))) {
+      callPts.push([i, Number(s.atm_iv_call)]);
+      callTips.push(tip + ' · call IV ' + fmtNum(s.atm_iv_call, 4));
+    }
+    if (s.atm_iv_put != null && isFinite(Number(s.atm_iv_put))) {
+      putPts.push([i, Number(s.atm_iv_put)]);
+      putTips.push(tip + ' · put IV ' + fmtNum(s.atm_iv_put, 4));
+    }
+  });
+  const series = [];
+  if (callPts.length) series.push({ points: callPts, cls: 'op-line', dotCls: 'op-dot', tips: callPts.length > 1 ? undefined : callTips, dots: callPts.length <= 1 || undefined });
+  if (putPts.length) series.push({ points: putPts, cls: 'op-line-3', dotCls: 'op-dot-3', tips: putPts.length <= 1 ? putTips : undefined, dots: putPts.length <= 1 || undefined });
+  /* x positions are snapshot indices (display geometry); labels are the
+     first/last snapshot dates from the payload. */
+  const xTicks = [{
+    x: 0, label: snaps[0].ts_utc != null ? fmtDate(snaps[0].ts_utc) : '#1', anchor: 'start',
+  }];
+  if (snaps.length > 1) {
+    const last = snaps[snaps.length - 1];
+    xTicks.push({ x: snaps.length - 1, label: last.ts_utc != null ? fmtDate(last.ts_utc) : '#' + snaps.length, anchor: 'end' });
+  }
+  const svg = opChart({ w: 640, h: 200, series, xTicks, yFmt: (v) => fmtNum(v, 3), aria: 'ATM implied volatility history' });
+  if (svg) card.appendChild(el('div', { class: 'op-chart-wrap' }, svg));
+  if (callPts.length && putPts.length) {
+    card.appendChild(el('div', { class: 'op-chart-legend' },
+      el('span', {}, el('i', { class: 'op-swatch op-swatch-call' }), ' call IV'),
+      el('span', {}, el('i', { class: 'op-swatch op-swatch-put' }), ' put IV')));
+  }
+  const nt = taNote(h); if (nt) card.appendChild(nt);
+  host.appendChild(card);
+}
+
+/* §5.12 expiration calendar — clickable strip; selecting reloads the view. */
+function opRenderCalendar(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Expiration calendar'));
+  const chain = taIsObj(p.chain) ? p.chain : {};
+  const cal = taIsObj(p.calendar) ? p.calendar : null;
+  const exps = opExpirations(p, chain);
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Listed expirations — click to load'),
+    opDataBadge(cal || chain, 'calendar', p.classification_legend)));
+  if (!exps.length) {
+    card.appendChild(opBlockMissing(['calendar'], p.errors,
+      cal || Array.isArray(chain.expirations)
+        ? 'no usable expirations in the payload'
+        : 'calendar block not present in the payload'));
+    host.appendChild(card);
+    return;
+  }
+  const selExpiry = p.selected_expiry != null ? p.selected_expiry : chain.selected_expiry;
+  const strip = el('div', { class: 'op-exp-strip' });
+  for (const e of exps) {
+    const active = e.expiry === selExpiry;
+    strip.appendChild(el('button', {
+      type: 'button',
+      class: 'op-exp-chip' + (active ? ' active' : ''),
+      title: e.expiry +
+        (e.dte != null ? ' · ' + e.dte + ' days to expiry' : '') +
+        (e.cadence ? ' · ' + e.cadence : '') +
+        (active ? ' — currently selected' : ' — click to load this expiry'),
+      onclick: () => { if (!active) { ctx.state.expiry = e.expiry; ctx.reload(); } },
+    },
+      el('b', {}, e.expiry),
+      e.dte != null ? el('span', { class: 'op-exp-dte' }, fmtInt(e.dte) + 'd') : null,
+      e.cadence ? el('span', { class: 'badge ' + (String(e.cadence).toLowerCase() === 'monthly' ? 'badge-info' : 'badge-neutral') }, String(e.cadence)) : null));
+  }
+  card.appendChild(strip);
+  const nearest = cal ? opPick(cal, ['nearest', 'nearest_expiry']) : null;
+  if (nearest != null) {
+    card.appendChild(el('div', { class: 'ta-note faint' }, 'Nearest expiry: ' + String(nearest)));
+  }
+  const nt = taNote(cal); if (nt) card.appendChild(nt);
+  host.appendChild(card);
+}
+
+/* Classification legend + engine assumptions (contract §3.9
+   classification_legend / assumptions) — the "every panel classified"
+   reference block. */
+function opRenderLegend(host, p, ctx) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Legend & assumptions'));
+  const card = el('div', { class: 'card' });
+  card.appendChild(el('div', { class: 'ta-panel-head' },
+    el('h3', {}, 'Data classifications & engine assumptions')));
+  const legend = taIsObj(p.classification_legend) ? p.classification_legend : null;
+  if (legend && Object.keys(legend).length) {
+    card.appendChild(el('div', { class: 'op-sub-title' }, 'classification_legend'));
+    card.appendChild(table(
+      ['Class', 'Meaning'],
+      Object.entries(legend).map(([k, v]) => [
+        el('span', { class: 'badge ' + (OP_CLASS_COLORS[k] || 'badge-neutral') }, String(k)),
+        typeof v === 'string' ? v : JSON.stringify(v),
+      ])));
+  } else {
+    card.appendChild(el('div', { class: 'faint' }, 'classification_legend not present in the payload.'));
+  }
+  const asm = taIsObj(p.assumptions) ? p.assumptions : null;
+  if (asm && Object.keys(asm).length) {
+    card.appendChild(el('div', { class: 'op-sub-title' }, 'assumptions (engine)'));
+    card.appendChild(el('details', { class: 'collapse', open: true },
+      el('summary', {}, Object.keys(asm).length + ' assumption entries — click to collapse'),
+      el('table', { class: 'kv-table' },
+        el('tbody', {}, ...Object.entries(asm).map(([k, v]) =>
+          el('tr', {},
+            el('td', {}, String(k).replace(/_/g, ' ')),
+            el('td', { style: 'white-space:normal' }, typeof v === 'string' ? v : JSON.stringify(v))))))));
+  }
+  host.appendChild(card);
+}
+
+/* Panel-by-panel renderer with per-panel isolation (mirrors the v0.3 TA
+   package renderer): one failing panel never blanks the dashboard. */
+function renderOptionsPackage(host, p, ctx) {
+  const panels = [
+    opRenderHeader, opRenderChain, opRenderPcr, opRenderExpectedMove,
+    opRenderMaxPain, opRenderLiquidity, opRenderUoa, opRenderIvSkew,
+    opRenderTermStructure, opRenderProbabilities, opRenderPayoffs,
+    opRenderIvHistory, opRenderCalendar, opRenderLegend,
+  ];
+  for (const fn of panels) {
+    try {
+      fn(host, p, ctx);
+    } catch (e) {
+      host.appendChild(el('div', { class: 'card' },
+        el('div', { class: 'ta-panel-head' },
+          el('h3', {}, (fn.name || 'panel') + ' — render failed')),
+        unavailable(String(e && e.message ? e.message : e), null)));
+    }
+  }
+}
+
+/* v0.4: the view object is a thin loader — all rendering lives in the
+   opRender* panel functions + renderOptionsPackage() above, so each panel
+   degrades independently and the payload shape stays the single source of
+   truth. Route name 'options' is unchanged (NAV entry keeps working). */
 VIEWS.options = {
-  title: 'Options Chain',
+  title: 'Options Intelligence',
   async render(c, param) {
-    const state = { symbol: (param || getStoredSym() || '').toUpperCase(), expiry: null, side: 'calls' };
-    const bar = symbolBar(state.symbol, (s) => { state.symbol = s; state.expiry = null; load(); });
+    const state = {
+      symbol: (param || getStoredSym() || '').toUpperCase(),
+      expiry: null,        /* null → engine default (nearest expiry) */
+      chainSort: 1,        /* 1 = strike ascending, -1 = descending */
+      strategy: null,      /* payoff visualizer selection, kept across reloads */
+    };
     const results = el('div');
     c.innerHTML = '';
-    c.appendChild(bar);
+    c.appendChild(symbolBar(state.symbol, (s) => {
+      state.symbol = s; state.expiry = null; state.chainSort = 1; state.strategy = null;
+      load();
+    }));
     c.appendChild(results);
+    const ctx = { state, reload: () => load() };
 
     async function load() {
-      results.innerHTML = '';
-      results.appendChild(spinner('Loading options chain for ' + state.symbol + '…'));
-      const qs = state.expiry ? '?expiry=' + encodeURIComponent(state.expiry) : '';
-      let d;
-      try { d = await api('/options/' + encodeURIComponent(state.symbol) + qs); }
-      catch (e) {
+      if (!state.symbol) {
         results.innerHTML = '';
-        if (e.auth) return;
-        results.appendChild(unavailable(e.message, load));
+        results.appendChild(el('div', { class: 'loading-box dim' }, 'Enter a symbol to load its options package.'));
         return;
       }
       results.innerHTML = '';
-      render(d);
+      results.appendChild(spinner('Loading options package for ' + state.symbol + '…'));
+      const qs = ['payoffs=true'];
+      if (state.expiry) qs.push('expiry=' + encodeURIComponent(state.expiry));
+      let p;
+      try {
+        p = await api('/options/' + encodeURIComponent(state.symbol) + '?' + qs.join('&'));
+      } catch (e) {
+        results.innerHTML = '';
+        if (e && e.auth) return; /* login overlay already up */
+        results.appendChild(unavailable(e && e.message ? e.message : String(e), load));
+        return;
+      }
+      results.innerHTML = '';
+      if (!p || typeof p !== 'object' || Array.isArray(p)) {
+        results.appendChild(unavailable('Unexpected /api/options response — expected a JSON object.', load));
+        return;
+      }
+      renderOptionsPackage(results, p, ctx);
     }
-
-    function render(d) {
-      const chain = d.chain || {};
-      const an = d.analysis || {};
-
-      /* warning banners */
-      if (Array.isArray(chain.errors) && chain.errors.length) {
-        results.appendChild(el('div', { class: 'error-banner' },
-          el('b', {}, 'Chain errors: '), chain.errors.map((x) => String(x)).join(' · ')));
-      }
-      if (Array.isArray(an.warnings) && an.warnings.length) {
-        results.appendChild(el('div', { class: 'warn-banner' },
-          el('b', {}, 'Warnings: '), el('div', {}, ...an.warnings.map((w) => el('div', {}, '• ' + String(w))))));
-      }
-      if (Array.isArray(an.liquidity_warnings) && an.liquidity_warnings.length) {
-        results.appendChild(el('div', { class: 'warn-banner' },
-          el('b', {}, 'Liquidity warnings: '),
-          el('div', {}, ...an.liquidity_warnings.map((w) => el('div', {}, '• ' + String(w))))));
-      }
-
-      /* header + expiry selector */
-      const expirations = Array.isArray(chain.expirations) ? chain.expirations : [];
-      const expSel = expirations.length
-        ? selectEl(expirations, chain.selected_expiry || state.expiry || expirations[0],
-            { onchange: (e) => { state.expiry = e.target.value; load(); } })
-        : null;
-      results.appendChild(el('div', { class: 'card' },
-        el('div', { class: 'flex-between' },
-          el('h2', { class: 'mb-0' }, (chain.symbol || state.symbol) + ' — spot ' + fmtNum(chain.spot)),
-          expSel ? el('div', { class: 'form-field', style: 'margin:0' }, el('label', {}, 'Expiry'), expSel) : null),
-        el('div', { class: 'pill-row', style: 'margin-top:8px' },
-          chain.risk_free_rate != null ? el('span', { class: 'badge badge-info' }, 'rf: ' + fmtNum(chain.risk_free_rate, 3) + (chain.rf_source ? ' (' + chain.rf_source + ')' : '')) : null,
-          chain.selected_expiry ? el('span', { class: 'badge badge-neutral' }, 'expiry ' + chain.selected_expiry) : null),
-        sourceLabel(chain)));
-
-      /* analysis panels */
-      const tt = an.totals || {};
-      if (tt.call_volume != null || tt.put_volume != null) {
-        results.appendChild(el('div', { class: 'section-title' }, 'Volume / OI & PCR'));
-        results.appendChild(el('div', { class: 'grid grid-3' },
-          stat('Call volume', fmtCompact(tt.call_volume)),
-          stat('Put volume', fmtCompact(tt.put_volume)),
-          stat('PCR (volume)', fmtNum(tt.pcr_volume, 2)),
-          stat('Call OI', fmtCompact(tt.call_oi)),
-          stat('Put OI', fmtCompact(tt.put_oi)),
-          stat('PCR (OI)', fmtNum(tt.pcr_oi, 2))));
-      }
-      const em = an.expected_move || {};
-      if (em.atm_straddle_mid != null || em.pct_of_spot != null) {
-        results.appendChild(el('div', { class: 'section-title' }, 'Expected move'));
-        results.appendChild(el('div', { class: 'grid grid-4' },
-          stat('ATM strike', fmtNum(em.atm_strike)),
-          stat('ATM straddle mid', fmtNum(em.atm_straddle_mid)),
-          stat('Expected move %', em.pct_of_spot == null ? '—' : fmtNum(em.pct_of_spot) + '%'),
-          stat('Days to expiry', em.days_to_expiry != null ? fmtInt(em.days_to_expiry) : '—')),
-          em.note ? el('div', { class: 'disclaimer' }, String(em.note)) : null);
-      }
-      const pr = an.probabilities || {};
-      if (pr.prob_above_atm_strike != null || pr.prob_below_atm_strike != null) {
-        results.appendChild(el('div', { class: 'section-title' }, 'Probabilities'));
-        results.appendChild(el('div', { class: 'card' },
-          el('div', { class: 'grid grid-2' },
-            stat('P(above ATM strike)', fmtProb(pr.prob_above_atm_strike)),
-            stat('P(below ATM strike)', fmtProb(pr.prob_below_atm_strike))),
-          el('div', { class: 'disclaimer' }, 'Method: ' + (pr.method || 'not stated') +
-            ' — model-derived assumption, not a guarantee.')));
-      }
-      const ea = Array.isArray(an.expiry_analysis) ? an.expiry_analysis : [];
-      if (ea.length) {
-        results.appendChild(el('div', { class: 'section-title' }, 'Expiry analysis'));
-        results.appendChild(table(
-          [{ label: 'Expiry' }, { label: 'DTE', num: true }, { label: 'ATM IV', num: true },
-           { label: 'Calls', num: true }, { label: 'Puts', num: true }],
-          ea.map((x) => [x.expiry || '—', fmtInt(x.dte), fmtNum(x.atm_iv, 4), fmtInt(x.call_count), fmtInt(x.put_count)])));
-      }
-      if (an.data_quality && typeof an.data_quality === 'object' && Object.keys(an.data_quality).length) {
-        results.appendChild(el('details', { class: 'collapse card' },
-          el('summary', {}, 'Data quality'),
-          el('table', { class: 'kv-table' }, ...Object.entries(an.data_quality).map(([k, v]) =>
-            el('tr', {}, el('td', {}, k), el('td', {}, typeof v === 'object' ? JSON.stringify(v) : String(v)))))));
-      }
-
-      /* calls / puts toggle */
-      const contracts = Array.isArray(chain.contracts) ? chain.contracts : [];
-      const sideBtns = el('div', { class: 'btn-group', style: 'margin-bottom:10px' },
-        el('button', { class: 'btn btn-sm' + (state.side === 'calls' ? ' btn-primary' : ''), onclick: () => { state.side = 'calls'; render(d); } }, 'Calls'),
-        el('button', { class: 'btn btn-sm' + (state.side === 'puts' ? ' btn-primary' : ''), onclick: () => { state.side = 'puts'; render(d); } }, 'Puts'));
-      results.appendChild(el('div', { class: 'section-title flex-between' }, 'Chain (' + contracts.length + ' contracts)', sideBtns));
-
-      const want = state.side === 'calls' ? 'call' : 'put';
-      const rows = contracts.filter((x) => String(x.type || '').toLowerCase().includes(want));
-      if (!rows.length) { results.appendChild(emptyTable('No ' + state.side + ' contracts returned')); return; }
-      rows.sort((a, b) => Number(a.strike) - Number(b.strike));
-      results.appendChild(table(
-        [{ label: 'Strike', num: true }, { label: 'Bid', num: true }, { label: 'Ask', num: true }, { label: 'Mid', num: true },
-         { label: 'Last', num: true }, { label: 'Vol', num: true }, { label: 'OI', num: true }, { label: 'IV', num: true },
-         { label: 'Δ', num: true }, { label: 'Γ', num: true }, { label: 'Θ', num: true }, { label: 'V', num: true },
-         { label: 'Intrinsic', num: true }, { label: 'Time value', num: true }, { label: 'Moneyness' },
-         { label: 'P(ITM)', num: true }, { label: 'Spread %', num: true }],
-        rows.map((x) => {
-          const liq = x.liquidity || {};
-          const spreadWarn = Array.isArray(liq.warnings) && liq.warnings.length;
-          return [
-            el('b', {}, fmtNum(x.strike)),
-            fmtNum(x.bid), fmtNum(x.ask), fmtNum(x.mid), fmtNum(x.last_price),
-            fmtCompact(x.volume), fmtCompact(x.open_interest),
-            el('span', { class: x.iv_valid === false ? 'faint' : '', title: x.iv_valid === false ? 'IV invalid' : '' }, fmtNum(x.implied_volatility, 4)),
-            fmtNum(x.delta, 3), fmtNum(x.gamma, 4), fmtNum(x.theta, 4), fmtNum(x.vega, 4),
-            fmtNum(x.intrinsic_value), fmtNum(x.time_value),
-            x.moneyness != null ? String(x.moneyness) : '—',
-            fmtProb(x.prob_itm),
-            el('span', { title: spreadWarn ? liq.warnings.join('; ') : '' },
-              liq.spread_pct_of_mid == null ? '—' : fmtNum(liq.spread_pct_of_mid, 1) + '%'),
-          ];
-        })));
-    }
-
     await load();
   },
 };

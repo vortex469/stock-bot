@@ -26,7 +26,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from stocklens import (alerts, analysis, charts, config, data, monitor,
-                       options, scenarios, screener, sec, ta, __version__)
+                       options_intel, scenarios, screener, sec, ta,
+                       __version__)
 from stocklens.portfolio import PortfolioDB
 from stocklens.web import analyst, auth
 from stocklens.web.auth import require_session
@@ -701,15 +702,66 @@ def create_app() -> FastAPI:
     # ------------------------------- options ------------------------------ #
     @app.get("/api/options/{symbol}")
     def options_view(symbol: str,
-                           expiry: str = Query(None),
-                           _: str = Depends(require_session)):
+                     expiry: str = Query(None),
+                     payoffs: bool = Query(True),
+                     _: str = Depends(require_session)):
+        """Full v0.4 options package (frozen v0.4 contract §4.2).
+
+        Provider-budgeted (not a cheap path): up to 4 chain fetches when the
+        term structure is requested. Response = ``options_intel.options_package``
+        payload, degrading block by block with ``errors`` recorded.
+        """
         sym = _symbol(symbol)
         try:
-            chain = options.fetch_chain(sym, expiry=expiry)
+            payload = options_intel.options_package(sym, expiry=expiry,
+                                                    include_payoffs=payoffs)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
         except Exception as exc:  # noqa: BLE001
             return _err(f"{type(exc).__name__}: {exc}", status=502)
-        analysis_out = options.analyze_chain(chain)
-        return _json({"chain": chain, "analysis": analysis_out})
+        return _json(payload)
+
+    @app.get("/api/options/{symbol}/payoff")
+    def options_payoff_view(symbol: str,
+                            strategy: str = Query(...),
+                            expiry: str = Query(None),
+                            _: str = Depends(require_session)):
+        """Single-strategy payoff visualization (frozen v0.4 contract §4.2).
+
+        Read-only analysis output — no trade execution anywhere (§0.3).
+        Response = {"payoff": {...}, "html_path": str|None, "symbol",
+        "generated_at_utc"}; unknown strategy -> 400.
+        """
+        sym = _symbol(symbol)
+        want = str(strategy or "").strip().lower()
+        allowed = getattr(options_intel, "STANDARD_STRATEGIES", None)
+        if allowed is not None and want not in allowed:
+            return _err(f"unknown strategy {strategy!r}; "
+                        f"allowed: {sorted(allowed)}")
+        try:
+            payoffs = options_intel.standard_payoffs(sym, expiry=expiry)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        except Exception as exc:  # noqa: BLE001
+            return _err(f"{type(exc).__name__}: {exc}", status=502)
+        entry = next((p for p in payoffs
+                      if str(p.get("strategy", "")).lower() == want), None)
+        if entry is None:
+            return _err(f"payoff unavailable for strategy {want!r}",
+                        status=422)
+        payoff_block = entry.get("payoff")
+        if not isinstance(payoff_block, dict):
+            # Strategy could not be built (strikes/premiums missing) —
+            # surface the reason rather than a pseudo payoff block.
+            return _err(f"payoff unavailable for {want!r}: "
+                        f"{entry.get('note') or 'no chain data'}",
+                        status=422)
+        try:
+            html_path = options_intel.render_payoff_html(payoff_block, sym)
+        except Exception:  # noqa: BLE001
+            html_path = None  # rendering failure degrades, never fatal (§3.8)
+        return _json({"payoff": payoff_block, "html_path": html_path,
+                      "symbol": sym, "generated_at_utc": _now_utc()})
 
     # ----------------------------- fundamentals --------------------------- #
     @app.get("/api/fundamentals/{symbol}")

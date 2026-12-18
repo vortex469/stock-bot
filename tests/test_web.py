@@ -386,6 +386,10 @@ _API_GET_ROUTES = [
     "/api/scenarios/TEST", "/api/portfolio", "/api/dividends",
     "/api/screen", "/api/options/TEST", "/api/fundamentals/TEST",
     "/api/sec/TEST", "/api/alerts",
+    # v0.4: the payoff route must sit behind the same session guard. The
+    # handler body imports options_intel lazily, so the 401 short-circuits
+    # before the import — safe to assert while the module is still landing.
+    "/api/options/TEST/payoff?strategy=long_call",
 ]
 
 
