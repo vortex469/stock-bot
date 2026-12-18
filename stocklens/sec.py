@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -167,3 +168,149 @@ def recent_filings(symbol: str, form: str | None = None, count: int = 10) -> lis
         if len(out) >= count:
             break
     return out
+
+
+# --- v0.5 public helpers (docs/v05-contract.md §3.1/§3.3) ------------------
+# Parent-owned additions: shared infrastructure for sec_intel.py (F3) and
+# fundamentals.company_research (F1). Keep rate limiting identical to _get_json.
+
+FTS_BASE = "https://efts.sec.gov/LATEST/search-index"
+
+
+def get_json(url: str) -> dict | list | None:
+    """Public, rate-limited JSON fetch (None on failure; see LAST_ERROR)."""
+    return _get_json(url)
+
+
+def get_text(url: str, max_bytes: int = 5_000_000) -> str | None:
+    """Public rate-limited text fetch with a hard size cap (None on failure)."""
+    global _last_request, LAST_ERROR
+    wait = 0.25 - (time.monotonic() - _last_request)
+    if wait > 0:
+        time.sleep(wait)
+    req = urllib.request.Request(url, headers={"User-Agent": SEC_USER_AGENT})
+    try:
+        _last_request = time.monotonic()
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                LAST_ERROR = f"response exceeds {max_bytes} bytes"
+                return None
+            if resp.headers.get("Content-Encoding") == "gzip":
+                import gzip
+
+                raw = gzip.decompress(raw)
+            LAST_ERROR = None
+            return raw.decode("utf-8", errors="replace")
+    except Exception as exc:
+        LAST_ERROR = f"{type(exc).__name__}: {exc}"
+        return None
+
+
+# Share-count concepts, in preference order per period (contract §3.3).
+_SHARE_CONCEPTS = (
+    ("us-gaap", "CommonStockSharesOutstanding"),
+    ("us-gaap", "CommonStockSharesIssued"),
+    ("dei", "EntityCommonStockSharesOutstanding"),
+)
+
+
+def share_count_history(symbol: str) -> list[dict] | None:
+    """Outstanding/issued share counts from XBRL facts, oldest first.
+
+    Each point: {"period_end", "filed_date", "shares", "concept"}. None when
+    no share-count concept is disclosed (never invented — R3).
+    """
+    cik = get_cik(symbol)
+    if not cik:
+        return None
+    facts = _get_json(f"{BASE}/api/xbrl/companyfacts/CIK{cik}.json")
+    if not isinstance(facts, dict):
+        return None
+    all_facts = facts.get("facts") or {}
+    by_period: dict[str, dict] = {}
+    for ns, concept in _SHARE_CONCEPTS:
+        node = (all_facts.get(ns) or {}).get(concept)
+        if not node:
+            continue
+        entries = (node.get("units") or {}).get("shares") or []
+        for e in entries:
+            end = e.get("end")
+            val = e.get("val")
+            if not end or val is None:
+                continue
+            if end not in by_period:  # first concept in order wins per period
+                by_period[end] = {
+                    "period_end": end,
+                    "filed_date": e.get("filed"),
+                    "shares": float(val),
+                    "concept": f"{ns}:{concept}",
+                }
+    return sorted(by_period.values(), key=lambda p: p["period_end"]) or None
+
+
+def get_entity_name(symbol: str) -> str | None:
+    """Official EDGAR entity name for a ticker (None when unknown)."""
+    cik = get_cik(symbol)
+    if not cik:
+        return None
+    data = _get_json(f"{BASE}/submissions/CIK{cik}.json")
+    if isinstance(data, dict):
+        name = data.get("name")
+        if isinstance(name, str) and name:
+            return name
+    return None
+
+
+def full_text_search(
+    phrases: list[str],
+    cik: str | None = None,
+    forms: str | None = None,
+    count: int = 10,
+    max_pages: int = 3,
+) -> list[dict] | None:
+    """EDGAR full-text search (2001+), quoted phrases ANDed server-side.
+
+    Client-side CIK filter when ``cik`` is given (the ``ciks`` URL parameter
+    is unreliable — probed 2026-12-18). Returns filing-index links only: the
+    API exposes no document text, so entries carry no snippets (R3).
+    None when the endpoint fails; [] when it works but nothing matches.
+    """
+    if not phrases:
+        raise ValueError("full_text_search requires at least one phrase")
+    matched: list[dict] = []
+    for page in range(max_pages):
+        params: dict = {"q": " ".join(f'"{p}"' for p in phrases), "from": page * 10}
+        if forms:
+            params["forms"] = forms
+        data = _get_json(f"{FTS_BASE}?{urllib.parse.urlencode(params)}")
+        if not isinstance(data, dict):
+            return matched or None
+        hits = ((data.get("hits") or {}).get("hits")) or []
+        for h in hits:
+            src = h.get("_source") or {}
+            ciks = src.get("ciks") or []
+            if cik and cik not in ciks:
+                continue
+            accession = src.get("adsh") or ""
+            hit_cik = ciks[0] if ciks else None
+            link = None
+            if hit_cik and accession:
+                link = (
+                    f"https://www.sec.gov/Archives/edgar/data/{int(hit_cik)}/"
+                    f"{accession.replace('-', '')}/"
+                )
+            matched.append(
+                {
+                    "form": src.get("form"),
+                    "filing_date": src.get("file_date"),
+                    "accession": accession,
+                    "url": link,
+                    "company": (src.get("display_names") or [None])[0],
+                }
+            )
+            if len(matched) >= count:
+                return matched
+        if len(hits) < 10:
+            break
+    return matched or None
