@@ -330,6 +330,7 @@ const NAV = [
   ['market', '📊', 'Market'],
   ['chart', '📈', 'Chart'],
   ['analyze', '🔬', 'Analyze'],
+  ['ta', '📐', 'TA Dashboard'],
   ['portfolio', '💼', 'Portfolio'],
   ['dividends', '💰', 'Dividends'],
   ['screen', '🔎', 'Screener'],
@@ -882,6 +883,796 @@ VIEWS.analyze = {
       if (sc.as_of_utc) host.appendChild(sourceLabel({ as_of_utc: sc.as_of_utc }));
     }
 
+    await load();
+  },
+};
+
+/* ============================================================================
+   VIEW: TA Dashboard — v0.3 #/ta/{symbol} (frozen contract §E)
+
+   Renders the /api/ta/{symbol} technical_package payload block by block:
+   score gauge + components, multi-TF agreement, strength levels, breakout
+   timeline, volume profile (Plotly), VWAP, Fibonacci, relative strength,
+   regime, divergences, scenarios, historical validation.
+
+   Degradation contract: the engine may drop any block (the key is simply
+   absent) and report the reason in payload.errors / block.note. Every panel
+   then shows an explicit unavailable state carrying that reason — never
+   invented numbers, never a whole-view crash (each panel is isolated).
+   Every panel shows its classification label; the meanings come from the
+   payload's own classification_legend.
+   ============================================================================ */
+
+const TA_TF_CHOICES = ['15m', '30m', '1h', '1d', '1wk', '1mo'];
+const TA_DEFAULT_TFS = ['15m', '1h', '1d', '1wk'];
+
+function taIsObj(x) { return x != null && typeof x === 'object' && !Array.isArray(x); }
+
+/* First payload error entry for a block prefix, e.g. "score: ...". */
+function taErrFor(errors, prefix) {
+  if (!Array.isArray(errors)) return null;
+  for (const e of errors) {
+    if (typeof e === 'string' && e.startsWith(prefix + ':')) return e;
+  }
+  return null;
+}
+
+/* Classification badge (measured/interpreted/hypothetical) with legend tooltip. */
+function taClsBadge(cls, legend) {
+  if (!cls || typeof cls !== 'string') return null;
+  const color = cls === 'measured' ? 'badge-realtime'
+    : cls === 'hypothetical' ? 'badge-purple' : 'badge-info';
+  const desc = taIsObj(legend) && legend[cls] ? String(legend[cls]) : '';
+  return el('span', { class: 'badge ' + color, title: desc ? cls + ' — ' + desc : cls }, cls);
+}
+
+/* Panel header row: title + classification badge + extra badges. */
+function taHead(title, cls, legend, ...extras) {
+  return el('div', { class: 'ta-panel-head' },
+    el('h3', {}, title),
+    taClsBadge(cls, legend),
+    ...extras.filter(Boolean));
+}
+
+function taBandBadge(band) {
+  const s = String(band == null ? '' : band).toLowerCase();
+  const cls = /bull/.test(s) ? 'badge-bullish' : /bear/.test(s) ? 'badge-bearish' : 'badge-neutral';
+  return el('span', { class: 'badge ' + cls }, s || '—');
+}
+
+function taTrendBadge(v) {
+  const s = String(v == null ? '' : v).toLowerCase();
+  if (!s) return el('span', { class: 'dim' }, '—');
+  const cls = /up|bull/.test(s) ? 'badge-bullish' : /down|bear/.test(s) ? 'badge-bearish' : 'badge-neutral';
+  return el('span', { class: 'badge ' + cls }, s);
+}
+
+function taRsiBadge(state, value) {
+  const s = String(state == null ? '' : state).toLowerCase();
+  if (!s && value == null) return el('span', { class: 'dim' }, '—');
+  const cls = /overbought/.test(s) ? 'badge-bearish' : /oversold/.test(s) ? 'badge-bullish' : 'badge-neutral';
+  const label = value != null ? fmtNum(value, 1) + (s ? ' · ' + s : '') : (s || '—');
+  return el('span', { class: 'badge ' + cls }, label);
+}
+
+/* Horizontal 0-100 bar used for level strength and component scores. */
+function taMiniBar(value) {
+  const n = Math.max(0, Math.min(100, Number(value)));
+  return el('div', { class: 'ta-mini-bar' },
+    el('div', { class: 'ta-mini-track' }, el('div', { class: 'ta-mini-fill', style: 'width:' + n + '%' })),
+    el('span', { class: 'mono' }, fmtNum(value, 0)));
+}
+
+/* Unavailable state for a block the engine dropped; carries the backend reason. */
+function taBlockMissing(prefix, errors, extraMsg) {
+  const e = taErrFor(errors, prefix);
+  return unavailable(e || extraMsg || ('payload block "' + prefix + '" not present'), null);
+}
+
+function taNote(x) {
+  return x && typeof x.note === 'string' && x.note
+    ? el('div', { class: 'ta-note faint' }, String(x.note)) : null;
+}
+
+/* ---- panels -------------------------------------------------------------- */
+
+function taRenderHeader(host, p) {
+  const badges = el('div', { class: 'pill-row' });
+  if (taIsObj(p.primary) && p.primary.timeframe) {
+    badges.appendChild(el('span', { class: 'badge badge-info' }, 'primary ' + p.primary.timeframe));
+  }
+  if (p.as_of_utc) badges.appendChild(el('span', { class: 'badge badge-neutral' }, 'as of ' + fmtDate(p.as_of_utc)));
+  badges.appendChild(taClsBadge(p.classification, p.classification_legend));
+  const errList = Array.isArray(p.errors) && p.errors.length
+    ? el('div', { class: 'error-banner' },
+        el('b', {}, 'Engine errors (' + p.errors.length + ') — affected blocks are marked unavailable below:'),
+        el('ul', { class: 'ta-err-list' }, ...p.errors.map((e) => el('li', {}, String(e)))))
+    : null;
+  host.appendChild(el('div', { class: 'card' },
+    el('div', { class: 'flex-between' },
+      el('h2', { class: 'ta-head-h2 mb-0' }, (p.symbol || '?') + ' — technical package'),
+      badges),
+    sourceLabel(p),
+    p.note ? el('div', { class: 'warn-banner' }, 'Degraded: ' + String(p.note)) : null,
+    errList));
+}
+
+function taRenderScore(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Technical Score'));
+  const score = taIsObj(p.primary) ? p.primary.score : null;
+  if (!taIsObj(score)) {
+    host.appendChild(taBlockMissing('score', p.errors, 'score block unavailable'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('Composite score (weighted mean over available components)',
+    score.classification, legend,
+    score.band ? taBandBadge(score.band) : null,
+    score.regime ? el('span', { class: 'badge badge-neutral' }, 'regime echo: ' + score.regime) : null));
+  if (score.score == null) {
+    card.appendChild(el('div', { class: 'dim' },
+      'Score not computed — ' + (score.note || 'no component was computable from the current frame')));
+  } else {
+    const n = Math.max(0, Math.min(100, Number(score.score)));
+    const cls = score.band === 'bullish' ? 'pos' : score.band === 'bearish' ? 'neg' : '';
+    card.appendChild(el('div', { class: 'ta-score-row' },
+      el('div', { class: 'ta-score-num ' + cls }, fmtNum(score.score, 1)),
+      el('div', { class: 'dim' }, '/ 100' + (score.band ? ' · ' + score.band : ''))));
+    card.appendChild(el('div', { class: 'ta-gauge' },
+      el('div', { class: 'ta-gauge-fill ' + cls, style: 'width:' + n + '%' })));
+    card.appendChild(el('div', { class: 'ta-gauge-zones' },
+      el('span', {}, '0'), el('span', {}, 'bearish ≤ 35 · bullish ≥ 65'), el('span', {}, '100')));
+  }
+  if (score.note) card.appendChild(el('div', { class: 'ta-note warn-text' }, String(score.note)));
+  if (score.disclaimer) card.appendChild(el('div', { class: 'disclaimer' }, String(score.disclaimer)));
+  const comps = Array.isArray(score.components) ? score.components : [];
+  if (comps.length) {
+    card.appendChild(el('div', { class: 'section-title' }, 'Components'));
+    card.appendChild(table(
+      ['Component', { label: 'Weight', num: true }, { label: 'Score', num: true }, 'Evidence'],
+      comps.map((cc) => [
+        String((taIsObj(cc) ? cc.name : null) || '?'),
+        taIsObj(cc) && cc.weight_used === false
+          ? el('span', { class: 'dim', title: 'inputs unavailable — weight redistributed' }, String(cc.weight) + ' (unused)')
+          : String(taIsObj(cc) ? cc.weight : '—'),
+        taIsObj(cc) && cc.score != null ? taMiniBar(cc.score) : el('span', { class: 'dim' }, '—'),
+        taIsObj(cc) && Array.isArray(cc.evidence) && cc.evidence.length
+          ? el('span', { class: 'dim', style: 'font-size:12px' }, cc.evidence.join(' · ')) : '—',
+      ])));
+  }
+  host.appendChild(card);
+}
+
+function taRenderMultiTF(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Multi-Timeframe Agreement'));
+  const mtf = taIsObj(p.timeframes) ? p.timeframes : null;
+  if (!taIsObj(mtf)) {
+    host.appendChild(taBlockMissing('multi_timeframe', p.errors, 'multi-timeframe block unavailable'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('Trend agreement across timeframes', mtf.classification, legend,
+    mtf.dominant_trend != null ? taTrendBadge(mtf.dominant_trend) : null,
+    mtf.agreement != null ? el('span', { class: 'badge badge-neutral' }, 'agreement ' + fmtProb(mtf.agreement)) : null,
+    el('span', { class: 'badge ' + (mtf.aligned ? 'badge-bullish' : 'badge-neutral') },
+      mtf.aligned ? 'aligned' : 'not aligned')));
+  const snaps = taIsObj(mtf.timeframes) ? mtf.timeframes : {};
+  const tfErrs = taIsObj(mtf.errors) ? mtf.errors : {};
+  const tfs = Object.keys(snaps);
+  if (!tfs.length) {
+    const errKeys = Object.keys(tfErrs);
+    card.appendChild(el('div', { class: 'dim' },
+      errKeys.length
+        ? 'No timeframe snapshots — ' + errKeys.map((k) => k + ': ' + tfErrs[k]).join('; ')
+        : 'No timeframe snapshots returned.'));
+  } else {
+    card.appendChild(table(['Timeframe', 'Trend', 'RSI', 'VWAP dist', 'Bars', 'Note / error'],
+      tfs.map((tf) => {
+        const s = snaps[tf];
+        if (!taIsObj(s)) {
+          return [el('span', { class: 'mono' }, tf),
+            el('span', { class: 'badge badge-bearish' }, 'error'),
+            el('span', { class: 'dim' }, '—'), el('span', { class: 'dim' }, '—'), el('span', { class: 'dim' }, '—'),
+            el('span', { class: 'dim', style: 'font-size:12px' }, String(tfErrs[tf] || 'snapshot unavailable'))];
+        }
+        return [
+          el('span', {}, el('span', { class: 'mono' }, tf),
+            s.delayed ? el('span', {}, ' ', stalenessBadge('delayed')) : null),
+          taTrendBadge(s.trend),
+          taRsiBadge(taIsObj(s.rsi) ? s.rsi.state : null, taIsObj(s.rsi) ? s.rsi.value : null),
+          s.vwap_distance_pct != null ? pnlSpan(s.vwap_distance_pct, 2, fmtPct) : el('span', { class: 'dim' }, '—'),
+          s.bars != null ? fmtInt(s.bars) : '—',
+          s.note ? el('span', { class: 'dim', style: 'font-size:12px' }, String(s.note)) : '—',
+        ];
+      })));
+  }
+  const n = taNote(mtf); if (n) card.appendChild(n);
+  host.appendChild(card);
+}
+
+function taRenderLevels(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Strength Levels'));
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('Pivot-cluster levels (strength = touches + recency + volume-at-level + roundness)',
+    'interpreted', legend));
+  const levels = taIsObj(p.primary) ? p.primary.levels : null;
+  if (!Array.isArray(levels)) {
+    card.appendChild(taBlockMissing('levels', p.errors, 'levels block unavailable'));
+    host.appendChild(card);
+    return;
+  }
+  if (!levels.length) {
+    card.appendChild(emptyTable('No strength levels computed from the current frame'));
+  } else {
+    card.appendChild(table(
+      ['Kind', { label: 'Price', num: true }, { label: 'Touches', num: true },
+       { label: 'Strength', num: true }, { label: 'Dist %', num: true }, 'Last touch'],
+      levels.map((lv) => {
+        if (!taIsObj(lv)) return [el('span', { class: 'dim' }, '—'), '—', '—', '—', '—', '—'];
+        return [
+          el('span', { class: 'badge ' + (String(lv.kind).toLowerCase() === 'support' ? 'badge-bullish' : 'badge-bearish') },
+            String(lv.kind || '?')),
+          lv.price != null ? el('span', { class: 'mono' }, fmtNum(lv.price)) : '—',
+          lv.touches != null ? String(lv.touches) : '—',
+          lv.strength != null ? taMiniBar(lv.strength) : el('span', { class: 'dim' }, '—'),
+          lv.distance_pct != null ? pnlSpan(lv.distance_pct, 2, fmtPct) : el('span', { class: 'dim' }, '—'),
+          taIsObj(lv.components) && lv.components.bars_since_last_touch != null
+            ? el('span', { class: 'dim' }, fmtInt(lv.components.bars_since_last_touch) + ' bars ago')
+            : el('span', { class: 'dim' }, '—'),
+        ];
+      })));
+    card.appendChild(el('div', { class: 'faint', style: 'font-size:12px;margin-top:6px' },
+      'distance_pct is positive when the level sits above the last close.'));
+  }
+  host.appendChild(card);
+}
+
+function taRenderBreakouts(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Breakout Timeline'));
+  const card = el('div', { class: 'card' });
+  const events = taIsObj(p.primary) ? p.primary.breakouts : null;
+  const firstCls = Array.isArray(events) && events.length && taIsObj(events[0])
+    ? events[0].classification : 'interpreted';
+  card.appendChild(taHead('Breakout / breakdown events (scan window)', firstCls, legend));
+  if (!Array.isArray(events)) {
+    card.appendChild(taBlockMissing('breakouts', p.errors, 'breakouts block unavailable'));
+    host.appendChild(card);
+    return;
+  }
+  if (!events.length) {
+    card.appendChild(emptyTable('No breakout/breakdown events in the scan window'));
+  } else {
+    card.appendChild(el('div', { class: 'ta-timeline' },
+      ...events.map((ev) => {
+        if (!taIsObj(ev)) return null;
+        const t = String(ev.type || 'event');
+        const dotCls = t === 'breakout' ? 'up' : t === 'breakdown' ? 'down' : 'false';
+        const cls = t === 'breakout' ? 'pos' : t === 'breakdown' ? 'neg' : 'warn-text';
+        return el('div', { class: 'ta-timeline-item' },
+          el('span', { class: 'ta-timeline-dot ' + dotCls }),
+          el('div', {},
+            el('div', {},
+              el('b', { class: cls }, t),
+              ' @ ', el('span', { class: 'mono' }, fmtNum(ev.level_price)),
+              ' on ', el('span', { class: 'mono' }, fmtDate(ev.ts)),
+              ev.volume_confirmed
+                ? el('span', { class: 'badge badge-bullish', style: 'margin-left:6px' }, 'volume confirmed')
+                : el('span', { class: 'badge badge-neutral', style: 'margin-left:6px' }, 'unconfirmed volume')),
+            el('div', { class: 'dim', style: 'font-size:12px' },
+              'close ' + fmtNum(ev.close) +
+              (ev.rvol != null ? ' · rvol ' + fmtNum(ev.rvol, 2) + '×' : ' · rvol unavailable'))));
+      }).filter(Boolean)));
+  }
+  host.appendChild(card);
+}
+
+function taRenderVolumeProfile(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Volume Profile'));
+  const vp = taIsObj(p.primary) ? p.primary.volume_profile : null;
+  if (!taIsObj(vp)) {
+    host.appendChild(taBlockMissing('volume_profile', p.errors, 'volume profile unavailable'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('Volume by price (equal-width bins)', vp.classification, legend));
+  card.appendChild(el('div', { class: 'grid grid-4' },
+    stat('POC', vp.poc_price != null ? fmtNum(vp.poc_price) : '—'),
+    stat('VAH', vp.vah != null ? fmtNum(vp.vah) : '—'),
+    stat('VAL', vp.val != null ? fmtNum(vp.val) : '—'),
+    stat('Total volume', vp.total_volume != null ? fmtCompact(vp.total_volume) : '—')));
+  const bins = Array.isArray(vp.bins) ? vp.bins : [];
+  if (!bins.length) {
+    card.appendChild(el('div', { class: 'dim' }, 'No profile bins returned.'));
+  } else if (!window.Plotly) {
+    card.appendChild(unavailable('Plotly library not found at /static/vendor/plotly.min.js', null));
+  } else {
+    const box = el('div', { class: 'ta-plot' });
+    card.appendChild(box);
+    const hline = (y, color, dash, width) => ({
+      type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: y, y1: y,
+      line: { color, dash, width },
+    });
+    const shapes = [];
+    if (vp.poc_price != null) shapes.push(hline(vp.poc_price, '#fbbf24', 'solid', 1.5));
+    if (vp.vah != null) shapes.push(hline(vp.vah, '#22d3ee', 'dot', 1));
+    if (vp.val != null) shapes.push(hline(vp.val, '#22d3ee', 'dot', 1));
+    const data = [{
+      type: 'bar', orientation: 'h',
+      x: bins.map((b) => (taIsObj(b) ? Number(b.volume) || 0 : 0)),
+      y: bins.map((b) => ((taIsObj(b) ? Number(b.price_low) || 0 : 0) + (taIsObj(b) ? Number(b.price_high) || 0 : 0)) / 2),
+      marker: { color: 'rgba(77, 163, 255, 0.55)', line: { color: 'rgba(77, 163, 255, 0.9)', width: 1 } },
+      hovertemplate: 'price %{y:.2f}<br>volume %{x:,.0f}<extra></extra>',
+    }];
+    const layout = {
+      height: 380, margin: { l: 72, r: 16, t: 8, b: 44 },
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+      font: { color: '#8b96a8', size: 11 },
+      xaxis: { title: { text: 'volume' }, gridcolor: '#232c3d', zeroline: false },
+      yaxis: { title: { text: 'price' }, gridcolor: '#1b2331', zeroline: false },
+      shapes, bargap: 0.15, showlegend: false,
+    };
+    window.Plotly.newPlot(box, data, layout, { responsive: true, displaylogo: false });
+  }
+  const rv = taIsObj(p.primary) ? p.primary.rvol : null;
+  if (taIsObj(rv)) {
+    card.appendChild(el('div', { class: 'ta-panel-head' },
+      el('h3', {}, 'RVOL (relative volume)'), taClsBadge(rv.classification, legend)));
+    card.appendChild(el('div', { class: 'grid grid-3' },
+      stat('Current RVOL', rv.current != null ? fmtNum(rv.current, 2) + '×' : '—'),
+      stat('20-bar average', rv.average_20 != null ? fmtNum(rv.average_20, 2) + '×' : '—'),
+      stat('Surges / dry-ups',
+        (rv.surges != null ? fmtInt(rv.surges) : '—') + ' / ' + (rv.dry_ups != null ? fmtInt(rv.dry_ups) : '—'),
+        rv.surge_threshold != null && rv.dry_threshold != null
+          ? 'thresholds ' + fmtNum(rv.surge_threshold, 1) + '× / ' + fmtNum(rv.dry_threshold, 1) + '×'
+          : '')));
+    const rn = taNote(rv); if (rn) card.appendChild(rn);
+  }
+  const n = taNote(vp); if (n) card.appendChild(n);
+  host.appendChild(card);
+}
+
+function taRenderVwap(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'VWAP'));
+  const vw = taIsObj(p.primary) ? p.primary.vwap : null;
+  if (!taIsObj(vw)) {
+    host.appendChild(taBlockMissing('vwap', p.errors, 'vwap block unavailable'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('Session + anchored VWAP', vw.classification, legend));
+  const s = taIsObj(vw.session) ? vw.session : {};
+  card.appendChild(el('div', { class: 'grid grid-4' },
+    stat('Session VWAP', s.vwap != null ? fmtNum(s.vwap) : '—'),
+    stat('Close', s.close != null ? fmtNum(s.close) : '—'),
+    stat('Distance from VWAP', s.distance_pct != null ? pnlSpan(s.distance_pct, 2, fmtPct) : el('span', { class: 'dim' }, '—')),
+    stat('Bars above / below',
+      (s.bars_above != null ? fmtInt(s.bars_above) : '—') + ' / ' + (s.bars_below != null ? fmtInt(s.bars_below) : '—'),
+      s.window != null ? 'window ' + fmtInt(s.window) + ' bars' : '')));
+  const anchored = Array.isArray(vw.anchored) ? vw.anchored : [];
+  if (anchored.length) {
+    card.appendChild(el('div', { class: 'section-title' }, 'Anchored VWAP'));
+    card.appendChild(table(['Anchor (UTC)', { label: 'VWAP', num: true }, { label: 'Dist %', num: true }],
+      anchored.map((a) => [
+        taIsObj(a) ? fmtUtc(a.anchor_ts) : '—',
+        taIsObj(a) && a.vwap != null ? el('span', { class: 'mono' }, fmtNum(a.vwap)) : el('span', { class: 'dim' }, '—'),
+        taIsObj(a) && a.distance_pct != null ? pnlSpan(a.distance_pct, 2, fmtPct) : el('span', { class: 'dim' }, '—'),
+      ])));
+  }
+  const n = taNote(vw); if (n) card.appendChild(n);
+  host.appendChild(card);
+}
+
+function taRenderFib(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Fibonacci'));
+  const fb = taIsObj(p.primary) ? p.primary.fibonacci : null;
+  if (!taIsObj(fb)) {
+    host.appendChild(taBlockMissing('fibonacci', p.errors, 'fibonacci block unavailable'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('Retracements & extensions from the dominant swing', fb.classification, legend));
+  const swing = taIsObj(fb.swing) ? fb.swing : null;
+  if (!swing) {
+    card.appendChild(el('div', { class: 'dim' },
+      'No swing available — ' + (fb.note || 'no confirmed pivot high/low pair in the scan window')));
+  } else {
+    card.appendChild(el('div', { class: 'grid grid-4' },
+      stat('Swing', String(swing.kind || '—') + (swing.kind === 'up' ? ' ↑' : swing.kind === 'down' ? ' ↓' : '')),
+      stat('Swing high', swing.high_price != null ? fmtNum(swing.high_price) : '—', swing.high_ts ? fmtDate(swing.high_ts) : ''),
+      stat('Swing low', swing.low_price != null ? fmtNum(swing.low_price) : '—', swing.low_ts ? fmtDate(swing.low_ts) : ''),
+      stat('Range', swing.range != null ? fmtNum(swing.range) : '—')));
+    const retrace = taIsObj(fb.retracements) ? fb.retracements : null;
+    if (taIsObj(retrace) && Array.isArray(retrace.levels) && retrace.levels.length) {
+      card.appendChild(el('div', { class: 'section-title' },
+        'Retracement levels' + (retrace.direction ? ' (direction ' + retrace.direction + ')' : '')));
+      card.appendChild(table(['Level', { label: 'Price', num: true }],
+        retrace.levels.map((lv) => [
+          taIsObj(lv) && lv.level != null ? el('span', { class: 'mono' }, fmtNum(lv.level, 3)) : '—',
+          taIsObj(lv) && lv.price != null ? el('span', { class: 'mono' }, fmtNum(lv.price)) : el('span', { class: 'dim' }, '—'),
+        ])));
+    }
+    const ext = taIsObj(fb.extensions) ? fb.extensions : null;
+    if (taIsObj(ext) && Array.isArray(ext.levels) && ext.levels.length) {
+      card.appendChild(el('div', { class: 'section-title' }, 'Extension targets'));
+      card.appendChild(table(['Level', { label: 'Price', num: true }],
+        ext.levels.map((lv) => [
+          taIsObj(lv) && lv.level != null ? el('span', { class: 'mono' }, fmtNum(lv.level, 3)) : '—',
+          taIsObj(lv) && lv.price != null ? el('span', { class: 'mono' }, fmtNum(lv.price)) : el('span', { class: 'dim' }, '—'),
+        ])));
+    }
+    if (taIsObj(fb.nearest_retracement)) {
+      const nr = fb.nearest_retracement;
+      card.appendChild(el('div', { class: 'ta-note' },
+        'Nearest retracement to the last close: ' +
+        (nr.level != null ? fmtNum(nr.level, 3) : '—') + ' @ ' +
+        (nr.price != null ? fmtNum(nr.price) : '—') +
+        (nr.distance_pct != null ? ' (' + fmtPct(nr.distance_pct) + ')' : '')));
+    }
+  }
+  const n = taNote(fb); if (n) card.appendChild(n);
+  host.appendChild(card);
+}
+
+function taRenderRS(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Relative Strength vs Benchmarks'));
+  const rs = taIsObj(p.relative_strength) ? p.relative_strength : null;
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('RS ratios (symbol frame vs benchmark frames)',
+    rs ? rs.classification : 'measured', legend,
+    rs && rs.overall != null ? el('span', { class: 'badge badge-neutral' }, 'overall ' + fmtNum(rs.overall, 3)) : null));
+  if (!rs) {
+    card.appendChild(taBlockMissing('relative_strength', p.errors,
+      'relative strength omitted — no benchmark frames resolved or the benchmark fetch failed'));
+  } else {
+    const entries = taIsObj(rs.benchmarks) ? Object.entries(rs.benchmarks) : [];
+    if (!entries.length) {
+      card.appendChild(el('span', { class: 'dim' }, 'No benchmark comparisons returned.'));
+    } else {
+      card.appendChild(table(
+        ['Benchmark', { label: 'RS 21', num: true }, { label: 'RS 63', num: true }, { label: 'RS 126', num: true }, 'vs SMA50'],
+        entries.map(([label, e]) => {
+          e = taIsObj(e) ? e : {};
+          const cell = (k, ok) => e[k] != null
+            ? el('span', {}, el('span', { class: 'mono' }, fmtNum(e[k], 3)),
+                e[ok] != null ? el('span', {}, ' ', e[ok] ? '↑' : '↓') : null)
+            : el('span', { class: 'dim' }, '—');
+          return [
+            String(label),
+            cell('rs_21', 'outperformed_21'),
+            cell('rs_63', 'outperformed_63'),
+            cell('rs_126', 'outperformed_126'),
+            e.vs_sma50 != null
+              ? el('span', { class: 'badge ' + (e.vs_sma50 === 'above' ? 'badge-bullish' : 'badge-bearish') }, String(e.vs_sma50))
+              : el('span', { class: 'dim' }, '—'),
+          ];
+        })));
+    }
+    const n = taNote(rs); if (n) card.appendChild(n);
+  }
+  host.appendChild(card);
+
+  /* Benchmark snapshots (spy / qqq / sector) — each entry degrades on its own. */
+  const benches = taIsObj(p.benchmarks) ? p.benchmarks : null;
+  if (!taIsObj(benches)) return;
+  const rows = Object.entries(benches).filter(([, v]) => taIsObj(v)).map(([key, b]) => {
+    const s = taIsObj(b.snapshot) ? b.snapshot : null;
+    return [
+      el('span', {}, String(b.symbol || key) + (key === 'sector' ? ' (sector ETF)' : '')),
+      b.error ? el('span', { class: 'badge badge-bearish', title: String(b.error) }, 'error')
+        : s ? taTrendBadge(s.trend) : el('span', { class: 'dim' }, '—'),
+      s && taIsObj(s.rsi) ? taRsiBadge(s.rsi.state, s.rsi.value) : el('span', { class: 'dim' }, '—'),
+      s && taIsObj(s.regime_inputs) && s.regime_inputs.close != null
+        ? el('span', { class: 'mono' }, fmtNum(s.regime_inputs.close))
+        : el('span', { class: 'dim' }, '—'),
+      b.error ? el('span', { class: 'dim', style: 'font-size:12px' }, String(b.error))
+        : s && s.note ? el('span', { class: 'dim', style: 'font-size:12px' }, String(s.note)) : '—',
+    ];
+  });
+  if (!rows.length) return;
+  const bcard = el('div', { class: 'card' });
+  bcard.appendChild(taHead('Benchmark snapshots (1d)', 'interpreted', legend));
+  bcard.appendChild(table(['Benchmark', 'Trend', 'RSI', 'Close', 'Note / error'], rows));
+  host.appendChild(bcard);
+}
+
+function taRenderRegime(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Market Regime'));
+  const rg = taIsObj(p.regime) ? p.regime : null;
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('Benchmark regime (SPY · QQQ · sector consensus)',
+    rg ? rg.classification : 'interpreted', legend));
+  if (!rg) {
+    card.appendChild(taBlockMissing('regime', p.errors, 'regime block unavailable'));
+    host.appendChild(card);
+    return;
+  }
+  const r = String(rg.regime || 'unknown').toLowerCase();
+  const rCls = r === 'bullish' ? 'badge-bullish' : r === 'bearish' ? 'badge-bearish'
+    : r === 'high_vol' ? 'badge-delayed' : 'badge-neutral';
+  card.appendChild(el('div', { class: 'ta-regime-row' },
+    el('span', { class: 'badge ' + rCls, style: 'font-size:15px;padding:6px 14px' }, r),
+    taIsObj(rg.symbol_trend)
+      ? el('span', {}, el('span', { class: 'dim' }, 'symbol trend '), taTrendBadge(rg.symbol_trend.trend))
+      : null));
+  const inputs = taIsObj(rg.inputs) ? rg.inputs : {};
+  card.appendChild(el('div', { class: 'grid grid-4' },
+    stat('Close', inputs.close != null ? fmtNum(inputs.close) : '—'),
+    stat('SMA 50', inputs.sma50 != null ? fmtNum(inputs.sma50) : '—'),
+    stat('SMA 200', inputs.sma200 != null ? fmtNum(inputs.sma200) : '—'),
+    stat('ATR %', inputs.atr_pct != null ? fmtNum(inputs.atr_pct, 2) : '—',
+      inputs.atr_pct_pctile != null ? 'pctile ' + fmtNum(inputs.atr_pct_pctile, 1) : ''),
+    stat('Realized vol 20d', inputs.realized_vol_20 != null ? fmtNum(inputs.realized_vol_20, 3) : '—',
+      inputs.realized_vol_pctile != null ? 'pctile ' + fmtNum(inputs.realized_vol_pctile, 1) : ''),
+    stat('Return 21d', inputs.ret_21_pct != null ? pnlSpan(inputs.ret_21_pct, 2, fmtPct) : el('span', { class: 'dim' }, '—')),
+    stat('Bars', inputs.bars != null ? fmtInt(inputs.bars) : '—',
+      inputs.lookback != null ? 'lookback ' + fmtInt(inputs.lookback) : ''),
+    stat('Rules fired', Array.isArray(rg.rules_fired) ? String(rg.rules_fired.length) : '0')));
+  if (Array.isArray(rg.rules_fired) && rg.rules_fired.length) {
+    card.appendChild(el('ul', { class: 'ta-err-list' }, ...rg.rules_fired.map((x) => el('li', {}, String(x)))));
+  }
+  const n = taNote(rg); if (n) card.appendChild(n);
+  host.appendChild(card);
+}
+
+function taRenderDivergences(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Divergences'));
+  const dv = taIsObj(p.primary) ? p.primary.divergences : null;
+  if (!taIsObj(dv)) {
+    host.appendChild(taBlockMissing('divergences', p.errors, 'divergences block unavailable'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('RSI / MACD histogram divergences (scan window)', dv.classification, legend,
+    dv.active_bullish ? el('span', { class: 'badge badge-bullish' }, 'active bullish') : null,
+    dv.active_bearish ? el('span', { class: 'badge badge-bearish' }, 'active bearish') : null));
+  const events = [];
+  for (const ind of ['rsi', 'macd_histogram']) {
+    if (Array.isArray(dv[ind])) for (const ev of dv[ind]) if (taIsObj(ev)) events.push({ ind, ev });
+  }
+  if (!events.length) {
+    card.appendChild(emptyTable('No divergences detected in the scan window'));
+  } else {
+    card.appendChild(table(['Type', 'Indicator', 'Pivot 1', 'Pivot 2', 'Prices'],
+      events.map(({ ind, ev }) => {
+        const t = String(ev.type || 'divergence');
+        const cls = /bullish/.test(t) ? 'badge-bullish' : /bearish/.test(t) ? 'badge-bearish' : 'badge-neutral';
+        const ts = Array.isArray(ev.ts) ? ev.ts : [];
+        const prices = Array.isArray(ev.prices) ? ev.prices : [];
+        return [
+          el('span', { class: 'badge ' + cls }, t),
+          String(ev.indicator || ind),
+          ts.length ? el('span', { class: 'mono', style: 'font-size:12px' }, fmtDate(ts[0])) : '—',
+          ts.length > 1 ? el('span', { class: 'mono', style: 'font-size:12px' }, fmtDate(ts[1])) : '—',
+          prices.length
+            ? el('span', { class: 'mono' }, fmtNum(prices[0]) + ' / ' + (prices.length > 1 ? fmtNum(prices[1]) : '—'))
+            : '—',
+        ];
+      })));
+    if (taIsObj(dv.most_recent)) {
+      const mr = dv.most_recent;
+      card.appendChild(el('div', { class: 'ta-note' },
+        'Most recent: ' + String(mr.type || '?') + ' (' + String(mr.indicator || '?') + ')' +
+        (Array.isArray(mr.ts) && mr.ts.length > 1 ? ' · ' + fmtDate(mr.ts[1]) : '')));
+    }
+  }
+  const n = taNote(dv); if (n) card.appendChild(n);
+  host.appendChild(card);
+}
+
+function taRenderScenarios(host, p) {
+  host.appendChild(el('div', { class: 'section-title' }, 'Scenarios & Invalidation'));
+  host.appendChild(el('div', { class: 'info-banner' },
+    'Scenario cards are hypothetical model framings — not predictions. All underlying numbers are engine-computed.'));
+  const sc = taIsObj(p.scenarios) ? p.scenarios : null;
+  if (!taIsObj(sc)) {
+    host.appendChild(taBlockMissing('scenarios', p.errors, 'scenarios block unavailable'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  const bias = taIsObj(sc.bias) ? sc.bias : null;
+  card.appendChild(taHead('Scenario framing', 'hypothetical', p.classification_legend,
+    bias && bias.label != null ? taBandBadge(bias.label) : null));
+  if (bias && bias.score != null) {
+    const comps = taIsObj(bias.components)
+      ? Object.entries(bias.components)
+          .map(([k, v]) => k + ' ' + (typeof v === 'number' ? (v >= 0 ? '+' : '') + fmtNum(v, 0) : String(v)))
+          .join(' · ')
+      : '';
+    card.appendChild(el('div', { class: 'ta-scen-bias' },
+      el('span', { class: 'ta-scen-score' }, fmtNum(bias.score, 1)),
+      el('span', { class: 'dim' }, '/ 100 bias' + (comps ? ' — ' + comps : ''))));
+  }
+  if (taIsObj(sc.data)) {
+    card.appendChild(el('div', { class: 'dim', style: 'font-size:12px;margin-bottom:8px' },
+      [sc.data.timeframe, sc.data.period,
+       sc.data.bars != null ? fmtInt(sc.data.bars) + ' bars' : null,
+       sc.data.last_bar ? 'last ' + fmtDate(sc.data.last_bar) : null].filter(Boolean).join(' · ')));
+  }
+  const cards = Array.isArray(sc.scenarios) ? sc.scenarios : [];
+  if (cards.length) {
+    card.appendChild(el('div', { class: 'grid grid-3' }, ...cards.map((x) => {
+      if (!taIsObj(x)) return null;
+      const cls = String(x.name || '').toLowerCase();
+      return el('div', { class: 'scenario-card ' + (cls || 'neutral') },
+        el('div', { class: 'sc-head' },
+          el('span', { class: 'sc-name' }, String(x.name || '?')),
+          x.weight != null ? el('span', { class: 'badge badge-purple', title: 'role of this scenario given the bias score' },
+            'weight: ' + String(x.weight)) : null,
+          x.uncertainty ? el('span', { class: 'badge badge-delayed' }, 'uncertainty ' + String(x.uncertainty)) : null),
+        x.summary ? el('div', { class: 'sc-summary' }, String(x.summary)) : null,
+        Array.isArray(x.evidence) && x.evidence.length
+          ? el('ul', {}, ...x.evidence.map((e) => el('li', {}, String(e)))) : null,
+        x.invalidation ? el('div', { class: 'sc-line warn-text' }, 'Invalidation: ' + String(x.invalidation)) : null,
+        x.uncertainty ? el('div', { class: 'sc-line faint' }, String(x.uncertainty)) : null);
+    }).filter(Boolean)));
+  } else {
+    card.appendChild(el('div', { class: 'dim' }, 'No scenario cards returned.'));
+  }
+  if (sc.disclaimer) card.appendChild(el('div', { class: 'disclaimer' }, String(sc.disclaimer)));
+  if (sc.as_of_utc) card.appendChild(sourceLabel({ as_of_utc: sc.as_of_utc }));
+  host.appendChild(card);
+}
+
+function taRenderValidation(host, p) {
+  const legend = p.classification_legend;
+  host.appendChild(el('div', { class: 'section-title' }, 'Signal Validation (historical)'));
+  const v = p.validation;
+  if (v == null) {
+    const extra = taErrFor(p.errors, 'validation');
+    host.appendChild(el('div', { class: 'card' }, el('div', { class: 'dim' },
+      'Validation not included in this payload' +
+      (extra ? ' — ' + extra : ' — tick "Validate" above and reload to request it.') +
+      ' Historical hit-rates of the scoring rules on past data, never a prediction.')));
+    return;
+  }
+  if (!taIsObj(v)) {
+    host.appendChild(unavailable('validation payload is malformed'));
+    return;
+  }
+  const card = el('div', { class: 'card' });
+  card.appendChild(taHead('Historical validation of the scoring rules', v.classification, legend));
+  card.appendChild(el('div', { class: 'grid grid-4' },
+    stat('Evaluations', v.evaluations != null ? fmtInt(v.evaluations) : '—'),
+    stat('Horizons (bars)', Array.isArray(v.horizons) && v.horizons.length ? v.horizons.join(', ') : '—'),
+    stat('Step', v.step != null ? fmtInt(v.step) : '—'),
+    stat('Max evaluations', v.max_evals != null ? fmtInt(v.max_evals) : '—')));
+  const hs = Array.isArray(v.horizons) && v.horizons.length ? v.horizons : [5, 20];
+  const bands = taIsObj(v.by_band) ? Object.entries(v.by_band) : [];
+  if (bands.length) {
+    card.appendChild(table(['Band', { label: 'n', num: true },
+      ...hs.flatMap((h) => [
+        { label: 'fwd ' + h + 'd mean %', num: true },
+        { label: 'positive ' + h + 'd %', num: true },
+      ])],
+      bands.map(([band, e]) => {
+        e = taIsObj(e) ? e : {};
+        return [
+          taBandBadge(band),
+          e.n != null ? String(e.n) : '—',
+          ...hs.flatMap((h) => [
+            e['fwd_' + h + 'd_mean_pct'] != null
+              ? pnlSpan(e['fwd_' + h + 'd_mean_pct'], 2, fmtPct) : el('span', { class: 'dim' }, '—'),
+            e['positive_' + h + 'd_pct'] != null
+              ? fmtNum(e['positive_' + h + 'd_pct'], 1) + '%' : el('span', { class: 'dim' }, '—'),
+          ]),
+        ];
+      })));
+  } else {
+    card.appendChild(el('div', { class: 'dim' }, 'No band statistics returned.'));
+  }
+  if (v.note) card.appendChild(el('div', { class: 'ta-note warn-text' }, String(v.note)));
+  if (v.disclaimer) card.appendChild(el('div', { class: 'disclaimer' }, String(v.disclaimer)));
+  host.appendChild(card);
+}
+
+function taRenderLegend(host, p) {
+  const legend = taIsObj(p.classification_legend) ? p.classification_legend : {};
+  host.appendChild(el('div', { class: 'section-title' }, 'Classification Legend'));
+  const rows = Object.entries(legend).map(([k, v]) => [taClsBadge(k, legend), String(v)]);
+  host.appendChild(el('div', { class: 'card' },
+    rows.length ? table(['Class', 'Meaning'], rows)
+      : el('div', { class: 'dim' }, 'Legend not present in payload.')));
+}
+
+/* Render the whole TA package; each panel is isolated so one failing block
+   can never take the view down (contract: degrade, never crash/fabricate). */
+function renderTaPackage(host, p) {
+  if (!taIsObj(p)) {
+    host.appendChild(unavailable('TA payload is not a JSON object'));
+    return;
+  }
+  const panels = [
+    taRenderHeader, taRenderScore, taRenderMultiTF, taRenderLevels, taRenderBreakouts,
+    taRenderVolumeProfile, taRenderVwap, taRenderFib, taRenderRS, taRenderRegime,
+    taRenderDivergences, taRenderScenarios, taRenderValidation, taRenderLegend,
+  ];
+  for (const fn of panels) {
+    try {
+      fn(host, p);
+    } catch (e) {
+      host.appendChild(unavailable('Panel "' + (fn.name || 'ta') + '" failed to render: ' + (e.message || e), null));
+    }
+  }
+}
+
+VIEWS.ta = {
+  title: 'TA Dashboard',
+  async render(c, param) {
+    const state = {
+      symbol: (param || getStoredSym() || '').toUpperCase(),
+      timeframes: new Set(TA_DEFAULT_TFS),
+      validate: false,
+      benchmarks: true,
+    };
+    const controls = el('div', { class: 'card' });
+    const results = el('div');
+    c.innerHTML = '';
+    c.appendChild(controls);
+    c.appendChild(results);
+
+    function buildControls() {
+      controls.innerHTML = '';
+      controls.appendChild(symbolBar(state.symbol, (s) => { state.symbol = s; load(); }, [
+        el('div', { class: 'form-field' }, el('label', {}, 'Validation'),
+          el('label', { class: 'ta-check' },
+            el('input', { type: 'checkbox', checked: state.validate ? true : undefined,
+              onchange: (e) => { state.validate = !!e.target.checked; } }),
+            el('span', {}, 'run historical validation'))),
+        el('div', { class: 'form-field' }, el('label', {}, 'Benchmarks'),
+          el('label', { class: 'ta-check' },
+            el('input', { type: 'checkbox', checked: state.benchmarks ? true : undefined,
+              onchange: (e) => { state.benchmarks = !!e.target.checked; } }),
+            el('span', {}, 'SPY / QQQ / sector'))),
+      ]));
+      controls.appendChild(el('div', { class: 'btn-group' },
+        el('span', { class: 'dim', style: 'font-size:12px;align-self:center' }, 'Timeframes:'),
+        ...TA_TF_CHOICES.map((tf) => chip(tf, state.timeframes.has(tf), () => {
+          if (state.timeframes.has(tf)) {
+            if (state.timeframes.size <= 1) { toast('Keep at least one timeframe', 'warn'); return; }
+            state.timeframes.delete(tf);
+          } else {
+            state.timeframes.add(tf);
+          }
+          buildControls();
+          load();
+        }))));
+    }
+
+    async function load() {
+      if (!state.symbol) {
+        results.innerHTML = '';
+        results.appendChild(el('div', { class: 'loading-box dim' }, 'Enter a symbol and press Load.'));
+        return;
+      }
+      results.innerHTML = '';
+      results.appendChild(spinner('Loading TA package for ' + state.symbol + '…'));
+      const qs = 'timeframes=' + encodeURIComponent([...state.timeframes].join(',')) +
+        '&validate=' + (state.validate ? 'true' : 'false') +
+        '&benchmarks=' + (state.benchmarks ? 'true' : 'false');
+      let p;
+      try {
+        p = await api('/ta/' + encodeURIComponent(state.symbol) + '?' + qs);
+      } catch (e) {
+        results.innerHTML = '';
+        if (e.auth) return;
+        results.appendChild(unavailable(e.message, () => load()));
+        return;
+      }
+      results.innerHTML = '';
+      renderTaPackage(results, p);
+    }
+
+    buildControls();
     await load();
   },
 };

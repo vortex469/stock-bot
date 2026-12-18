@@ -795,3 +795,38 @@ details.collapse[open] > summary { color: var(--text); }
 .mt-0 { margin-top: 0; }
 .mb-0 { margin-bottom: 0; }
 .hidden { display: none !important; }
+
+/* ---------- v0.3 TA dashboard (#/ta/{symbol}) ---------- */
+.ta-panel-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.ta-panel-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.ta-head-h2 { font-size: 18px; }
+.ta-note { font-size: 12px; margin-top: 8px; }
+.ta-err-list { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; line-height: 1.5; }
+.ta-check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-dim); cursor: pointer; }
+.ta-check input { accent-color: var(--accent); width: auto; }
+.ta-score-row { display: flex; align-items: baseline; gap: 10px; margin: 4px 0 6px; flex-wrap: wrap; }
+.ta-score-num { font-size: 32px; font-weight: 800; font-family: var(--mono); }
+.ta-gauge { height: 12px; border-radius: 6px; background: var(--bg-input); border: 1px solid var(--border-soft); overflow: hidden; }
+.ta-gauge-fill { height: 100%; border-radius: 6px; background: var(--accent); transition: width 0.3s; }
+.ta-gauge-fill.pos { background: var(--green); }
+.ta-gauge-fill.neg { background: var(--red); }
+.ta-gauge-zones { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-faint); margin-top: 4px; flex-wrap: wrap; }
+.ta-mini-bar { display: flex; align-items: center; gap: 8px; min-width: 120px; }
+.ta-mini-track { flex: 1; height: 8px; border-radius: 4px; background: var(--bg-input); border: 1px solid var(--border-soft); overflow: hidden; min-width: 56px; }
+.ta-mini-fill { height: 100%; border-radius: 4px; background: var(--accent-dim); }
+.ta-timeline { display: flex; flex-direction: column; gap: 10px; }
+.ta-timeline-item { display: flex; gap: 10px; align-items: flex-start; }
+.ta-timeline-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex-shrink: 0; background: var(--text-faint); }
+.ta-timeline-dot.up { background: var(--green); }
+.ta-timeline-dot.down { background: var(--red); }
+.ta-timeline-dot.false { background: var(--amber); }
+.ta-plot { width: 100%; min-height: 380px; }
+.ta-regime-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.ta-scen-bias { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.ta-scen-score { font-size: 24px; font-weight: 800; font-family: var(--mono); }
+@media (max-width: 560px) {
+  .ta-score-num { font-size: 26px; }
+  .ta-mini-bar { min-width: 96px; }
+  .ta-plot { min-height: 300px; }
+  .ta-panel-head h3 { font-size: 14px; }
+}
