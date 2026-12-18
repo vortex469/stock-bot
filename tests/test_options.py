@@ -366,6 +366,32 @@ def test_fetch_chain_skips_expired_expiry(monkeypatch):
     assert any("expired" in e.lower() for e in chain["errors"])
 
 
+def test_fetch_chain_falls_past_expired_today_expiry(monkeypatch):
+    # Regression (LUNR live failure 2026-12-18): the nearest listed expiry is
+    # TODAY — Yahoo still returns a non-empty frame, but T <= 0. fetch_chain
+    # must fall through to the next expiry with data, not return an empty chain.
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    nxt = _future_expiry(7)
+    today_calls = pd.DataFrame(
+        [_row(_cs("TEST", today, "call", 100.0), "call", 100.0, 1.0, 1.1, 0.5)]
+    )
+    next_calls = pd.DataFrame(
+        [_row(_cs("TEST", nxt, "call", 100.0), "call", 100.0, 5.0, 5.5, 0.45)]
+    )
+    _fake_env(
+        monkeypatch,
+        {
+            today: FakeOptionChain(today_calls, None, {"regularMarketPrice": 100.0}),
+            nxt: FakeOptionChain(next_calls, None, {"regularMarketPrice": 100.0}),
+        },
+        (today, nxt),
+    )
+    chain = OPT.fetch_chain("TEST")
+    assert chain["selected_expiry"] == nxt
+    assert len(chain["contracts"]) == 1
+    assert chain["errors"] == []
+
+
 def test_fetch_chain_selects_nearest_expiry_with_data(monkeypatch):
     exp1 = _future_expiry(7)
     exp2 = _future_expiry(30)

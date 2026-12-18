@@ -365,7 +365,9 @@ def fetch_chain(symbol: str, expiry: str | None = None) -> dict:
     Returns {'source': 'yahoo', 'fetched_at_utc', 'symbol', 'spot',
     'risk_free_rate', 'rf_source', 'expirations', 'selected_expiry',
     'contracts', 'errors'}. `selected_expiry` is the requested expiry when it
-    returns data, otherwise the nearest expiration with data. Missing values
+    returns data, otherwise the nearest non-expired expiration with data
+    (an expiration whose listed date has been reached at 00:00 UTC counts as
+    expired even when Yahoo still returns a frame for it). Missing values
     are None with explicit warnings — never fabricated.
     """
     import yfinance as yf
@@ -413,6 +415,8 @@ def fetch_chain(symbol: str, expiry: str | None = None) -> dict:
     selected = None
     calls = puts = None
     underlying: dict = {}
+    now = datetime.now(timezone.utc)
+    expired_seen: list[str] = []
     for date in candidates:
         try:
             oc = tkr.option_chain(date)
@@ -422,13 +426,23 @@ def fetch_chain(symbol: str, expiry: str | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             out["errors"].append(f"option_chain({date}) failed: {exc}")
             continue
+        exp_dt = _parse_exp(date)
+        if exp_dt is not None and exp_dt <= now:
+            # Listed date already reached (00:00 UTC cutoff): Yahoo may still
+            # return a frame, but T <= 0 makes it unusable. Fall through to
+            # the next expiration instead of returning an empty chain.
+            expired_seen.append(date)
+            continue
         if (c is not None and not c.empty) or (p is not None and not p.empty):
             selected, calls, puts, underlying = date, c, p, u
             break
     out["selected_expiry"] = selected
     if selected is None:
         if expirations:
-            out["errors"].append("no expiration returned contract data")
+            msg = "no expiration returned contract data"
+            if expired_seen:
+                msg += f" (expired expirations skipped: {', '.join(expired_seen)})"
+            out["errors"].append(msg)
         return out
 
     spot = (
