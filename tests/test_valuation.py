@@ -118,7 +118,8 @@ class TestMultiples:
         assert out["spot"] == pytest.approx(100.0)
         assert out["pe"] == pytest.approx(25.0)
         assert out["ps"] == pytest.approx(5.0)
-        assert out["pb"] == pytest.approx(8.0)
+        assert out["pb"] == pytest.approx(8.0)  # no statements -> labelled fallback
+        assert out["sources"]["pb"] == "yahoo:info (fallback)"
         assert out["forward_pe"] == pytest.approx(40.0)  # 100 / 2.5 (+1y)
         assert out["ev_ebitda"] == pytest.approx(27.5)  # 1.1e12 / 4e10
         assert out["ev_revenue"] == pytest.approx(2.75)  # 1.1e12 / 4e11
@@ -571,3 +572,35 @@ class TestHistoricalSec:
                                      fetch=_fetch(_hist_bundle()))
         assert out["source"].startswith("yahoo")
         assert any("sec_history unavailable" in n for n in out["notes"])
+
+
+
+# --------------------------------------------------------------------------
+# P/B from own equity (dashboard round 2, #2)
+# --------------------------------------------------------------------------
+def _pb_bundle(equity_by_period):
+    q = _recent_quarter_ends(3)
+    balance = _po({p: {"Stockholders Equity": equity_by_period[i]} for i, p in enumerate(q)})
+    return {"info": dict(INFO_FULL), "estimates": {}, "statements": {"balance_sheet": balance}}, q
+
+
+class TestPriceToBook:
+    def test_pb_from_latest_statement_equity(self):
+        bundle, q = _pb_bundle([4.0e10, 5.0e10, 1.25e11])
+        out = V.multiples("TEST", fetch=_fetch(bundle))
+        assert out["pb"] == pytest.approx(1.0e12 / 1.25e11)      # not info's 8.0
+        assert out["sources"]["pb"].startswith("calculated: marketCap / stockholders equity")
+        assert out["not_meaningful"] == []
+
+    def test_negative_equity_is_nm_lunr_like(self):
+        # regression: LUNR showed Yahoo priceToBook 8.17 while its balance
+        # sheet equity was negative (-748M FY2025)
+        bundle, q = _pb_bundle([1.0e9, 2.0e9, -7.48e8])
+        out = V.multiples("TEST", fetch=_fetch(bundle))
+        assert out["pb"] is None
+        assert "pb" in out["not_meaningful"] and "pb" not in out["sources"]
+        assert any(n.startswith("pb: n/m") for n in out["notes"])
+
+    def test_zero_equity_is_nm(self):
+        bundle, _ = _pb_bundle([1.0e9, 2.0e9, 0.0])
+        assert V.multiples("TEST", fetch=_fetch(bundle))["pb"] is None

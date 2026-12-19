@@ -660,3 +660,10 @@ def test_find_row_prefers_exact_label(tmp_path):
     out = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
                                     check=True).stdout)
     assert out == ["EBIT", "Net Income", "Total Operating Income As Reported", None]
+
+
+def test_pb_tile_shows_nm_when_not_meaningful():
+    js = _app_js()
+    body = js[js.index("function coValuationCard(pkg, sym)"):]
+    body = body[:body.index("\nfunction ")]
+    assert "v.not_meaningful.includes('pb')" in body and "'n/m'" in body

@@ -694,6 +694,36 @@ def _dcf_core(sym: str, bundle: dict, overrides: dict, derivations: dict) -> dic
 # --------------------------------------------------------------------------- #
 # public API
 # --------------------------------------------------------------------------- #
+# Parent-company equity only: market cap prices the parent's shares, so
+# minority interest (e.g. Up-C non-controlling units) is excluded.
+_PB_EQ_ROWS = ("Stockholders Equity", "Common Stock Equity")
+
+
+def _price_to_book(info: dict, statements: dict, as_of, notes: list):
+    """``(pb|None, source|"n/m"|None)``: marketCap / latest stockholders'
+    equity with period_end <= as_of. Equity <= 0 -> None + "n/m" note (a
+    negative book makes P/B meaningless; Yahoo's priceToBook can still be
+    positive, e.g. LUNR 8.17 against FY2025 equity of -748M)."""
+    balance = _normalize_block(statements.get("balance_sheet"))
+    eq, eq_at, _why = _latest_balance(balance, _PB_EQ_ROWS, as_of)
+    eq = _num(eq)
+    mcap = _num(info.get("marketCap"))
+    if eq is not None and mcap is not None and mcap > 0:
+        period = eq_at.isoformat() if hasattr(eq_at, "isoformat") else str(eq_at)
+        if eq <= 0:
+            notes.append(f"pb: n/m — stockholders' equity {eq:,.0f} <= 0 at {period}; "
+                         "price-to-book not meaningful")
+            return None, "n/m"
+        return mcap / eq, f"calculated: marketCap / stockholders equity ({period})"
+    info_pb = _num(info.get("priceToBook"))
+    if info_pb is not None:
+        notes.append("pb: statement equity or marketCap unavailable — Yahoo "
+                     "priceToBook used as fallback")
+        return info_pb, "yahoo:info (fallback)"
+    notes.append("pb: no statement equity/marketCap and no priceToBook in info")
+    return None, None
+
+
 def multiples(symbol: str, fetch=None) -> dict:
     """Snapshot valuation multiples for *symbol* (contract §3.2).
 
@@ -728,7 +758,6 @@ def multiples(symbol: str, fetch=None) -> dict:
         spot = _num(info.get("regularMarketPrice"))
     pe = _num(info.get("trailingPE"))
     ps = _num(info.get("priceToSalesTrailing12Months"))
-    pb = _num(info.get("priceToBook"))
 
     if spot is None:
         notes.append("spot: currentPrice/regularMarketPrice unavailable in info")
@@ -736,8 +765,6 @@ def multiples(symbol: str, fetch=None) -> dict:
         notes.append("pe: trailingPE unavailable in info")
     if ps is None:
         notes.append("ps: priceToSalesTrailing12Months unavailable in info")
-    if pb is None:
-        notes.append("pb: priceToBook unavailable in info")
 
     # forward P/E: spot / next-fiscal-year EPS (never a single quarter).
     est, fwd_src, fwd_note = _forward_eps(bundle.get("estimates"))
@@ -754,6 +781,11 @@ def multiples(symbol: str, fetch=None) -> dict:
         notes.append("forward_pe: spot unavailable")
     else:
         forward_pe = spot / est
+
+    # P/B from our own latest balance sheet (Yahoo priceToBook only as a
+    # labelled fallback when no statement equity / market cap exists).
+    pb, pb_src = _price_to_book(info, statements, as_of, notes)
+    not_meaningful = ["pb"] if pb is None and pb_src == "n/m" else []
 
     # EV-based multiples (computed where possible; positive denominators).
     ev = _num(info.get("enterpriseValue"))
@@ -824,7 +856,7 @@ def multiples(symbol: str, fetch=None) -> dict:
     if ps is not None:
         sources["ps"] = "yahoo:info"
     if pb is not None:
-        sources["pb"] = "yahoo:info"
+        sources["pb"] = pb_src
     if ev_ebitda is not None:
         sources["ev_ebitda"] = "yahoo:info"
     if ev_revenue is not None:
@@ -846,6 +878,7 @@ def multiples(symbol: str, fetch=None) -> dict:
         "ev_revenue": ev_revenue,
         "fcf_yield": fcf_yield,
         "peg": peg,
+        "not_meaningful": not_meaningful,
         "sources": sources,
         "errors": errors,
         "notes": notes,

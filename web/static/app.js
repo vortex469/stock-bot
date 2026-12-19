@@ -4159,7 +4159,14 @@ function coValuationCard(pkg, sym) {
     stat('P/E (TTM)', v.pe != null ? fmtNum(Number(v.pe), 1) : null),
     stat('Forward P/E', v.forward_pe != null ? fmtNum(Number(v.forward_pe), 1) : null),
     stat('P/S', v.ps != null ? fmtNum(Number(v.ps), 2) : null),
-    stat('P/B', v.pb != null ? fmtNum(Number(v.pb), 2) : null),
+    (() => {
+      const nm = Array.isArray(v.not_meaningful) && v.not_meaningful.includes('pb');
+      const src = (v.sources || {}).pb || '';
+      const asOf = /\((\d{4}-\d{2}-\d{2})\)/.exec(src);
+      return stat('P/B', v.pb != null ? fmtNum(Number(v.pb), 2) : nm ? 'n/m' : null,
+        nm ? 'equity ≤ 0 — not meaningful' : asOf ? 'book as of ' + asOf[1]
+          : /fallback/.test(src) ? 'Yahoo fallback' : null);
+    })(),
     stat('EV/EBITDA', v.ev_ebitda != null ? fmtNum(Number(v.ev_ebitda), 1) : null),
     stat('EV/Revenue', v.ev_revenue != null ? fmtNum(Number(v.ev_revenue), 2) : null),
     stat('FCF yield', v.fcf_yield != null ? fmtNum(Number(v.fcf_yield) * 100, 2) + '%' : null,

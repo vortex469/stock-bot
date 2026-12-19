@@ -239,7 +239,12 @@ company_research(symbol, fetch=None) -> dict
 ```python
 multiples(symbol, fetch=None) -> dict
 # {"symbol", "as_of": spot date, "spot": float|None,
-#  "pe": ..., "ps": ..., "pb": ...,                             # info-backed
+#  "pe": ..., "ps": ...,                                         # info-backed
+#  "pb": marketCap / latest stockholders' equity (parent; period_end <=
+#      as_of) — *amended 2026-12-19*: equity <= 0 → None + "pb: n/m" note
+#      and "pb" listed in "not_meaningful"; Yahoo priceToBook only as a
+#      labelled fallback when statement equity/marketCap is missing.
+#  "not_meaningful": [metric, ...],  # None because the ratio is meaningless
 #  "forward_pe": spot / NEXT-fiscal-year consensus EPS (Yahoo earnings_estimate
 #      "+1y"); fallback = sum of 4 forward quarterly estimates when all 4 exist;
 #      NEVER a single quarter; EPS <= 0 → None + note.
