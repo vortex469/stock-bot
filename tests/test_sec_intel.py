@@ -102,16 +102,26 @@ class SecFakes:
         return self.recent_filings
 
 
+def _is_live(request) -> bool:
+    """Network-marked tests opt out of the offline stubs and guard."""
+    return request.node.get_closest_marker("network") is not None
+
+
 @pytest.fixture(autouse=True)
-def _no_yahoo(monkeypatch):
+def _no_yahoo(monkeypatch, request):
     """Default: Yahoo returns nothing (offline). Tests re-patch as needed."""
+    if _is_live(request):
+        return
     monkeypatch.setattr(SI, "_load_yahoo_holders", lambda symbol: None)
     monkeypatch.setattr(SI, "_load_splits", lambda symbol, fetch=None: [])
 
 
 @pytest.fixture(autouse=True)
-def _no_network(monkeypatch):
-    """Hard guard: any un-stubbed SEC HTTP call fails the test."""
+def _no_network(monkeypatch, request):
+    """Hard guard: any un-stubbed SEC HTTP call fails an offline test."""
+    if _is_live(request):
+        return
+
     def boom(*a, **k):
         raise AssertionError(f"network call in offline test: {a[:1]}")
     monkeypatch.setattr(sec, "_get_json", boom)
