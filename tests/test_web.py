@@ -559,3 +559,52 @@ def test_health_card_reads_only_real_health_fields():
     assert used, "no h.<field> references found"
     assert used <= real, f"health card reads unknown fields: {sorted(used - real)}"
     assert "cash_and_equivalents" in used
+
+
+def test_statements_tables_use_display_periods():
+    js = _app_js()
+    start = js.index("function coStatementsCard(pkg)")
+    body = js[start:js.index("\nfunction ", start + 10)]
+    assert "coDisplayPeriods(block" in body
+    for frame in ("block.income", "block.balance_sheet", "block.cash_flow"):
+        assert f"coFrameTable({frame}, " in body and f"coFrameTable({frame}, CO_" in body
+        assert f"_ALIASES, cols, freq)" in body
+    assert "...periods.map" not in body  # tables never use the raw oldest-first list
+
+
+def _node():
+    import os
+    import shutil
+    return os.environ.get("STOCKLENS_NODE") or shutil.which("node")
+
+
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_display_periods_newest_first_non_empty_capped(tmp_path):
+    # regression: LUNR annual showed 2021-2023 (2021 empty) because columns
+    # ran oldest-first and the latest years scrolled off-screen
+    import json
+    import subprocess
+    js = _app_js()
+
+    def pick(name):
+        i = js.index(f"function {name}(")
+        return js[i:js.index("\n}\n", i) + 2]
+
+    block = {
+        "periods": ["2021-12-31", "2022-12-31", "2023-12-31", "2024-12-31", "2025-12-31"],
+        "income": {"Total Revenue": {"2021-12-31": None, "2022-12-31": 1, "2023-12-31": 2,
+                                     "2024-12-31": 3, "2025-12-31": 4}},
+        "balance_sheet": {}, "cash_flow": {},
+    }
+    script = tmp_path / "t.js"
+    script.write_text(pick("coDisplayPeriods") + pick("coPeriodLabel") +
+                      f"const b = {json.dumps(block)};\n"
+                      "const c = coDisplayPeriods(b, 4);\n"
+                      "console.log(JSON.stringify([c, c.map((p) => coPeriodLabel(p, 'annual')),"
+                      " coPeriodLabel('2026-09-30', 'quarterly'), coDisplayPeriods(b, 2)]));\n")
+    out = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
+                                    check=True).stdout)
+    assert out[0] == ["2025-12-31", "2024-12-31", "2023-12-31", "2022-12-31"]
+    assert out[1] == ["FY2025", "FY2024", "FY2023", "FY2022"]
+    assert out[2] == "2026-09"
+    assert out[3] == ["2025-12-31", "2024-12-31"]

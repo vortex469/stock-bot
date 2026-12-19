@@ -3853,7 +3853,21 @@ const CO_BS_ALIASES = ['total assets', 'total debt', 'cash and cash equivalents'
   'stockholders equity', 'working capital'];
 const CO_CF_ALIASES = ['operating cash flow', 'free cash flow', 'capital expenditure'];
 
-function coFrameTable(frame, aliases, periods) {
+/* Table columns for a statements block: periods that carry at least one
+   value in any frame, newest first, capped (annual 4 / quarterly 5). The
+   provider's oldest annual column is often empty (e.g. LUNR 2021); oldest-
+   first ordering pushed the latest years off-screen in the narrow card. */
+function coDisplayPeriods(block, max) {
+  const frames = [block.income, block.balance_sheet, block.cash_flow];
+  const hasData = (p) => frames.some((f) => f && Object.values(f).some((row) => row && row[p] != null));
+  return (block.periods || []).filter(hasData).slice().sort().reverse().slice(0, max);
+}
+
+function coPeriodLabel(p, freq) {
+  return freq === 'annual' ? 'FY' + String(p).slice(0, 4) : String(p).slice(0, 7);
+}
+
+function coFrameTable(frame, aliases, periods, freq) {
   if (!frame || !Object.keys(frame).length) return emptyTable('not available');
   const rows = [];
   const seen = [];
@@ -3868,7 +3882,7 @@ function coFrameTable(frame, aliases, periods) {
     }
   }
   if (!rows.length) return emptyTable('no known rows in frame');
-  return table(['Row', ...(periods || []).map((p) => ({ label: String(p).slice(0, 4), num: true }))], rows);
+  return table(['Row', ...(periods || []).map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], rows);
 }
 
 /* Financial statements card with frequency chips + growth charts. */
@@ -3892,14 +3906,15 @@ function coStatementsCard(pkg) {
           : 'Statements not available for this symbol (ETFs carry no corporate statements)'));
       return;
     }
-    const periods = block.periods || [];
-    /* Income / balance sheet / cash flow tables. */
+    const periods = block.periods || [];          /* charts: all, chronological */
+    const cols = coDisplayPeriods(block, freq === 'annual' ? 4 : 5);  /* tables */
+    /* Income / balance sheet / cash flow tables (newest first). */
     body.appendChild(el('div', { class: 'co-sub' }, 'Income statement'));
-    body.appendChild(coFrameTable(block.income, CO_INCOME_ALIASES, periods));
+    body.appendChild(coFrameTable(block.income, CO_INCOME_ALIASES, cols, freq));
     body.appendChild(el('div', { class: 'co-sub' }, 'Balance sheet'));
-    body.appendChild(coFrameTable(block.balance_sheet, CO_BS_ALIASES, periods));
+    body.appendChild(coFrameTable(block.balance_sheet, CO_BS_ALIASES, cols, freq));
     body.appendChild(el('div', { class: 'co-sub' }, 'Cash flow'));
-    body.appendChild(coFrameTable(block.cash_flow, CO_CF_ALIASES, periods));
+    body.appendChild(coFrameTable(block.cash_flow, CO_CF_ALIASES, cols, freq));
     /* Derived growth metrics. */
     const der = block.derived || {};
     if (der && Object.keys(der).length) {
@@ -3907,12 +3922,12 @@ function coStatementsCard(pkg) {
       const dRows = [];
       for (const [k, series] of Object.entries(der)) {
         if (!series || typeof series !== 'object') continue;
-        dRows.push([k, ...(periods || []).map((p) => {
+        dRows.push([k, ...cols.map((p) => {
           const v = series[p];
           return v == null ? null : fmtNum(Number(v), 1) + '%';
         })]);
       }
-      body.appendChild(dRows.length ? table(['Metric', ...periods.map((p) => ({ label: String(p).slice(0, 4), num: true }))], dRows)
+      body.appendChild(dRows.length ? table(['Metric', ...cols.map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], dRows)
         : emptyTable('no derived metrics'));
     }
     /* Growth charts: revenue + net income levels, growth-rate series. */
