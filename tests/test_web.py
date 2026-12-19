@@ -608,3 +608,21 @@ def test_display_periods_newest_first_non_empty_capped(tmp_path):
     assert out[1] == ["FY2025", "FY2024", "FY2023", "FY2022"]
     assert out[2] == "2026-09"
     assert out[3] == ["2025-12-31", "2024-12-31"]
+
+
+def test_derived_metrics_units_match_backend():
+    # regression: every derived series was suffixed "%", so free_cash_flow
+    # (dollars) rendered as e.g. "-56015000.0%"
+    import re
+    from stocklens import fundamentals as F
+    js = _app_js()
+    start = js.index("function coStatementsCard(pkg)")
+    body = js[start:js.index("\nfunction ", start + 10)]
+    assert "/_growth$/.test(k)" in body
+    rx = re.compile(r"_growth$")
+    names = [n for n, *_ in F._GROWTH_FIELDS]
+    assert names
+    for n in names:
+        assert rx.search(n), f"growth series {n} would not get a % suffix"
+    for dollars in ("operating_cash_flow", "free_cash_flow"):
+        assert not rx.search(dollars)

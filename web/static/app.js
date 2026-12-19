@@ -3922,9 +3922,13 @@ function coStatementsCard(pkg) {
       const dRows = [];
       for (const [k, series] of Object.entries(der)) {
         if (!series || typeof series !== 'object') continue;
+        /* *_growth series are percent; the rest (operating_cash_flow,
+           free_cash_flow) are dollar amounts. */
+        const pct = /_growth$/.test(k);
         dRows.push([k, ...cols.map((p) => {
           const v = series[p];
-          return v == null ? null : fmtNum(Number(v), 1) + '%';
+          if (v == null) return null;
+          return pct ? fmtNum(Number(v), 1) + '%' : fmtCompact(Number(v));
         })]);
       }
       body.appendChild(dRows.length ? table(['Metric', ...cols.map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], dRows)
