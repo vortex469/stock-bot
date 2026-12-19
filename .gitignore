@@ -24,3 +24,10 @@ dist/
 # generated artifacts
 charts/
 reports/
+
+# secrets — never commit
+.env
+.env.*
+credentials.json
+*.key
+*.pem
