@@ -519,3 +519,27 @@ def test_company_historical_route(client, monkeypatch):
 
 def test_company_historical_route_requires_auth(client):
     assert client.get("/api/company/AAPL/historical").status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+# dashboard static checks (no JS runtime in CI)
+# --------------------------------------------------------------------------- #
+def _app_js():
+    from pathlib import Path
+    return (Path(__file__).resolve().parent.parent / "web" / "static" / "app.js").read_text()
+
+
+def _view_render_body(js, view):
+    import re
+    m = re.search(r"VIEWS\.%s = \{.*?async render\(c[^)]*\) \{(.*?)\n  \},\n\};" % view, js, re.S)
+    assert m, f"VIEWS.{view}.render not found"
+    return m.group(1)
+
+
+@pytest.mark.parametrize("view", ["company", "compare"])
+def test_v05_views_clear_router_loading_placeholder(view):
+    # regression: renderRoute() inserts "Loading <title>…"; a view that only
+    # appends left it visible above the loaded page
+    body = _view_render_body(_app_js(), view)
+    first_append = body.index("c.appendChild")
+    assert "c.innerHTML = ''" in body[:first_append]

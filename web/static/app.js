@@ -4612,6 +4612,7 @@ VIEWS.company = {
   title: 'Company Research',
   async render(c, param, query) {
     const host = el('div');
+    c.innerHTML = ''; /* drop the router's "Loading <view>…" placeholder */
     c.appendChild(host);
     const initial = ((param || (query && query.symbol) || getStoredSym() || '')).trim().toUpperCase();
     host.appendChild(symbolBar(initial, (s) => {
@@ -4736,6 +4737,7 @@ VIEWS.compare = {
   title: 'Compare',
   async render(c, param, query) {
     const host = el('div');
+    c.innerHTML = ''; /* drop the router's "Loading <view>…" placeholder */
     c.appendChild(host);
     const fromQuery = ((query && query.symbols) || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
     const initial = fromQuery.length ? fromQuery.join(', ') : getStoredSym();
