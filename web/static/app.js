@@ -60,6 +60,22 @@ function fmtCompact(v) {
   if (a >= 1e3) return (n / 1e3).toFixed(1) + 'K';
   return fmtNum(n, 0);
 }
+/* Dollar amount with the sign ahead of the "$": -0.05 -> "−$0.05". */
+function fmtUsd(v, d = 2) {
+  if (v == null || !isFinite(Number(v))) return '—';
+  const n = Number(v);
+  return (n < 0 ? '−$' : '$') + fmtNum(Math.abs(n), d);
+}
+/* Compact dollar amount: 90665024 -> "$90.7M", -135352000 -> "−$135.4M". */
+function fmtUsdCompact(v) {
+  if (v == null || !isFinite(Number(v))) return '—';
+  const n = Number(v);
+  const a = Math.abs(n);
+  const body = a >= 1e9 ? (a / 1e9).toFixed(2) + 'B'
+    : a >= 1e6 ? (a / 1e6).toFixed(1) + 'M'
+      : a >= 1e3 ? (a / 1e3).toFixed(1) + 'K' : fmtNum(a, 2);
+  return (n < 0 ? '−$' : '$') + body;
+}
 function clsPnl(v) {
   const n = Number(v);
   if (!isFinite(n) || v == null) return '';
@@ -150,7 +166,7 @@ function emptyTable(msg) {
 function stat(label, value, sub, valueCls) {
   return el('div', { class: 'stat' },
     el('div', { class: 'label' }, label),
-    el('div', { class: 'value' + (valueCls ? ' ' + valueCls : '') }, value == null ? '—' : value),
+    el('div', { class: 'value' + (valueCls ? ' ' + valueCls : '') }, value == null || value === '' ? '—' : value),
     sub ? el('div', { class: 'sub' }, sub) : null);
 }
 
@@ -3816,6 +3832,44 @@ function coDisclosure(title, errors, notes) {
   return box;
 }
 
+/* Package-level errors (a section failed or degraded) kept apart from
+   informational notes (data gaps, n/m values, methodology). Notes are grouped
+   by the section prefix the server puts on each ("valuation: …"). */
+function coPackageIssues(pkg) {
+  const errs = Array.isArray(pkg.errors) ? pkg.errors.map(String) : [];
+  const nts = Array.isArray(pkg.notes) ? pkg.notes.map(String) : [];
+  const wrap = el('div', { class: 'co-package-issues' });
+  if (errs.length) {
+    const box = el('details', { class: 'co-disclosure', open: true },
+      el('summary', {}, 'Errors (' + errs.length + ')'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    for (const e of errs) list.appendChild(el('div', { class: 'co-err' }, '⚠ ' + e));
+    box.appendChild(list);
+    wrap.appendChild(box);
+  } else {
+    wrap.appendChild(el('div', { class: 'co-note faint' }, 'Errors: none — every section loaded.'));
+  }
+  if (nts.length) {
+    const groups = new Map();
+    for (const n of nts) {
+      const m = n.match(/^([a-z_.]+): (.*)$/s);
+      const sec = m ? m[1] : 'other';
+      if (!groups.has(sec)) groups.set(sec, []);
+      groups.get(sec).push(m ? m[2] : n);
+    }
+    const box = el('details', { class: 'co-disclosure' },
+      el('summary', {}, 'Data notes (' + nts.length + ') — informational: data gaps, n/m values, methods'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    for (const [sec, items] of groups) {
+      list.appendChild(el('div', { class: 'co-sub' }, sec + ' (' + items.length + ')'));
+      for (const n of items) list.appendChild(el('div', { class: 'co-note' }, n));
+    }
+    box.appendChild(list);
+    wrap.appendChild(box);
+  }
+  return wrap;
+}
+
 function coShort(s, n) {
   const t = String(s == null ? '' : s);
   return t.length > n ? t.slice(0, n) + '…' : t;
@@ -3979,10 +4033,24 @@ function coStatementsCard(pkg) {
         body.appendChild(el('div', { class: 'op-wrap' }, chart));
       }
     }
+    /* n/m periods (negative/zero base or sign change) are None server-side:
+       they are not plotted, and the caption names them. */
     const growthSeries = [];
-    for (const [key, cls] of [['revenue_growth', 'op-line'], ['earnings_growth', 'op-line-2']]) {
+    const growthLegend = [];
+    const growthNm = [];
+    for (const [key, cls, dotCls, swatch, label] of [
+      ['revenue_growth', 'op-line', 'op-dot', 'op-swatch-call', 'Revenue growth'],
+      ['earnings_growth', 'op-line-2', 'op-dot-2', 'op-swatch-purple', 'Earnings growth']]) {
       const pts = coFramePoints(der, key, periods);
-      if (pts) growthSeries.push({ points: pts, cls, dots: true });
+      const nmList = ((block.growth_not_meaningful || {})[key] || []).filter((p) => periods.includes(p));
+      if (nmList.length) growthNm.push(label + ' ' + nmList.map((p) => coPeriodLabel(p, freq)).join(', '));
+      if (pts) {
+        growthSeries.push({ points: pts, cls, dotCls, dots: true,
+          tips: pts.map((pt) => label + ' ' + coPeriodLabel(periods[pt[0]], freq) + ': ' + fmtNum(pt[1], 1) + '%') });
+        growthLegend.push(el('span', {}, el('i', { class: 'op-swatch ' + swatch }), ' ' + label));
+      } else if (nmList.length) {
+        growthLegend.push(el('span', { class: 'dim' }, label + ': n/m for every period'));
+      }
     }
     if (growthSeries.length) {
       const chart = opChart({
@@ -3995,6 +4063,11 @@ function coStatementsCard(pkg) {
       if (chart) {
         body.appendChild(el('div', { class: 'co-sub' }, 'Growth rates (%)'));
         body.appendChild(el('div', { class: 'op-wrap' }, chart));
+        body.appendChild(el('div', { class: 'op-chart-legend' }, ...growthLegend));
+        if (growthNm.length) {
+          body.appendChild(el('div', { class: 'co-note faint' },
+            'n/m, not plotted (negative or zero base, or sign change): ' + growthNm.join('; ')));
+        }
       }
     }
     body.appendChild(coDisclosure(freq + ' statements notes', block.errors, block.notes));
@@ -4002,6 +4075,42 @@ function coStatementsCard(pkg) {
 
   drawFreq('annual');
   return coCard('Financial statements', chips, body);
+}
+
+/* DCF assumptions_used -> one row per key: [label, formatted value, source].
+   Known keys first in a fixed order; unknown keys follow with a plain value. */
+const CO_DCF_KEYS = [
+  ['base_fcf', 'Base free cash flow (TTM)', fmtUsdCompact],
+  ['growth_rate', 'FCF growth / yr', (v) => fmtNum(v * 100, 1) + '%'],
+  ['years', 'Projection years', (v) => fmtNum(v, 0)],
+  ['discount_rate', 'Discount rate', (v) => fmtNum(v * 100, 1) + '%'],
+  ['terminal_growth', 'Terminal growth', (v) => fmtNum(v * 100, 1) + '%'],
+  ['net_debt', 'Net debt', fmtUsdCompact],
+  ['shares', 'Shares outstanding', (v) => fmtCompact(v)],
+];
+function coDcfSource(src) {
+  if (src == null || src === '') return null;
+  const t = String(src);
+  if (t === 'DCF_DEFAULTS') return 'default';
+  if (t === 'caller-supplied') return 'your input';
+  return t.replace(/^derived:/, '').replace(/^DCF_DEFAULTS\[[^\]]*\]\s*/, 'default ');
+}
+function coDcfAssumptionRows(au) {
+  const deriv = (au && typeof au.derivations === 'object' && au.derivations) || {};
+  const rows = [];
+  const seen = new Set(['derivations']);
+  for (const [k, label, fmt] of CO_DCF_KEYS) {
+    if (!(k in au) && !(k in deriv)) continue;
+    seen.add(k);
+    const v = au[k];
+    rows.push([el('span', { title: k }, label),
+      v != null && isFinite(Number(v)) ? fmt(Number(v)) : null, coDcfSource(deriv[k])]);
+  }
+  for (const [k, v] of Object.entries(au)) {
+    if (seen.has(k) || (v != null && typeof v === 'object')) continue;
+    rows.push([k, v == null ? null : String(v), coDcfSource(deriv[k])]);
+  }
+  return rows;
 }
 
 /* Financial health card. */
@@ -4228,17 +4337,11 @@ function coValuationCard(pkg, sym) {
       stat('Terminal value', d.terminal_value != null ? fmtCompact(Number(d.terminal_value)) : null),
     ]));
     if (au && Object.keys(au).length) {
-      const deriv = au.derivations || {};
-      const aRows = [];
-      for (const [k, val] of Object.entries(au)) {
-        if (k === 'derivations' || val == null || typeof val === 'object') continue;
-        aRows.push([k, String(val)]);
+      const aRows = coDcfAssumptionRows(au);
+      if (aRows.length) {
+        dcfOut.appendChild(el('div', { class: 'co-sub' }, 'Assumptions used'));
+        dcfOut.appendChild(table(['Assumption', { label: 'Value', num: true }, 'Source'], aRows));
       }
-      for (const [k, val] of Object.entries(deriv)) {
-        if (val == null || typeof val === 'object') continue;
-        aRows.push([k, String(val)]);
-      }
-      if (aRows.length) body.length && dcfOut.appendChild(table(['Assumption', 'Value'], aRows));
     }
     if (Array.isArray(d.errors)) for (const e of d.errors) dcfOut.appendChild(el('div', { class: 'co-err' }, '⚠ ' + e));
     /* Scenarios. */
@@ -4439,16 +4542,32 @@ function coEarningsCard(pkg) {
     stat('Surprises tracked', Array.isArray(e.surprises) ? String(e.surprises.length) : null),
   ]));
   if (Array.isArray(e.surprises) && e.surprises.length) {
+    /* Newest first. Surprise % is n/m when |estimate| < $0.05 or the
+       estimate and actual differ in sign; the $ difference is shown then. */
+    const rows = e.surprises.filter((s) => s && typeof s === 'object').slice()
+      .sort((a, b) => String(b.reported_date || b.period || '').localeCompare(String(a.reported_date || a.period || '')))
+      .slice(0, 12);
     body.push(table(
-      ['Period', 'Estimate', 'Actual', 'Surprise %'],
-      e.surprises.slice(0, 12).map((s) => [
-        String((s || {}).period || '—'),
-        (s || {}).eps_estimate != null ? fmtNum(Number(s.eps_estimate), 2) : '—',
-        (s || {}).eps_actual != null ? fmtNum(Number(s.eps_actual), 2) : '—',
-        (s || {}).surprise_pct != null
-          ? el('span', { class: clsPnl(s.surprise_pct) }, fmtSigned(Number(s.surprise_pct), 1) + '%')
-          : '—',
-      ])));
+      ['Reported', { label: 'Estimate', num: true }, { label: 'Actual', num: true },
+        { label: 'Surprise', num: true }],
+      rows.map((s) => {
+        const usd = s.surprise_usd != null ? Number(s.surprise_usd)
+          : (s.eps_actual != null && s.eps_estimate != null ? Number(s.eps_actual) - Number(s.eps_estimate) : null);
+        let surprise = null;
+        if (s.surprise_pct != null) {
+          surprise = el('span', { class: clsPnl(s.surprise_pct) }, fmtSigned(Number(s.surprise_pct), 1) + '%');
+        } else if (s.surprise_not_meaningful) {
+          surprise = el('span', { title: 'surprise % not meaningful: estimate within ±$0.05 of zero, or estimate and actual of opposite sign — $ difference shown' },
+            el('span', { class: 'dim' }, 'n/m '),
+            usd != null ? el('span', { class: clsPnl(usd) }, (usd >= 0 ? '+' : '') + fmtUsd(usd, 2)) : null);
+        }
+        return [
+          String(s.reported_date || s.period || '—'),
+          s.eps_estimate != null ? fmtUsd(Number(s.eps_estimate), 2) : null,
+          s.eps_actual != null ? fmtUsd(Number(s.eps_actual), 2) : null,
+          surprise,
+        ];
+      })));
   } else {
     body.push(emptyTable('no earnings surprises in window'));
   }
@@ -4742,8 +4861,7 @@ VIEWS.company = {
     grid.appendChild(coEarningsCard(pkg));
     grid.appendChild(coDividendsCard(pkg));
     content.appendChild(grid);
-    const notes = coDisclosure('Package errors & notes', pkg.errors, pkg.notes);
-    if (notes) content.appendChild(notes);
+    content.appendChild(coPackageIssues(pkg));
   },
 };
 

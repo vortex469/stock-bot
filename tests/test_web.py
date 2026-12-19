@@ -709,3 +709,58 @@ def test_dcf_reason_surfaces_backend_note(tmp_path):
     out = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
                                     check=True).stdout)
     assert out == ["DCF not meaningful: negative free cash flow", "not calculable"]
+
+
+# --------------------------------------------------------------------------- #
+# dashboard round 3
+# --------------------------------------------------------------------------- #
+def test_stat_tile_empty_string_shows_dash():
+    assert "value == null || value === '' ? '—' : value" in _pick_js(_app_js(), "stat")
+
+
+def test_surprise_table_reported_column_and_nm():
+    ec = _pick_js(_app_js(), "coEarningsCard")
+    assert "['Reported'," in ec and "['Period', 'Estimate'" not in ec
+    assert "s.surprise_not_meaningful" in ec and "n/m " in ec
+
+
+def test_package_errors_separate_from_notes():
+    js = _app_js()
+    assert "coPackageIssues(pkg)" in js
+    assert "'Package errors & notes'" not in js
+    body = _pick_js(js, "coPackageIssues")
+    assert "'Errors ('" in body and "'Data notes ('" in body
+
+
+def test_growth_chart_has_legend_and_nm_caption():
+    st = _pick_js(_app_js(), "coStatementsCard")
+    assert "...growthLegend" in st and "n/m, not plotted" in st
+
+
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_dcf_assumption_rows_value_and_source(tmp_path):
+    import json
+    import subprocess
+    js = _app_js()
+    i = js.index("const CO_DCF_KEYS =")
+    keys = js[i:js.index("];\n", i) + 3]
+    stub = ("function el(t, a, ...c) { return c.join(''); }\n"
+            "function fmtNum(v, d) { return Number(v).toFixed(d); }\n")
+    au = {"base_fcf": -135352000.0, "growth_rate": 0.1, "years": 10, "net_debt": 90665024.0,
+          "shares": 177394607.0, "extra_key": 3,
+          "derivations": {"growth_rate": "DCF_DEFAULTS", "years": "caller-supplied",
+                          "net_debt": "derived:yahoo:info[totalDebt - totalCash]"}}
+    script = tmp_path / "t.js"
+    script.write_text(stub + _pick_js(js, "fmtCompact") + _pick_js(js, "fmtUsdCompact") + keys
+                      + _pick_js(js, "coDcfSource") + _pick_js(js, "coDcfAssumptionRows")
+                      + f"console.log(JSON.stringify(coDcfAssumptionRows({json.dumps(au)})));\n")
+    rows = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
+                                     check=True).stdout)
+    assert rows == [
+        ["Base free cash flow (TTM)", "−$135.4M", None],
+        ["FCF growth / yr", "10.0%", "default"],
+        ["Projection years", "10", "your input"],
+        ["Net debt", "$90.7M", "yahoo:info[totalDebt - totalCash]"],
+        ["Shares outstanding", "177.39M", None],
+        ["extra_key", "3", None],
+    ]
