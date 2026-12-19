@@ -106,3 +106,34 @@ def test_quarterly_flow_no_derivation_when_q4_filed_or_incomplete():
         _fact("2026-01-01", "2026-12-31", "2027-02-20", 9.0, "10-K"),
     ]}}}
     assert not any(x["derived"] for x in sec._quarterly_flow(missing_q2, ("Revenues",)))
+
+
+# --------------------------------------------------------------------------- #
+# annual diluted EPS (fallback for EPS YoY when Yahoo has no EPS row)
+# --------------------------------------------------------------------------- #
+def test_annual_eps_latest_filing_and_computed_fallback(monkeypatch):
+    def fy(end, start, val, filed, form="10-K"):
+        return {"start": start, "end": end, "val": val, "filed": filed, "form": form}
+    facts = {"facts": {"us-gaap": {
+        "EarningsPerShareDiluted": {"units": {"USD/shares": [
+            fy("2019-09-28", "2018-09-30", 11.89, "2019-10-31"),      # pre-split as filed
+            fy("2019-09-28", "2018-09-30", 2.97, "2021-10-29"),       # restated after 4:1
+            fy("2020-09-26", "2019-09-29", 3.28, "2020-10-30"),
+            {"start": "2020-06-28", "end": "2020-09-26", "val": 0.73, "filed": "2020-10-30"},  # quarter: ignored
+        ]}},
+        "NetIncomeLoss": {"units": {"USD": [fy("2021-09-25", "2020-09-27", 94.68e9, "2021-10-29")]}},
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [
+            fy("2021-09-25", "2020-09-27", 16.865e9, "2021-10-29")]}},
+    }}}
+    monkeypatch.setattr(sec, "get_cik", lambda s: "0000320193")
+    monkeypatch.setattr(sec, "_company_facts_json", lambda cik: facts)
+    pts = sec.annual_eps("AAPL")
+    assert [(p["period_end"], p["eps"]) for p in pts] == [
+        ("2019-09-28", 2.97), ("2020-09-26", 3.28), ("2021-09-25", pytest.approx(5.6140, abs=1e-4))]
+    assert pts[0]["method"].endswith("EarningsPerShareDiluted")
+    assert "NetIncomeLoss" in pts[2]["method"]
+
+
+def test_annual_eps_none_without_cik(monkeypatch):
+    monkeypatch.setattr(sec, "get_cik", lambda s: None)
+    assert sec.annual_eps("ZZZZ") is None

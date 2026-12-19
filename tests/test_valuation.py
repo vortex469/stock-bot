@@ -604,3 +604,31 @@ class TestPriceToBook:
     def test_zero_equity_is_nm(self):
         bundle, _ = _pb_bundle([1.0e9, 2.0e9, 0.0])
         assert V.multiples("TEST", fetch=_fetch(bundle))["pb"] is None
+
+
+# --------------------------------------------------------------------------- #
+# AAPL round: one net-debt source (latest balance sheet) for health and DCF
+# --------------------------------------------------------------------------- #
+def test_dcf_net_debt_prefers_balance_sheet_over_info():
+    qends = _recent_quarter_ends(4)
+    cashflow = _po({q.isoformat(): {"Free Cash Flow": 2.5e10} for q in qends})
+    balance = _po({qends[-1].isoformat(): {
+        "Ordinary Shares Number": 1.0e9, "Total Debt": 8.0111e10,
+        "Cash And Cash Equivalents": 3.6305e10}})
+    out = V.dcf("TEST", fetch=_fetch(
+        {"info": {"totalDebt": 9.0e10, "totalCash": 5.2e10},
+         "statements": {"cashflow": cashflow, "balance_sheet": balance}}))
+    used = out["assumptions_used"]
+    assert used["net_debt"] == pytest.approx(4.3806e10)          # not info's 3.8e10
+    assert used["derivations"]["net_debt"].startswith(f"balance sheet {qends[-1].isoformat()}")
+
+
+def test_dcf_net_debt_falls_back_to_info():
+    qends = _recent_quarter_ends(4)
+    cashflow = _po({q.isoformat(): {"Free Cash Flow": 2.5e10} for q in qends})
+    out = V.dcf("TEST", fetch=_fetch(
+        {"info": {"totalDebt": 9.0e10, "totalCash": 5.2e10, "sharesOutstanding": 1e9},
+         "statements": {"cashflow": cashflow}}))
+    used = out["assumptions_used"]
+    assert used["net_debt"] == pytest.approx(3.8e10)
+    assert "balance sheet unavailable" in used["derivations"]["net_debt"]

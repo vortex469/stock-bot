@@ -338,6 +338,56 @@ def _days(a: str, b: str) -> int | None:
         return None
 
 
+def _latest_filed_annual(entries) -> dict:
+    """{end: (filed, val, form)} for fiscal-year durations (340–380 days),
+    keeping the LATEST filing per period: later 10-Ks restate prior years'
+    per-share figures after splits, so the latest values are comparable."""
+    out: dict = {}
+    for e in entries:
+        start, end, filed, val = e.get("start"), e.get("end"), e.get("filed"), e.get("val")
+        if not start or not end or not filed or val is None:
+            continue
+        if not 340 <= (_days(start, end) or 0) <= 380:
+            continue
+        if end not in out or filed > out[end][0]:
+            out[end] = (filed, float(val), e.get("form"))
+    return out
+
+
+def annual_eps(symbol: str) -> list[dict] | None:
+    """Fiscal-year diluted EPS from XBRL, for when the market-data provider
+    has no EPS row. ``us-gaap:EarningsPerShareDiluted`` as reported; a year
+    without it is computed as NetIncomeLoss / WeightedAverageNumberOf
+    DilutedSharesOutstanding (same fiscal-year duration). Latest filing per
+    year (split-restated). Points: {"period_end", "eps", "filed_date",
+    "method"} ascending; None when neither source exists."""
+    cik = get_cik(symbol)
+    if not cik:
+        return None
+    facts = _company_facts_json(cik)
+    if not isinstance(facts, dict):
+        return None
+    g = (facts.get("facts") or {}).get("us-gaap") or {}
+
+    def units(concept, unit):
+        return ((g.get(concept) or {}).get("units") or {}).get(unit) or []
+
+    reported = _latest_filed_annual(units("EarningsPerShareDiluted", "USD/shares"))
+    ni = _latest_filed_annual(units("NetIncomeLoss", "USD"))
+    sh = _latest_filed_annual(units("WeightedAverageNumberOfDilutedSharesOutstanding", "shares"))
+    out = []
+    for end in sorted(set(reported) | (set(ni) & set(sh))):
+        if end in reported:
+            filed, val, _ = reported[end]
+            out.append({"period_end": end, "eps": val, "filed_date": filed,
+                        "method": "sec_xbrl:us-gaap:EarningsPerShareDiluted"})
+        elif sh[end][1] > 0:
+            out.append({"period_end": end, "eps": round(ni[end][1] / sh[end][1], 4),
+                        "filed_date": max(ni[end][0], sh[end][0]),
+                        "method": "sec_xbrl:NetIncomeLoss / diluted weighted shares"})
+    return out or None
+
+
 def _first_filed(entries) -> dict:
     """{(start, end): (filed, val)} keeping the EARLIEST filing per period —
     the value as first disclosed (point-in-time; later restatements ignored)."""

@@ -575,29 +575,36 @@ def _dcf_core(sym: str, bundle: dict, overrides: dict, derivations: dict) -> dic
                     "free cash flow unavailable (no TTM statements or provider "
                     "figure) — DCF not computed"
                 )
-    # 4) net_debt: overrides -> info -> balance sheet (point-in-time).
+    # 4) net_debt: overrides -> latest balance sheet -> info. The balance
+    #    sheet comes first so the DCF and financial_health report the same
+    #    figure for the same date (AAPL: info gave 37.76B, undated, against
+    #    the 2026-09-30 balance sheet's 43.81B).
     if "net_debt" in overrides:
         used["net_debt"] = overrides["net_debt"]
         deriv["net_debt"] = derivations.get("net_debt", "caller-supplied")
     else:
+        debt, debt_at, _w1 = _latest_balance(balance, _DEBT_ROWS, as_of)
+        debt_label = "Total Debt"
+        if debt is None:
+            lt, lt_at, _ = _latest_balance(balance, ("Long Term Debt",), as_of)
+            st, st_at, _ = _latest_balance(balance, ("Current Debt",), as_of)
+            if lt is not None and st is not None and lt_at == st_at:
+                debt, debt_at, debt_label = lt + st, lt_at, "Long Term Debt + Current Debt"
+        cash, cash_at, _w2 = _latest_balance(balance, _CASH_ROWS, as_of)
         total_debt = _num(info.get("totalDebt"))
         total_cash = _num(info.get("totalCash"))
-        if total_debt is not None and total_cash is not None:
+        if debt is not None and cash is not None and debt_at == cash_at:
+            used["net_debt"] = debt - cash
+            deriv["net_debt"] = (
+                f"balance sheet {debt_at.isoformat()} ({debt_label} − cash "
+                "and equivalents)")
+        elif total_debt is not None and total_cash is not None:
             used["net_debt"] = total_debt - total_cash
-            deriv["net_debt"] = "derived:yahoo:info[totalDebt - totalCash]"
+            deriv["net_debt"] = "derived:yahoo:info[totalDebt - totalCash] (balance sheet unavailable)"
         else:
-            debt, debt_at, _w1 = _latest_balance(balance, _DEBT_ROWS, as_of)
-            cash, cash_at, _w2 = _latest_balance(balance, _CASH_ROWS, as_of)
-            if debt is not None and cash is not None:
-                used["net_debt"] = debt - cash
-                deriv["net_debt"] = (
-                    "derived:statements[balance_sheet] at "
-                    f"{debt_at.isoformat()} (Total Debt - Cash And Cash Equivalents)"
-                )
-            else:
-                used["net_debt"] = None
-                deriv["net_debt"] = "unavailable"
-                notes.append("net debt unavailable — equity value not computed")
+            used["net_debt"] = None
+            deriv["net_debt"] = "unavailable"
+            notes.append("net debt unavailable — equity value not computed")
     # 5) shares: overrides -> info -> balance sheet (point-in-time, > 0).
     if "shares" in overrides:
         used["shares"] = overrides["shares"]

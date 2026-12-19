@@ -693,12 +693,47 @@ def earnings_intelligence(symbol, fetch=None) -> dict:
                 notes.append(f"eps_yoy: used EPS row {eps_row!r} (primary "
                              "'Diluted EPS' unmatched)")
         else:
-            notes.append("eps_yoy: no EPS row in income statements (Yahoo "
-                         "labels vary); empty dict — None per row, not zero")
+            _sec_eps_yoy(sym, out, notes,
+                         sorted(out["growth_trends"]["revenue_yoy"]))
         if not out["growth_trends"]["revenue_yoy"]:
             notes.append("revenue_yoy: no eligible annual periods")
 
     return out
+
+
+def _sec_eps_yoy(sym, out, notes, yahoo_periods):
+    """EPS YoY from SEC fiscal-year diluted EPS when Yahoo has no EPS row.
+    SEC fiscal year ends (AAPL 2026-09-26) are keyed to the matching Yahoo
+    period (2026-09-30) when within 10 days, so the rows line up."""
+    from . import sec as _sec
+    try:
+        pts = _sec.annual_eps(sym)
+    except Exception as exc:  # noqa: BLE001
+        pts = None
+        notes.append(f"eps_yoy: SEC EPS lookup failed: {type(exc).__name__}: {exc}")
+    if not pts:
+        notes.append("eps_yoy: no EPS from Yahoo statements or SEC filings; "
+                     "None per row, not zero")
+        return
+    ydates = [date.fromisoformat(p) for p in yahoo_periods]
+
+    def key(end_iso):
+        e = date.fromisoformat(end_iso)
+        near = [d for d in ydates if abs((d - e).days) <= 10]
+        return (near[0] if near else e).isoformat()
+
+    series = {key(p["period_end"]): p["eps"] for p in pts}
+    keep = sorted(series)[-5:]  # same 5-year span as the statements
+    series = {k: series[k] for k in keep}
+    eps_nm: list = []
+    out["growth_trends"]["eps_yoy"] = _yoy_pct(series, "annual", eps_nm)
+    if eps_nm:
+        out["growth_not_meaningful"]["eps_yoy"] = eps_nm
+        notes.append(f"eps_yoy: n/m for {', '.join(p[:10] for p in eps_nm)} — "
+                     "negative/zero base or sign change")
+    methods = sorted({p["method"] for p in pts if key(p["period_end"]) in series})
+    notes.append("eps_yoy: Yahoo has no EPS row; computed from SEC fiscal-year "
+                 "diluted EPS (" + "; ".join(methods) + ")")
 
 
 def _cal_dates(value):

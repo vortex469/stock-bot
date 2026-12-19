@@ -275,6 +275,10 @@ DCF_DEFAULTS = {"growth_rate": 0.10, "years": 10, "terminal_growth": 0.025,
 
 dcf(symbol, assumptions=None, fetch=None) -> dict
 # assumptions keys: base_fcf, growth_rate, years, terminal_growth,
+#   *Amended 2026-12-19 (AAPL):* derived net_debt = latest quarterly balance
+#   sheet (Total Debt, else Long Term + Current Debt, − cash), the same
+#   figure and date as financial_health; Yahoo info totalDebt − totalCash
+#   only when the balance sheet lacks them. Derivation names the date.
 #   discount_rate, net_debt, shares  (missing key → DCF_DEFAULTS or derived
 #   from statements/info; derivation labelled in "assumptions_used")
 # years must be an integer 1–20 (validate_dcf_overrides); invalid assumptions
@@ -412,6 +416,11 @@ earnings_intelligence(symbol, fetch=None) -> dict
 #              "period"}|None,                   # latest recommendations row
 #  "price_targets": {"current", "high", "low", "mean", "median"}|None,
 #  "growth_trends": {"revenue_yoy": {period: pct}, "eps_yoy": {period: pct}},
+#      # *Amended 2026-12-19 (AAPL):* eps_yoy falls back to SEC fiscal-year
+#      # diluted EPS (sec.annual_eps: us-gaap:EarningsPerShareDiluted, else
+#      # NetIncomeLoss / diluted weighted shares; LATEST filing per year, so
+#      # split-restated) when Yahoo statements have no EPS row; SEC year ends
+#      # are keyed to the Yahoo period within 10 days. Same n/m rule.
 #                                       # via fundamentals.financial_statements
 #  "growth_not_meaningful": {"revenue_yoy"|"eps_yoy": [period, ...]},  # same rule
 #  "errors": [...], "notes": [...]}

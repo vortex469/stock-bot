@@ -675,3 +675,21 @@ def test_surprise_rows_carry_usd_and_reported_date(eq_bundle):
 
 def test_composition_note_has_no_developer_text():
     assert "portfolio.py" not in E._COMPOSITION["note"]
+
+
+def test_eps_yoy_from_sec_when_yahoo_has_no_eps_row(eq_bundle, monkeypatch):
+    # AAPL: Yahoo income frames carry no EPS row; SEC fiscal years end on
+    # the last Saturday of September and are keyed to Yahoo's period dates.
+    from stocklens import sec as S
+    for frame in eq_bundle["statements_annual"]["income"].values():
+        for k in [k for k in frame if "EPS" in k]:
+            del frame[k]
+    stmts_periods = sorted(str(p)[:10] for p in eq_bundle["statements_annual"]["income"])
+    monkeypatch.setattr(S, "annual_eps", lambda sym: [
+        {"period_end": "2024-09-28", "eps": 6.08, "filed_date": "x", "method": "m"},
+        {"period_end": "2025-09-27", "eps": 7.46, "filed_date": "x", "method": "m"}])
+    out = E.earnings_intelligence("TEST", fetch=_fetch(eq_bundle))
+    eps = out["growth_trends"]["eps_yoy"]
+    assert any(n.startswith("eps_yoy: Yahoo has no EPS row; computed from SEC") for n in out["notes"])
+    assert pytest.approx(22.6974, abs=1e-3) in [v for v in eps.values() if v is not None]
+    assert set(eps) <= set(stmts_periods) | {"2024-09-28", "2025-09-27"}
