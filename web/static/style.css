@@ -749,6 +749,12 @@ label.inline-check {
   border-radius: var(--radius);
 }
 .chart-controls { margin-bottom: 12px; }
+/* the volume pane clears the tab bar + gesture bar */
+#chart-container { margin-bottom: calc(12px + var(--sa-bottom)); overflow: hidden; }
+/* static chart on touch: vertical swipes scroll the page */
+.chart-plot { touch-action: pan-y pinch-zoom; }
+.chart-plot.chart-live { touch-action: none; }
+.chart-touch-bar { display: flex; justify-content: flex-end; padding: 6px 8px 0; }
 
 /* ---------- chat ---------- */
 

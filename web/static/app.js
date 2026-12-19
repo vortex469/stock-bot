@@ -762,7 +762,7 @@ VIEWS.chart = {
         const fig = await api('/chart/' + encodeURIComponent(state.symbol) + '?' + qs.toString());
         chartBox.innerHTML = '';
         if (!fig || !Array.isArray(fig.data)) throw new Error('Chart payload missing data[]');
-        window.Plotly.newPlot(chartBox, fig.data, fig.layout || {}, { responsive: true, displaylogo: false });
+        chartMount(chartBox, fig);
       } catch (e) {
         if (e.auth) { chartBox.innerHTML = ''; return; }
         chartBox.innerHTML = '';
@@ -774,6 +774,42 @@ VIEWS.chart = {
     await load();
   },
 };
+
+/* Plotly layout/config for the chart view.
+   - Narrow screens (< 640px): tighter margins and title (legend is already
+     horizontal below the plot, S/R labels in the right margin).
+   - Touch screens: the chart starts STATIC so a swipe always scrolls the
+     page; "Pan / zoom chart" turns on pan + pinch-zoom until "Done". */
+function chartPlotArgs(fig, width, touch, interactive) {
+  const layout = Object.assign({}, fig.layout || {});
+  if (width < 640) {
+    layout.margin = Object.assign({}, layout.margin || {}, { l: 34, r: 86, t: 32 });
+    layout.title = Object.assign({}, layout.title || {}, { font: { size: 13 } });
+  }
+  layout.dragmode = touch ? (interactive ? 'pan' : false) : (layout.dragmode || 'zoom');
+  const config = { responsive: true, displaylogo: false,
+    staticPlot: touch && !interactive, scrollZoom: touch && interactive };
+  if (touch) config.displayModeBar = false;
+  return { layout, config };
+}
+
+function chartMount(box, fig) {
+  const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  const plot = el('div', { class: 'chart-plot' });
+  let interactive = false;
+  const toggle = el('button', { class: 'btn btn-sm chart-touch-toggle', type: 'button' });
+  const draw = () => {
+    const { layout, config } = chartPlotArgs(fig, box.clientWidth || window.innerWidth, touch, interactive);
+    if (window.Plotly.purge) window.Plotly.purge(plot);
+    window.Plotly.newPlot(plot, fig.data, layout, config);
+    plot.classList.toggle('chart-live', !touch || interactive);
+    toggle.textContent = interactive ? 'Done (scroll page)' : 'Pan / zoom chart';
+  };
+  toggle.addEventListener('click', () => { interactive = !interactive; draw(); });
+  if (touch) box.appendChild(el('div', { class: 'chart-touch-bar' }, toggle));
+  box.appendChild(plot);
+  draw();
+}
 
 /* ============================================================================
    VIEW: Technical Analysis (+ scenarios)
