@@ -107,7 +107,7 @@ class TestNormalizeBlock:
 class TestMultiples:
     def test_payload_keys_and_sources(self):
         bundle = {"info": dict(INFO_FULL),
-                  "calendar": {"Earnings Average": 2.5},
+                  "estimates": {"0q": 0.6, "+1q": 0.65, "0y": 2.4, "+1y": 2.5},
                   "statements": {}}
         out = V.multiples("TEST", fetch=_fetch(bundle))
         assert out["symbol"] == "TEST"
@@ -119,18 +119,18 @@ class TestMultiples:
         assert out["pe"] == pytest.approx(25.0)
         assert out["ps"] == pytest.approx(5.0)
         assert out["pb"] == pytest.approx(8.0)
-        assert out["forward_pe"] == pytest.approx(40.0)  # 100 / 2.5
+        assert out["forward_pe"] == pytest.approx(40.0)  # 100 / 2.5 (+1y)
         assert out["ev_ebitda"] == pytest.approx(27.5)  # 1.1e12 / 4e10
         assert out["ev_revenue"] == pytest.approx(2.75)  # 1.1e12 / 4e11
         assert out["peg"] == pytest.approx(1.25)  # 25 / (0.20 * 100)
         assert out["sources"]["pe"] == "yahoo:info"
-        assert out["sources"]["forward_pe"] == "yahoo:calendar"
+        assert out["sources"]["forward_pe"].startswith("yahoo:earnings_estimate(+1y")
         assert out["sources"]["peg"] == "derived:yahoo:info"
 
     def test_fcf_yield_from_statements_ttm(self):
         qends = _recent_quarter_ends(4)
         cashflow = _po({q.isoformat(): {"Free Cash Flow": 1.0e10} for q in qends})
-        bundle = {"info": dict(INFO_FULL), "calendar": {},
+        bundle = {"info": dict(INFO_FULL), "estimates": {},
                   "statements": {"cashflow": cashflow}}
         out = V.multiples("TEST", fetch=_fetch(bundle))
         # TTM FCF = 4 x 1e10 = 4e10; marketCap 1e12 -> 0.04
@@ -138,13 +138,13 @@ class TestMultiples:
         assert out["sources"]["fcf_yield"] == "yahoo:statements+yahoo:info"
 
     def test_fcf_yield_info_fallback(self):
-        bundle = {"info": dict(INFO_FULL), "calendar": {}, "statements": {}}
+        bundle = {"info": dict(INFO_FULL), "estimates": {}, "statements": {}}
         out = V.multiples("TEST", fetch=_fetch(bundle))
         assert out["fcf_yield"] == pytest.approx(0.05)  # 5e10 / 1e12
         assert out["sources"]["fcf_yield"] == "yahoo:info"
 
     def test_missing_fields_none_not_zero(self):
-        bundle = {"info": {}, "calendar": {}, "statements": {}}
+        bundle = {"info": {}, "estimates": {}, "statements": {}}
         out = V.multiples("TEST", fetch=_fetch(bundle))
         for key in ("spot", "pe", "forward_pe", "ps", "pb", "ev_ebitda",
                     "ev_revenue", "fcf_yield", "peg"):
@@ -152,17 +152,39 @@ class TestMultiples:
         assert any("spot" in n for n in out["notes"])
         assert any("pe" in n for n in out["notes"])
 
+    def test_forward_pe_never_uses_a_single_quarter(self):
+        # regression: forward P/E used next-quarter EPS (AAPL showed ~116x)
+        bundle = {"info": dict(INFO_FULL), "statements": {},
+                  "estimates": {"0q": 2.9, "+1q": 2.1, "0y": 9.4}}
+        out = V.multiples("TEST", fetch=_fetch(bundle))
+        assert out["forward_pe"] is None
+        assert any("single" in n and "forward_pe" in n for n in out["notes"])
+
+    def test_forward_pe_four_quarter_fallback(self):
+        bundle = {"info": dict(INFO_FULL), "statements": {},
+                  "estimates": {"0q": 0.5, "+1q": 0.6, "+2q": 0.7, "+3q": 0.7}}
+        out = V.multiples("TEST", fetch=_fetch(bundle))
+        assert out["forward_pe"] == pytest.approx(100.0 / 2.5)
+        assert "sum 4 forward quarters" in out["sources"]["forward_pe"]
+
+    def test_forward_pe_negative_eps_none(self):
+        bundle = {"info": dict(INFO_FULL), "statements": {},
+                  "estimates": {"+1y": -0.18}}
+        out = V.multiples("TEST", fetch=_fetch(bundle))
+        assert out["forward_pe"] is None
+        assert any("not positive" in n for n in out["notes"])
+
     def test_peg_requires_positive_growth(self):
         info = dict(INFO_FULL)
         info.pop("earningsGrowth")
-        out = V.multiples("TEST", fetch=_fetch({"info": info, "calendar": {},
+        out = V.multiples("TEST", fetch=_fetch({"info": info, "estimates": {},
                                                 "statements": {}}))
         assert out["pe"] == pytest.approx(25.0)
         assert out["peg"] is None
         assert any("peg" in n and "growth" in n for n in out["notes"])
 
         info["earningsGrowth"] = -0.10
-        out = V.multiples("TEST", fetch=_fetch({"info": info, "calendar": {},
+        out = V.multiples("TEST", fetch=_fetch({"info": info, "estimates": {},
                                                 "statements": {}}))
         assert out["peg"] is None
 

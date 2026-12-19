@@ -2,8 +2,9 @@
 
 Public API
 ----------
-- ``multiples(symbol, fetch=None)`` — spot, P/E, forward P/E (from the earnings
-  calendar ``"Earnings Average"``), P/S, P/B, EV/EBITDA, EV/revenue, FCF yield,
+- ``multiples(symbol, fetch=None)`` — spot, P/E, forward P/E (spot / the
+  NEXT-fiscal-year consensus EPS, Yahoo ``earnings_estimate`` row ``+1y``;
+  fallback: sum of 4 forward quarterly estimates; never a single quarter), P/S, P/B, EV/EBITDA, EV/revenue, FCF yield,
   PEG. Every field is independently None-able; every present value carries a
   source label in ``sources`` (R4). Missing data → None + one note (R3; never
   zero, and no field is ever computed from another field's None).
@@ -235,6 +236,45 @@ def _fetch_calendar(symbol: str) -> dict:
     return dict(cal) if isinstance(cal, dict) else {}
 
 
+def _fetch_estimates(symbol: str) -> dict:
+    """Consensus EPS estimates keyed by Yahoo period label → average EPS.
+
+    Labels: ``0q`` current quarter, ``+1q`` next quarter, ``0y`` current
+    fiscal year, ``+1y`` next fiscal year (Yahoo's "Next Year").
+    """
+    import yfinance as yf
+
+    df = yf.Ticker(symbol).earnings_estimate
+    if df is None or getattr(df, "empty", True) or "avg" not in df.columns:
+        return {}
+    return {str(k): _num(v) for k, v in df["avg"].items()}
+
+
+#: Forward quarterly estimate labels summed when no fiscal-year estimate exists.
+_FWD_QUARTERS = ("0q", "+1q", "+2q", "+3q")
+
+
+def _forward_eps(estimates) -> tuple:
+    """(eps, source_label, note) for forward P/E — never a single quarter.
+
+    Primary: next-fiscal-year estimate (``+1y``). Fallback: the sum of four
+    forward quarterly estimates, only when all four are present.
+    """
+    est = estimates if isinstance(estimates, dict) else {}
+    fy = _num(est.get("+1y"))
+    if fy is not None:
+        return fy, "yahoo:earnings_estimate(+1y next fiscal year)", None
+    quarters = [_num(est.get(q)) for q in _FWD_QUARTERS]
+    if all(q is not None for q in quarters):
+        return (sum(quarters), "derived:yahoo:earnings_estimate(sum 4 forward quarters)",
+                None)
+    have = sum(q is not None for q in quarters)
+    return None, None, (
+        "forward_pe: next-fiscal-year EPS estimate unavailable and only "
+        f"{have} of 4 forward quarterly estimates present — None (a single "
+        "quarter is never used as an annual denominator)")
+
+
 def _fetch_statements(symbol: str) -> dict:
     return _data.get_financials(symbol, quarterly=True)
 
@@ -260,6 +300,8 @@ def _get_bundle(fetch, symbol: str, parts: tuple, years: int = 5):
                     bundle[part] = _fetch_info(symbol)
                 elif part == "calendar":
                     bundle[part] = _fetch_calendar(symbol)
+                elif part == "estimates":
+                    bundle[part] = _fetch_estimates(symbol)
                 elif part == "statements":
                     bundle[part] = _fetch_statements(symbol)
                 elif part == "history":
@@ -626,20 +668,19 @@ def multiples(symbol: str, fetch=None) -> dict:
     "ev_ebitda", "ev_revenue", "fcf_yield", "peg", "sources", "errors",
     "notes"}``. Each field is independently None-able (R3: missing → None +
     one note, never zero); every present value carries a per-field source
-    label in ``sources`` (R4). ``forward_pe`` = spot / earnings-calendar
-    ``"Earnings Average"``; ``fcf_yield`` = TTM FCF (statements 4Q, falling
+    label in ``sources`` (R4). ``forward_pe`` = spot / next-fiscal-year EPS
+    estimate (see :func:`_forward_eps`); ``fcf_yield`` = TTM FCF (statements 4Q, falling
     back to ``info["freeCashflow"]``) / ``info["marketCap"]``; ``peg`` =
     ``pe / (info["earningsGrowth"] × 100)`` only when pe exists and growth is
     finite and > 0. Default fetch (``fetch=None``): Yahoo info + calendar +
-    3 quarterly statement frames.
+    3 quarterly statement frames + EPS estimates.
     """
     sym = _clean_symbol(symbol)
     errors: list[str] = []
     notes: list[str] = []
-    bundle, fetch_errors = _get_bundle(fetch, sym, ("info", "calendar", "statements"))
+    bundle, fetch_errors = _get_bundle(fetch, sym, ("info", "estimates", "statements"))
     errors.extend(fetch_errors)
     info = bundle.get("info") if isinstance(bundle.get("info"), dict) else {}
-    calendar = bundle.get("calendar") if isinstance(bundle.get("calendar"), dict) else {}
     statements = (
         bundle.get("statements") if isinstance(bundle.get("statements"), dict) else {}
     )
@@ -665,15 +706,15 @@ def multiples(symbol: str, fetch=None) -> dict:
     if pb is None:
         notes.append("pb: priceToBook unavailable in info")
 
-    # forward P/E from the earnings calendar estimate.
-    est = _num(calendar.get("Earnings Average"))
+    # forward P/E: spot / next-fiscal-year EPS (never a single quarter).
+    est, fwd_src, fwd_note = _forward_eps(bundle.get("estimates"))
     if est is None:
         forward_pe = None
-        notes.append("forward_pe: earnings-calendar 'Earnings Average' unavailable")
+        notes.append(fwd_note)
     elif est <= 0:
         forward_pe = None
         notes.append(
-            "forward_pe: 'Earnings Average' not positive — forward P/E undefined"
+            "forward_pe: forward EPS estimate not positive — forward P/E undefined"
         )
     elif spot is None:
         forward_pe = None
@@ -746,7 +787,7 @@ def multiples(symbol: str, fetch=None) -> dict:
     if pe is not None:
         sources["pe"] = "yahoo:info"
     if forward_pe is not None:
-        sources["forward_pe"] = "yahoo:calendar"
+        sources["forward_pe"] = fwd_src
     if ps is not None:
         sources["ps"] = "yahoo:info"
     if pb is not None:

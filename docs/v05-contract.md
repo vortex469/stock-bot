@@ -237,7 +237,12 @@ company_research(symbol, fetch=None) -> dict
 ```python
 multiples(symbol, fetch=None) -> dict
 # {"symbol", "as_of": spot date, "spot": float|None,
-#  "pe": ..., "forward_pe": ..., "ps": ..., "pb": ...,          # info-backed
+#  "pe": ..., "ps": ..., "pb": ...,                             # info-backed
+#  "forward_pe": spot / NEXT-fiscal-year consensus EPS (Yahoo earnings_estimate
+#      "+1y"); fallback = sum of 4 forward quarterly estimates when all 4 exist;
+#      NEVER a single quarter; EPS <= 0 → None + note.
+#      *Amended 2026-12-19 (owner blocker #1); was calendar "Earnings Average"
+#      (next-quarter EPS), which overstated forward P/E ~4x.*
 #  "ev_ebitda": ..., "ev_revenue": ...,                          # computed where
 #  "fcf_yield": ...,      # TTM FCF / market cap (info marketCap)
 #  "peg": ...,            # only when pe and a growth input exist, else None+note
