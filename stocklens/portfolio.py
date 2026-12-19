@@ -74,7 +74,39 @@ CREATE TABLE IF NOT EXISTS distributions (
                      CHECK (dist_type IN ('dividend','return_of_capital','unknown')),
     source           TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS transaction_audit (
+    audit_id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    tx_id                    INTEGER NOT NULL,
+    action                   TEXT NOT NULL CHECK (action IN ('UPDATE','DELETE','UNDO')),
+    changed_at               TEXT NOT NULL,
+    before_json              TEXT NOT NULL,
+    after_json               TEXT,
+    linked_distribution_json TEXT,
+    source                   TEXT NOT NULL DEFAULT '',
+    undone_by                INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_transaction_audit_tx ON transaction_audit (tx_id);
 """
+
+#: PRAGMA user_version after init_schema. 1 = transaction_audit added
+#: (2026-12-19); additive only — transactions/distributions unchanged.
+SCHEMA_VERSION = 1
+
+#: Fields an edit may change. DIVIDEND rows: date and note only (the cash
+#: amount follows from per-share x shares held; to change it, delete and
+#: record the dividend again).
+EDITABLE_FIELDS = ("date", "symbol", "tx_type", "quantity", "price", "fees", "note")
+DIVIDEND_EDITABLE_FIELDS = ("date", "note")
+
+
+class TransactionNotFound(LookupError):
+    """No transaction (or audit entry) with that id."""
+
+
+class LedgerConflict(ValueError):
+    """The change would leave a symbol's history invalid (e.g. a later SELL
+    selling more shares than held) or the row changed since it was audited.
+    Nothing is written."""
 
 _EPS = 1e-6
 
@@ -144,9 +176,12 @@ class PortfolioDB:
             conn.close()
 
     def init_schema(self) -> None:
-        """Create tables if they do not exist. Idempotent."""
+        """Create tables if they do not exist and stamp the schema version.
+        Idempotent; never alters existing tables."""
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     # ------------------------------------------------------------------ #
     # writes
@@ -652,4 +687,286 @@ class PortfolioDB:
             "roc_total": roc_total,
             "total_return": total_return,
             "total_return_pct": total_return * 100.0 if total_return is not None else None,
+        }
+
+    # ------------------------------------------------------------------ #
+    # list / edit / delete / undo (every change audited, all-or-nothing)
+    # ------------------------------------------------------------------ #
+    def list_transactions(self, symbol=None, newest_first=True) -> list:
+        """Transaction rows as dicts, newest first by (date, id) by default."""
+        rows = self.trades(symbol)
+        return list(reversed(rows)) if newest_first else rows
+
+    def get_transaction(self, tx_id) -> dict:
+        with self._connect() as conn:
+            row = self._tx_row(conn, tx_id)
+        return row
+
+    def audit_log(self, limit=50, tx_id=None) -> list:
+        """Audit entries newest first; JSON columns decoded."""
+        with self._connect() as conn:
+            if tx_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM transaction_audit WHERE tx_id=? ORDER BY audit_id DESC LIMIT ?",
+                    (int(tx_id), int(limit)))
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM transaction_audit ORDER BY audit_id DESC LIMIT ?", (int(limit),))
+            return [self._decode_audit(dict(r)) for r in rows]
+
+    def update_transaction(self, tx_id, changes: dict, source="") -> dict:
+        """Edit one transaction. Writes the previous row to transaction_audit,
+        applies the change and re-validates the affected symbols' histories in
+        ONE database transaction: on any error nothing is written.
+
+        Raises TransactionNotFound, ValueError (bad field/value) or
+        LedgerConflict (history would become invalid). Returns
+        ``{"transaction": new_row, "audit_id": int}``."""
+        changes = {k: v for k, v in (changes or {}).items() if v is not None}
+        unknown = set(changes) - set(EDITABLE_FIELDS)
+        if unknown:
+            raise ValueError(f"not editable: {sorted(unknown)}; editable: {list(EDITABLE_FIELDS)}")
+        if not changes:
+            raise ValueError("no changes given")
+        with self._connect() as conn:
+            before = self._tx_row(conn, tx_id)
+            linked = None
+            if before["tx_type"] == "DIVIDEND":
+                bad = set(changes) - set(DIVIDEND_EDITABLE_FIELDS)
+                if bad:
+                    raise ValueError(
+                        f"a DIVIDEND transaction allows only {list(DIVIDEND_EDITABLE_FIELDS)}; "
+                        "to change the amount, delete it and record the dividend again")
+                linked = self._linked_distribution(conn, before)
+                after = dict(before)
+                if "note" in changes:
+                    after["note"] = str(changes["note"])
+                if "date" in changes:
+                    after["date"] = _iso_date(changes["date"])
+            else:
+                after = self._validated_trade(before, changes)
+            conn.execute(
+                "UPDATE transactions SET symbol=?, tx_type=?, quantity=?, price=?, amount=?, "
+                "fees=?, date=?, note=? WHERE id=?",
+                (after["symbol"], after["tx_type"], after["quantity"], after["price"],
+                 after["amount"], after["fees"], after["date"], after["note"], before["id"]))
+            if linked is not None and after["date"] != before["date"]:
+                # move the linked distribution with it, then re-derive the
+                # cash amount from shares held on the new date
+                conn.execute("UPDATE distributions SET ex_date=? WHERE id=?",
+                             (after["date"], linked["id"]))
+                held = self._shares_on(conn, after["symbol"], after["date"])
+                after["amount"] = float(linked["amount_per_share"]) * held
+                conn.execute("UPDATE transactions SET amount=? WHERE id=?",
+                             (after["amount"], before["id"]))
+            for sym in {before["symbol"], after["symbol"]}:
+                self._validate_ledger(conn, sym)
+            audit_id = self._audit(conn, before["id"], "UPDATE", before, after, linked, source)
+            new_row = self._tx_row(conn, tx_id)
+        return {"transaction": new_row, "audit_id": audit_id}
+
+    def delete_transaction(self, tx_id, source="") -> dict:
+        """Delete one transaction (a DIVIDEND also removes its linked
+        distributions row). Previous rows go to transaction_audit first; the
+        remaining history is re-validated (deleting a BUY that a later SELL
+        needs raises LedgerConflict). Returns ``{"deleted": row,
+        "linked_distribution": row|None, "audit_id": int}``."""
+        with self._connect() as conn:
+            before = self._tx_row(conn, tx_id)
+            linked = (self._linked_distribution(conn, before)
+                      if before["tx_type"] == "DIVIDEND" else None)
+            conn.execute("DELETE FROM transactions WHERE id=?", (before["id"],))
+            if linked is not None:
+                conn.execute("DELETE FROM distributions WHERE id=?", (linked["id"],))
+            self._validate_ledger(conn, before["symbol"])
+            audit_id = self._audit(conn, before["id"], "DELETE", before, None, linked, source)
+        return {"deleted": before, "linked_distribution": linked, "audit_id": audit_id}
+
+    def undo(self, audit_id, source="") -> dict:
+        """Reverse one UPDATE or DELETE audit entry. A deleted row comes back
+        under its original id (and its linked distribution, if any); an edit
+        reverts to the audited previous row, provided the row still matches
+        the audited result (else LedgerConflict). Each entry can be undone
+        once; the undo is itself audited. Returns ``{"transaction": row,
+        "audit_id": int}``."""
+        with self._connect() as conn:
+            r = conn.execute("SELECT * FROM transaction_audit WHERE audit_id=?",
+                             (int(audit_id),)).fetchone()
+            if r is None:
+                raise TransactionNotFound(f"no audit entry {audit_id}")
+            entry = self._decode_audit(dict(r))
+            if entry["action"] == "UNDO":
+                raise ValueError("an undo cannot itself be undone; edit the transaction instead")
+            if entry["undone_by"] is not None:
+                raise LedgerConflict(f"audit entry {audit_id} was already undone "
+                                     f"(by entry {entry['undone_by']})")
+            prev, linked = entry["before"], entry["linked_distribution"]
+            tx_id = entry["tx_id"]
+            current = conn.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone()
+            current = dict(current) if current is not None else None
+            if entry["action"] == "DELETE":
+                if current is not None:
+                    raise LedgerConflict(f"transaction id {tx_id} exists again; cannot restore")
+                conn.execute(
+                    "INSERT INTO transactions (id, symbol, tx_type, quantity, price, amount, fees, date, note) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    tuple(prev[k] for k in ("id", "symbol", "tx_type", "quantity", "price",
+                                            "amount", "fees", "date", "note")))
+                if linked is not None:
+                    if conn.execute("SELECT 1 FROM distributions WHERE id=?", (linked["id"],)).fetchone():
+                        raise LedgerConflict(f"distribution id {linked['id']} exists again; cannot restore")
+                    conn.execute(
+                        "INSERT INTO distributions (id, symbol, ex_date, pay_date, amount_per_share, "
+                        "currency, dist_type, source) VALUES (?,?,?,?,?,?,?,?)",
+                        tuple(linked[k] for k in ("id", "symbol", "ex_date", "pay_date",
+                                                  "amount_per_share", "currency", "dist_type", "source")))
+            else:  # UPDATE
+                if current is None:
+                    raise LedgerConflict(f"transaction id {tx_id} no longer exists; cannot revert the edit")
+                if not self._same_row(current, entry["after"]):
+                    raise LedgerConflict(f"transaction id {tx_id} changed after audit entry "
+                                         f"{audit_id}; undo the later change first")
+                conn.execute(
+                    "UPDATE transactions SET symbol=?, tx_type=?, quantity=?, price=?, amount=?, "
+                    "fees=?, date=?, note=? WHERE id=?",
+                    tuple(prev[k] for k in ("symbol", "tx_type", "quantity", "price", "amount",
+                                            "fees", "date", "note")) + (tx_id,))
+                if linked is not None:
+                    conn.execute("UPDATE distributions SET ex_date=? WHERE id=?",
+                                 (linked["ex_date"], linked["id"]))
+            for sym in {prev["symbol"]} | ({current["symbol"]} if current else set()):
+                self._validate_ledger(conn, sym)
+            restored = self._tx_row(conn, tx_id)
+            new_id = self._audit(conn, tx_id, "UNDO", current, restored, linked, source)
+            conn.execute("UPDATE transaction_audit SET undone_by=? WHERE audit_id=?",
+                         (new_id, int(audit_id)))
+        return {"transaction": restored, "audit_id": new_id}
+
+    # -- helpers ----------------------------------------------------------- #
+    @staticmethod
+    def _tx_row(conn, tx_id) -> dict:
+        try:
+            tid = int(tx_id)
+        except (TypeError, ValueError):
+            raise TransactionNotFound(f"invalid transaction id {tx_id!r}") from None
+        r = conn.execute("SELECT * FROM transactions WHERE id=?", (tid,)).fetchone()
+        if r is None:
+            raise TransactionNotFound(f"no transaction with id {tid}")
+        return dict(r)
+
+    @staticmethod
+    def _same_row(a: dict, b: dict) -> bool:
+        keys = ("symbol", "tx_type", "quantity", "price", "amount", "fees", "date", "note")
+        return all(a.get(k) == b.get(k) for k in keys)
+
+    @staticmethod
+    def _validated_trade(before: dict, changes: dict) -> dict:
+        """BUY/SELL/SPLIT edit -> full new row, same rules as add_transaction."""
+        after = dict(before)
+        if "symbol" in changes:
+            after["symbol"] = _symbol(changes["symbol"])
+        if "tx_type" in changes:
+            t = str(changes["tx_type"]).strip().upper()
+            if t not in ("BUY", "SELL", "SPLIT"):
+                raise ValueError("tx_type can be changed to BUY, SELL or SPLIT only")
+            after["tx_type"] = t
+        if "date" in changes:
+            after["date"] = _iso_date(changes["date"])
+        if "fees" in changes:
+            after["fees"] = _num(changes["fees"], "fees")
+            if after["fees"] < 0:
+                raise ValueError("fees must be >= 0")
+        if "note" in changes:
+            after["note"] = str(changes["note"])
+        if "quantity" in changes:
+            after["quantity"] = _num(changes["quantity"], "quantity")
+        if "price" in changes:
+            after["price"] = _num(changes["price"], "price")
+        t = after["tx_type"]
+        if t in ("BUY", "SELL"):
+            if after["quantity"] is None or after["quantity"] <= 0:
+                raise ValueError(f"{t} quantity must be > 0")
+            if after["price"] is None or after["price"] < 0:
+                raise ValueError(f"{t} price must be >= 0")
+            after["amount"] = after["quantity"] * after["price"]
+        else:  # SPLIT: ratio in quantity
+            if after["quantity"] is None or after["quantity"] <= 0:
+                raise ValueError("split ratio (quantity) must be > 0")
+            after["price"], after["amount"] = 0.0, 0.0
+        return after
+
+    @staticmethod
+    def _shares_on(conn, sym: str, on_date: str) -> float:
+        """Shares held at the end of ``on_date`` (transactions dated on or
+        before it, same ordering as the replay)."""
+        shares = 0.0
+        for r in conn.execute(
+                "SELECT tx_type, quantity FROM transactions WHERE symbol=? AND date<=? "
+                "ORDER BY date, id", (sym, on_date)):
+            q = r["quantity"] or 0.0
+            if r["tx_type"] == "BUY":
+                shares += q
+            elif r["tx_type"] == "SELL":
+                shares -= q
+            elif r["tx_type"] == "SPLIT" and q > 0:
+                shares *= q
+        return shares
+
+    def _linked_distribution(self, conn, tx: dict):
+        """The distributions row record_dividend wrote with this DIVIDEND
+        transaction: same symbol and ex-date. When several share that date,
+        the one whose per-share x shares held matches the cash amount. None
+        for a standalone DIVIDEND row or an ambiguous match."""
+        rows = [dict(d) for d in conn.execute(
+            "SELECT * FROM distributions WHERE symbol=? AND ex_date=? ORDER BY id",
+            (tx["symbol"], tx["date"]))]
+        if len(rows) <= 1:
+            return rows[0] if rows else None
+        held = self._shares_on(conn, tx["symbol"], tx["date"])
+        amt = tx["amount"] or 0.0
+        hits = [d for d in rows
+                if abs(float(d["amount_per_share"]) * held - amt) <= max(_EPS, abs(amt) * _EPS)]
+        return hits[0] if len(hits) == 1 else None
+
+    @staticmethod
+    def _validate_ledger(conn, sym: str) -> None:
+        """Replay one symbol: no SELL may exceed shares held at that point."""
+        shares = 0.0
+        for r in conn.execute("SELECT id, tx_type, quantity, date FROM transactions "
+                              "WHERE symbol=? ORDER BY date, id", (sym,)):
+            q = r["quantity"] or 0.0
+            if r["tx_type"] == "BUY":
+                shares += q
+            elif r["tx_type"] == "SELL":
+                if q > shares + _EPS:
+                    raise LedgerConflict(
+                        f"{sym}: SELL #{r['id']} on {r['date']} sells {q:g} but only "
+                        f"{shares:g} would be held — change not applied")
+                shares -= q
+            elif r["tx_type"] == "SPLIT" and q > 0:
+                shares *= q
+
+    @staticmethod
+    def _audit(conn, tx_id, action, before, after, linked, source) -> int:
+        import json
+        from datetime import timezone
+        cur = conn.execute(
+            "INSERT INTO transaction_audit (tx_id, action, changed_at, before_json, after_json, "
+            "linked_distribution_json, source) VALUES (?,?,?,?,?,?,?)",
+            (int(tx_id), action, datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             json.dumps(before), json.dumps(after) if after is not None else None,
+             json.dumps(linked) if linked is not None else None, str(source or "")))
+        return int(cur.lastrowid)
+
+    @staticmethod
+    def _decode_audit(row: dict) -> dict:
+        import json
+        return {
+            "audit_id": row["audit_id"], "tx_id": row["tx_id"], "action": row["action"],
+            "changed_at": row["changed_at"], "source": row["source"],
+            "undone_by": row["undone_by"],
+            "before": json.loads(row["before_json"]) if row["before_json"] else None,
+            "after": json.loads(row["after_json"]) if row["after_json"] else None,
+            "linked_distribution": (json.loads(row["linked_distribution_json"])
+                                    if row["linked_distribution_json"] else None),
         }

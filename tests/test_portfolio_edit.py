@@ -1,0 +1,159 @@
+"""Transaction edit / delete / undo with audit trail (2026-12-19).
+
+Every test uses a tmp_path database — never the real data dir."""
+import sqlite3
+
+import pytest
+
+from stocklens.portfolio import (SCHEMA_VERSION, LedgerConflict, PortfolioDB,
+                                 TransactionNotFound)
+
+
+@pytest.fixture
+def db(tmp_path):
+    return PortfolioDB(str(tmp_path / "pf.db"))
+
+
+def _count(db, table):
+    with sqlite3.connect(db.path) as c:
+        return c.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def test_schema_additive_and_versioned(tmp_path):
+    path = tmp_path / "old.db"
+    # a v0 database: the two original tables, one row, user_version 0
+    with sqlite3.connect(path) as c:
+        c.executescript("""
+            CREATE TABLE transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL,
+              tx_type TEXT NOT NULL, quantity REAL, price REAL, amount REAL, fees REAL DEFAULT 0,
+              date TEXT NOT NULL, note TEXT DEFAULT '');
+            CREATE TABLE distributions (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL,
+              ex_date TEXT NOT NULL, pay_date TEXT, amount_per_share REAL NOT NULL,
+              currency TEXT DEFAULT 'USD', dist_type TEXT NOT NULL DEFAULT 'unknown', source TEXT DEFAULT '');
+            INSERT INTO transactions (symbol, tx_type, quantity, price, amount, fees, date)
+              VALUES ('XYZ','BUY',10,1000,10000,1.05,'2026-01-15');""")
+    db = PortfolioDB(str(path))
+    with sqlite3.connect(path) as c:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 1
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "transaction_audit" in tables
+        assert c.execute("SELECT count(*) FROM transactions").fetchone()[0] == 1
+    assert db.positions()["XYZ"]["total_cost"] == pytest.approx(10001.05)
+    PortfolioDB(str(path))  # idempotent
+
+
+def test_list_newest_first(db):
+    a = db.add_transaction("AAA", "BUY", quantity=1, price=10, date="2026-01-01")
+    b = db.add_transaction("BBB", "BUY", quantity=1, price=10, date="2026-03-01")
+    c = db.add_transaction("AAA", "BUY", quantity=1, price=10, date="2026-03-01")
+    assert [t["id"] for t in db.list_transactions()] == [c, b, a]
+
+
+def test_edit_writes_audit_and_recalculates(db):
+    tid = db.add_transaction("XYZ", "BUY", quantity=10, price=100, fees=1, date="2026-01-15")
+    out = db.update_transaction(tid, {"quantity": 12, "price": 90, "note": "fixed"}, source="test")
+    t = out["transaction"]
+    assert (t["quantity"], t["price"], t["amount"], t["note"]) == (12, 90, 1080, "fixed")
+    log = db.audit_log()
+    assert len(log) == 1 and log[0]["action"] == "UPDATE" and log[0]["audit_id"] == out["audit_id"]
+    assert log[0]["before"]["quantity"] == 10 and log[0]["after"]["quantity"] == 12
+    assert log[0]["source"] == "test"
+    assert db.positions()["XYZ"]["total_cost"] == pytest.approx(1081)
+
+
+def test_edit_that_breaks_a_later_sell_is_rolled_back(db):
+    buy = db.add_transaction("XYZ", "BUY", quantity=10, price=100, date="2026-01-15")
+    db.add_transaction("XYZ", "SELL", quantity=8, price=120, date="2026-02-15")
+    with pytest.raises(LedgerConflict, match="SELL"):
+        db.update_transaction(buy, {"quantity": 5})
+    assert db.get_transaction(buy)["quantity"] == 10
+    assert _count(db, "transaction_audit") == 0
+
+
+def test_symbol_change_validates_both_symbols(db):
+    buy = db.add_transaction("AAA", "BUY", quantity=10, price=1, date="2026-01-01")
+    db.add_transaction("AAA", "SELL", quantity=5, price=1, date="2026-02-01")
+    with pytest.raises(LedgerConflict):
+        db.update_transaction(buy, {"symbol": "BBB"})   # AAA's SELL would oversell
+
+
+def test_bad_values_and_unknown_ids(db):
+    tid = db.add_transaction("XYZ", "BUY", quantity=1, price=1, date="2026-01-01")
+    with pytest.raises(ValueError):
+        db.update_transaction(tid, {"quantity": 0})
+    with pytest.raises(ValueError):
+        db.update_transaction(tid, {"amount": 5})
+    with pytest.raises(ValueError):
+        db.update_transaction(tid, {"tx_type": "DIVIDEND"})
+    with pytest.raises(TransactionNotFound):
+        db.update_transaction(999, {"note": "x"})
+    with pytest.raises(TransactionNotFound):
+        db.delete_transaction(999)
+
+
+def test_delete_and_undo_restores_same_id(db):
+    a = db.add_transaction("XYZ", "BUY", quantity=10, price=100, date="2026-01-15")
+    b = db.add_transaction("XYZ", "BUY", quantity=5, price=110, date="2026-02-15")
+    out = db.delete_transaction(b, source="test")
+    assert out["deleted"]["id"] == b
+    assert [t["id"] for t in db.list_transactions()] == [a]
+    db.undo(out["audit_id"])
+    t = db.get_transaction(b)
+    assert (t["id"], t["quantity"], t["price"]) == (b, 5, 110)
+    log = db.audit_log()
+    assert log[0]["action"] == "UNDO" and log[1]["undone_by"] == log[0]["audit_id"]
+    with pytest.raises(LedgerConflict, match="already undone"):
+        db.undo(out["audit_id"])
+    with pytest.raises(ValueError):
+        db.undo(log[0]["audit_id"])  # an UNDO is not undoable
+
+
+def test_delete_needed_buy_is_refused(db):
+    buy = db.add_transaction("XYZ", "BUY", quantity=10, price=100, date="2026-01-15")
+    db.add_transaction("XYZ", "SELL", quantity=4, price=120, date="2026-02-15")
+    with pytest.raises(LedgerConflict):
+        db.delete_transaction(buy)
+    assert db.get_transaction(buy)["id"] == buy
+
+
+def test_undo_edit_and_stale_undo(db):
+    tid = db.add_transaction("XYZ", "BUY", quantity=10, price=100, date="2026-01-15")
+    first = db.update_transaction(tid, {"price": 90})
+    db.update_transaction(tid, {"price": 80})
+    with pytest.raises(LedgerConflict, match="changed after"):
+        db.undo(first["audit_id"])
+    second = db.audit_log()[0]["audit_id"]
+    db.undo(second)
+    db.undo(first["audit_id"])
+    assert db.get_transaction(tid)["price"] == 100
+
+
+def test_dividend_delete_removes_linked_distribution_and_undo_restores(db):
+    db.add_transaction("SCHD", "BUY", quantity=10, price=25, date="2026-01-15")
+    db.record_dividend("SCHD", "2026-03-20", 0.25, source="test")
+    div = next(t for t in db.list_transactions() if t["tx_type"] == "DIVIDEND")
+    before_income = db.positions()["SCHD"]["dividends_received"]
+    out = db.delete_transaction(div["id"])
+    assert out["linked_distribution"]["amount_per_share"] == 0.25
+    assert _count(db, "distributions") == 0
+    assert db.positions()["SCHD"]["dividends_received"] == 0
+    db.undo(out["audit_id"])
+    assert _count(db, "distributions") == 1
+    assert db.positions()["SCHD"]["dividends_received"] == pytest.approx(before_income)
+
+
+def test_dividend_edit_date_and_note_only(db):
+    db.add_transaction("SCHD", "BUY", quantity=10, price=25, date="2026-01-15")
+    db.record_dividend("SCHD", "2026-03-20", 0.25, source="test")   # 10 held -> $2.50
+    db.add_transaction("SCHD", "BUY", quantity=10, price=25, date="2026-04-01")
+    div = next(t for t in db.list_transactions() if t["tx_type"] == "DIVIDEND")
+    with pytest.raises(ValueError, match="only"):
+        db.update_transaction(div["id"], {"quantity": 3})
+    out = db.update_transaction(div["id"], {"date": "2026-06-20", "note": "moved"})
+    # moved past the second BUY: 20 shares now, linked distribution moved too
+    assert out["transaction"]["amount"] == pytest.approx(0.25 * 20)
+    assert db.distributions("SCHD")[0]["ex_date"] == "2026-06-20"
+    assert db.positions()["SCHD"]["dividends_received"] == pytest.approx(5.0)
+    db.undo(out["audit_id"])
+    assert db.distributions("SCHD")[0]["ex_date"] == "2026-03-20"
+    assert db.positions()["SCHD"]["dividends_received"] == pytest.approx(2.5)
