@@ -594,6 +594,44 @@ def create_app() -> FastAPI:
             return _err(str(exc), status=400)
         return _json({"ok": True, "transaction_id": tx_id})
 
+    # -- transactions: list / edit / delete / audit / undo ---------------- #
+    # 400 bad value, 404 unknown id, 409 the change would break a later
+    # transaction (oversell) or the row changed since it was audited.
+    def _tx_call(fn):
+        from stocklens.portfolio import LedgerConflict, TransactionNotFound
+        try:
+            return _json(fn())
+        except TransactionNotFound as exc:
+            return _err(str(exc), status=404)
+        except LedgerConflict as exc:
+            return _err(str(exc), status=409)
+        except ValueError as exc:
+            return _err(str(exc), status=400)
+
+    @app.get("/api/portfolio/transactions")
+    def portfolio_transactions(_: str = Depends(require_session)):
+        return _json({"transactions": PortfolioDB().list_transactions()})
+
+    @app.put("/api/portfolio/transactions/{tx_id}")
+    def portfolio_edit_transaction(tx_id: int, payload: dict = Body(...),
+                                   _: str = Depends(require_session)):
+        return _tx_call(lambda: dict(ok=True, **PortfolioDB().update_transaction(
+            tx_id, payload, source="web")))
+
+    @app.delete("/api/portfolio/transactions/{tx_id}")
+    def portfolio_delete_transaction(tx_id: int, _: str = Depends(require_session)):
+        return _tx_call(lambda: dict(ok=True, **PortfolioDB().delete_transaction(
+            tx_id, source="web")))
+
+    @app.get("/api/portfolio/audit")
+    def portfolio_audit(limit: int = Query(20, ge=1, le=500),
+                        _: str = Depends(require_session)):
+        return _json({"audit": PortfolioDB().audit_log(limit=limit)})
+
+    @app.post("/api/portfolio/audit/{audit_id}/undo")
+    def portfolio_undo(audit_id: int, _: str = Depends(require_session)):
+        return _tx_call(lambda: dict(ok=True, **PortfolioDB().undo(audit_id, source="web")))
+
     @app.post("/api/portfolio/dividend")
     def portfolio_add_dividend(payload: dict = Body(...),
                                      _: str = Depends(require_session)):

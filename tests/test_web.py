@@ -910,3 +910,47 @@ def test_fmt_usd_signed(tmp_path):
     out = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
                                     check=True).stdout)
     assert out == ["+$2,240.05", "−$5.00", "—", "$10,001.05"]
+
+
+# --------------------------------------------------------------------------- #
+# Portfolio transactions: list / PUT / DELETE / audit / undo
+# --------------------------------------------------------------------------- #
+def test_portfolio_transaction_routes(client, monkeypatch):
+    from stocklens.portfolio import PortfolioDB
+    monkeypatch.setattr(data, "get_quote",
+                        lambda sym: {"symbol": sym, "source": "yahoo", "last_price": 110.0,
+                                     "previous_close": 109.0,
+                                     "fetched_at_utc": datetime.now(timezone.utc).isoformat()})
+    db = PortfolioDB()
+    a = db.add_transaction("XYZ", "BUY", quantity=10, price=100, date="2026-01-15")
+    b = db.add_transaction("XYZ", "SELL", quantity=4, price=120, date="2026-02-15")
+    # auth required
+    assert client.get("/api/portfolio/transactions").status_code == 401
+    assert client.delete(f"/api/portfolio/transactions/{b}").status_code == 401
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+
+    rows = client.get("/api/portfolio/transactions").json()["transactions"]
+    assert [r["id"] for r in rows] == [b, a]                       # newest first
+
+    r = client.put(f"/api/portfolio/transactions/{a}", json={"price": 90, "fees": 1})
+    assert r.status_code == 200, r.text
+    assert r.json()["transaction"]["price"] == 90 and r.json()["audit_id"] >= 1
+    assert client.put(f"/api/portfolio/transactions/{a}", json={"quantity": 2}).status_code == 409
+    assert client.put(f"/api/portfolio/transactions/{a}", json={"quantity": -1}).status_code == 400
+    assert client.put("/api/portfolio/transactions/999", json={"note": "x"}).status_code == 404
+    assert client.delete(f"/api/portfolio/transactions/{a}").status_code == 409   # SELL needs it
+
+    d = client.delete(f"/api/portfolio/transactions/{b}")
+    assert d.status_code == 200 and d.json()["deleted"]["id"] == b
+    assert client.delete(f"/api/portfolio/transactions/{b}").status_code == 404
+
+    audit = client.get("/api/portfolio/audit").json()["audit"]
+    assert [x["action"] for x in audit] == ["DELETE", "UPDATE"]
+    assert all(x["source"] == "web" for x in audit)
+    u = client.post(f"/api/portfolio/audit/{audit[0]['audit_id']}/undo")
+    assert u.status_code == 200 and u.json()["transaction"]["id"] == b
+    assert client.post(f"/api/portfolio/audit/{audit[0]['audit_id']}/undo").status_code == 409
+    assert client.post("/api/portfolio/audit/9999/undo").status_code == 404
+    # positions follow the ledger
+    assert client.get("/api/portfolio").json()["positions"]["XYZ"]["shares"] == pytest.approx(6)
