@@ -138,7 +138,9 @@ of a leap year), else `weekly`. `delayed` (provider list).
 
 - `legs`: `[{"side": "long|short", "type": "call|put|stock", "strike": float|None,
   "qty": int, "premium": float|None}]` (premium = per-share paid/received;
-  `None` → payoff computed from intrinsic only, flagged `premium_missing`).
+  `None` → payoff NOT computed: `points: []`, metrics `None`, flagged
+  `premium_missing` — never treated as 0. *Amended 2026-12-19 (owner audit
+  fix #6); previously intrinsic-only.*)
 - Payoff on a strike grid spanning the legs (documented grid: min/max strikes
   ±20%, ≥81 points): `{"points": [{"spot", "pnl"}], "max_profit", "max_loss",
   "breakevens": [...], "net_premium", "premium_missing": bool, "note"}`.
@@ -147,7 +149,8 @@ of a leap year), else `weekly`. `delayed` (provider list).
 - `standard_payoffs`: `long_call`, `long_put`, `covered_call`,
   `bull_call_spread`, `bear_put_spread`, `long_straddle`, `long_strangle`,
   `iron_condor` — built from the chain's ATM strikes + mid premiums when
-  available; legs with missing premium flagged, block degrades with note.
+  available; a strategy with any missing premium is skipped (`payoff: None`
+  + note). *Amended 2026-12-19 (owner audit fix #6).*
 - `render_payoff_html(payoff, symbol, path=None) -> str|None`: self-contained
   HTML (inline JS chart — no CDN), writes to `charts/`, returns path; failure
   → note, never fatal. Read-only analysis output.

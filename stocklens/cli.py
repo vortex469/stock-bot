@@ -562,7 +562,7 @@ def cmd_options(args) -> int:
     bes = payoff_block.get("breakevens") or []
     print(f"breakevens: {', '.join(str(b) for b in bes) if bes else 'none'}")
     if payoff_block.get("premium_missing"):
-        print("warning: premium data missing — payoff uses model prices "
+        print("warning: premium data missing — payoff not computed "
               "(see note)")
     if payoff_block.get("note"):
         print(f"note: {payoff_block['note']}")

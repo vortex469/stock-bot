@@ -600,9 +600,22 @@ def test_payoff_missing_premium_flagged():
     )
     assert out["premium_missing"] is True
     assert "premium_missing" in out["note"]
-    # intrinsic-only payoff: breakeven at the strike, no loss beyond zero
-    assert out["breakevens"] == [pytest.approx(100.0)]
-    assert out["max_loss"] == pytest.approx(0.0)
+    # never treated as 0: nothing computed (no free-option payoff)
+    assert out["points"] == []
+    assert out["breakevens"] == []
+    for key in ("max_profit", "max_loss", "net_premium"):
+        assert out[key] is None, key
+
+
+def test_payoff_missing_stock_premium_not_zero():
+    out = OI.payoff(
+        [{"side": "long", "type": "stock", "strike": None, "qty": 1, "premium": None},
+         {"side": "short", "type": "call", "strike": 100.0, "qty": 1, "premium": 5.0}],
+        spot=100.0,
+    )
+    assert out["premium_missing"] is True
+    assert out["points"] == [] and out["max_loss"] is None
+    assert "leg 0 (long stock)" in out["note"]
 
 
 def test_payoff_degrades_on_bad_input():
@@ -660,6 +673,22 @@ def test_standard_payoffs_all_eight_strategies():
     assert ic["max_profit"] is not None and ic["max_loss"] is not None
     # everything is JSON-serializable (no Infinity)
     json.dumps(entries)
+
+
+def test_standard_payoffs_skip_strategies_with_missing_mid():
+    chain = _wide_chain()
+    atm_calls = [c for c in chain["contracts"]
+                 if c["type"] == "call" and c["strike"] == 100.0]
+    assert len(atm_calls) == 1
+    atm_calls[0].update(bid=None, ask=None, mid=None, last_price=None, quote_valid=False)
+    entries = {e["strategy"]: e for e in
+               OI.standard_payoffs("TEST", fetch=lambda s, expiry=None: chain)}
+    for name in ("long_call", "covered_call", "bull_call_spread", "long_straddle"):
+        assert entries[name]["payoff"] is None, name
+        assert "premium unavailable" in entries[name]["note"]
+    # strategies not using the ATM call are still computed
+    assert entries["long_put"]["payoff"] is not None
+    assert entries["iron_condor"]["payoff"] is not None
 
 
 def test_standard_payoffs_degrade_without_chain():
