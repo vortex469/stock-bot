@@ -373,6 +373,15 @@ class TestResearch:
         assert "customer_concentration" in joined
         assert "competitive" in joined
 
+    def test_deferred_research_fields_say_v06(self, eq_bundle):
+        # requirement 7: segments / concentration / positioning are out of
+        # scope for v0.5 and each note says so explicitly
+        out = F.company_research("TEST", fetch=_fetch(eq_bundle))
+        for key in ("segments", "customer_concentration", "competitive_positioning"):
+            assert out[key] is None
+            note = next(n for n in out["notes"] if n.startswith(key + ":"))
+            assert "deferred to v0.6" in note and "§8" in note
+
     def test_research_signals_link_shape(self, eq_bundle):
         out = F.company_research("TEST", fetch=_fetch(eq_bundle))
         hits = out["research_signals"]["backlog"]

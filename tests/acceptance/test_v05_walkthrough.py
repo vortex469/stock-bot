@@ -130,6 +130,10 @@ def test_7_research_profile(packages):
         prof = packages[sym]["profile"]
         assert prof["business_summary"]
         assert "research_signals" in prof
+        for key in ("segments", "customer_concentration", "competitive_positioning"):
+            assert prof[key] is None
+            assert any(n.startswith(key + ":") and "deferred to v0.6" in n
+                       for n in prof["notes"])
 
 
 # -- §6.8 scoring ------------------------------------------------------------ #

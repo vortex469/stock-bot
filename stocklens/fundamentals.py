@@ -957,9 +957,9 @@ def company_research(symbol, fetch=None) -> dict:
 
     ``name`` (additive over the contract's illustrative shape — the frozen
     composer reads ``profile["name"]`` for the package name) resolves
-    longName → shortName → SEC entity name. ``segments`` and
-    ``customer_concentration`` are None + note: ``sec.company_facts`` exposes
-    key financials only (no XBRL segment/concentration concepts in v0.5).
+    longName → shortName → SEC entity name. ``segments``,
+    ``customer_concentration`` and ``competitive_positioning`` are out of
+    scope for v0.5 (deferred to v0.6, contract §8): always None + note.
     ``research_signals`` carries EDGAR full-text-search hits
     (``{"form", "filing_date", "accession", "url", "company"}`` — links only,
     the API exposes no snippets); the default path runs exactly 2 searches
@@ -1007,15 +1007,14 @@ def company_research(symbol, fetch=None) -> dict:
                      "full-text hits")
 
     notes.append(
-        "segments: sec.company_facts exposes key financials only in v0.5 (no "
-        "XBRL segment-revenue concepts); segment detail requires primary "
-        "filing documents — None, not zero")
+        "segments: out of scope for v0.5, deferred to v0.6 (contract §8) — "
+        "needs primary filing documents; None, not zero")
     notes.append(
-        "customer_concentration: not exposed by sec.company_facts in v0.5; "
-        "requires primary filing documents — None, not zero")
+        "customer_concentration: out of scope for v0.5, deferred to v0.6 "
+        "(contract §8) — needs primary filing documents; None, not zero")
     notes.append(
-        "competitive_positioning: no peer/competitive-ranking provider in "
-        "v0.5 (contract §8); sector comparison available via /api/compare")
+        "competitive_positioning: out of scope for v0.5, deferred to v0.6 "
+        "(contract §8); sector comparison available via /api/compare")
 
     return {
         "symbol": sym,

@@ -4707,6 +4707,10 @@ function coOverviewCard(pkg) {
       body.push(box);
     }
   }
+  if (pkg.quote_type !== 'etf') {
+    body.push(el('div', { class: 'co-note' },
+      'Revenue segments, customer concentration and competitive positioning: deferred to v0.6.'));
+  }
   return coCard('Company overview', ...body);
 }
 

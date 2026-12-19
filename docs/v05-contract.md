@@ -33,10 +33,12 @@ is amended **before** implementation lands.
    rates; payout ratios and sustainability; dividend coverage; distribution
    composition including return of capital; ex-dividend and payment calendars;
    special handling for ETFs, covered-call funds and variable distributions.
-7. **Company research** — business model and revenue segments; competitive
-   positioning; industry and sector comparisons; growth catalysts; material
-   business risks; customer concentration where disclosed; government
-   contracts and backlog where applicable.
+7. **Company research** — business model; industry and sector comparisons;
+   growth catalysts; material business risks; government contracts and
+   backlog where applicable. *Amended 2026-12-19:* revenue segments,
+   customer concentration and competitive positioning are **out of scope
+   for v0.5, deferred to v0.6** (§8); the payload keys stay, always None +
+   a "deferred to v0.6" note.
 8. **Fundamental scoring** — transparent, configurable 0–100 framework covering
    financial health, profitability, growth, valuation, cash flow, shareholder
    dilution, dividend sustainability where applicable. Separate methodologies
@@ -218,16 +220,14 @@ financial_health(symbol, frequency="quarterly", fetch=None) -> dict
 company_research(symbol, fetch=None) -> dict
 # {"symbol", "business_summary": str|None,   # info longBusinessSummary, source=yahoo
 #  "sector", "industry", "employees",
-#  "segments": [{"segment": str, "revenue": float}]|None,   # XBRL business-segment
-#      # revenue facts when disclosed (sec.company_facts extension), else None+note
-#  "customer_concentration": [{"description": str, "pct": float|None}]|None,
-#      # XBRL CustomerConcentrationRisk concepts when disclosed, else None+note
+#  "segments": None,                # deferred to v0.6 (§8) — always None+note
+#  "customer_concentration": None,  # deferred to v0.6 (§8) — always None+note
 #  "research_signals": {"backlog": [filing links], "government_contracts": [...]},
 #      # EDGAR full-text search hits via sec.full_text_search (links only —
 #      # R3: no parsed values; the API exposes no snippets), each
 #      # {"form", "filing_date", "accession", "url", "company"}; uses
 #      # sec.get_entity_name for the company-name phrase
-#  "competitive_positioning": None,  # no provider in v0.5 — note explains;
+#  "competitive_positioning": None,  # deferred to v0.6 (§8) — None+note;
 #      # sector comparison is covered by /api/compare
 #  "errors": [...], "notes": [...]}
 ```
@@ -571,7 +571,7 @@ DOM checks are the verification method — no image capability on this host).
 | 4 | SEC: filings, Form 4, institutions, offerings, risk diff, links | `test_sec_intel.py` (fixture submissions JSON) + live LUNR/AAPL |
 | 5 | Earnings: calendar, surprises, estimates, ratings, targets, guidance scan | `test_earnings_div.py` + live AAPL/LUNR |
 | 6 | Dividends: history, growth, payout, coverage, composition, ETF handling | `test_earnings_div.py` + live SCHD (quarterly stable) & YMAX (weekly variable → flag) |
-| 7 | Research: business model, segments, concentration, backlog/gov signals, positioning honesty | `test_fundamentals.py` + live LUNR (backlog/gov signals) |
+| 7 | Research: business model, backlog/gov signals; segments, concentration and positioning present as None + "deferred to v0.6" note (§8) | `test_fundamentals.py` + `tests/acceptance` (live LUNR/AAPL) |
 | 8 | Scoring 0–100, company vs ETF, missing ≠ 0 | `test_fundamental_score.py` (renormalization, exclusion, rubric monotonicity) + live all six instruments |
 | 9 | Dashboard: tables/charts/calculator/health/calendars/compare/responsive | integration smoke + structural DOM checks (desktop + 390×844) |
 | 10 | Skill extended | `SKILL.md` v0.5.0 section (commands, payload guide, limitations) |
@@ -613,8 +613,12 @@ DOM checks are the verification method — no image capability on this host).
 - Parsed guidance numbers from 8-K text (links-only `guidance_candidates`).
 - NAV history / ROC classification from fund documents (provider limitation;
   noted in payloads).
-- Peer/competitive ranking provider (None + note; `/api/compare` covers
-  side-by-side).
+- **Deferred to v0.6** (amended 2026-12-19, requirement 7): revenue
+  segments, customer concentration and competitive positioning. They need
+  primary-filing parsing (XBRL segment dimensions / concentration-risk
+  footnotes) and a peer-ranking provider. v0.5 keeps the keys in
+  `company_research` as None + a "deferred to v0.6" note; `/api/compare`
+  covers side-by-side comparison in the meantime.
 - DCF sensitivity grids (single-point scenarios only).
 - Caching layer for Yahoo responses (budget rules instead).
 
