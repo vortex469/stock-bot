@@ -68,3 +68,41 @@ def test_write_failure_keeps_old_cache_and_cleans_temp(cache, monkeypatch):
     sec._write_cik_cache({"NEW": "0000000002"})
     assert json.loads(cache.read_text()) == {"OLD": "0000000001"}
     assert [p.name for p in cache.parent.iterdir()] == [cache.name]
+
+
+# --- valuation history facts: fiscal Q4 derivation (blocker #6) ------------
+def _fact(start, end, filed, val, form="10-Q"):
+    return {"start": start, "end": end, "filed": filed, "val": val, "form": form}
+
+
+def test_quarterly_flow_derives_fiscal_q4_and_keeps_first_disclosure():
+    us_gaap = {"Revenues": {"units": {"USD": [
+        _fact("2025-09-28", "2025-12-27", "2026-01-30", 140.0),
+        _fact("2025-09-28", "2025-12-27", "2027-01-30", 999.0),   # later restatement ignored
+        _fact("2025-12-28", "2026-03-28", "2026-05-01", 110.0),
+        _fact("2026-03-29", "2026-06-27", "2026-08-01", 105.0),
+        _fact("2025-09-28", "2026-09-26", "2026-10-31", 470.0, "10-K"),   # FY
+    ]}}}
+    q = sec._quarterly_flow(us_gaap, ("Revenues",))
+    assert [x["end"] for x in q] == ["2025-12-27", "2026-03-28", "2026-06-27", "2026-09-26"]
+    assert q[0]["val"] == 140.0                    # first disclosure wins
+    q4 = q[-1]
+    assert q4["derived"] is True and q4["val"] == 470.0 - 140.0 - 110.0 - 105.0
+    assert q4["filed"] == "2026-10-31"             # usable only once the 10-K is filed
+
+
+def test_quarterly_flow_no_derivation_when_q4_filed_or_incomplete():
+    filed_q4 = {"Revenues": {"units": {"USD": [
+        _fact("2026-01-01", "2026-03-31", "2026-05-01", 1.0),
+        _fact("2026-04-01", "2026-06-30", "2026-08-01", 1.0),
+        _fact("2026-07-01", "2026-09-30", "2026-11-01", 1.0),
+        _fact("2026-10-01", "2026-12-31", "2027-02-01", 1.0),
+        _fact("2026-01-01", "2026-12-31", "2027-02-20", 9.0, "10-K"),
+    ]}}}
+    assert not any(x["derived"] for x in sec._quarterly_flow(filed_q4, ("Revenues",)))
+    missing_q2 = {"Revenues": {"units": {"USD": [
+        _fact("2026-01-01", "2026-03-31", "2026-05-01", 1.0),
+        _fact("2026-07-01", "2026-09-30", "2026-11-01", 1.0),
+        _fact("2026-01-01", "2026-12-31", "2027-02-20", 9.0, "10-K"),
+    ]}}}
+    assert not any(x["derived"] for x in sec._quarterly_flow(missing_q2, ("Revenues",)))

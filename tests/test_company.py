@@ -12,8 +12,8 @@ from stocklens import (earnings_div, fundamental_score, fundamentals,
 
 PKG_KEYS = {"symbol", "name", "quote_type", "generated_at_utc", "as_of",
             "source", "profile", "statements", "health", "valuation", "dcf",
-            "scenarios", "sec", "earnings", "dividends", "score", "errors",
-            "notes"}
+            "scenarios", "historical", "sec", "earnings", "dividends", "score",
+            "errors", "notes"}
 
 
 def _stmt_block():
@@ -103,7 +103,7 @@ def stubs(monkeypatch):
         seen["inst_fetch"].append(fetch)
         return {"holders": [], "errors": [], "notes": []}
 
-    def offerings(sym, as_of=None):
+    def offerings(sym, as_of=None, fetch=None):
         seen["sec_as_of"].append(as_of)
         return {"events": [], "errors": [], "notes": []}
 
@@ -135,6 +135,15 @@ def stubs(monkeypatch):
     monkeypatch.setattr(valuation, "multiples", multiples)
     monkeypatch.setattr(valuation, "dcf", dcf)
     monkeypatch.setattr(valuation, "scenarios", scenarios)
+
+    def historical(sym, years=5, as_of=None, fetch=None):
+        seen.setdefault("historical", []).append((sym, years, as_of))
+        return {"symbol": sym, "months": [{"month": "2026-11", "pe": 30.0,
+                                           "ps": 9.0, "pb": 40.0}],
+                "coverage": {"pe": 100.0, "ps": 100.0, "pb": 100.0, "any": 100.0,
+                             "months": 1}, "errors": [], "notes": []}
+
+    monkeypatch.setattr(valuation, "historical_valuation", historical)
     monkeypatch.setattr(sec_intel, "filing_intelligence", filing_intel)
     monkeypatch.setattr(sec_intel, "insider_transactions", insiders)
     monkeypatch.setattr(sec_intel, "institutional_ownership", institutional)
@@ -375,3 +384,47 @@ def test_latest_picks_latest_finite_numeric():
     assert company._latest({}) is None
     assert company._latest(None) is None
     assert company._latest({"x": float("inf")}) is None
+
+# -- historical section (blocker #6) ------------------------------------------ #
+def test_historical_section_in_package(stubs):
+    pkg = company.company_package("TEST", sections=("historical",))
+    assert pkg["historical"]["coverage"]["any"] == 100.0
+    assert stubs["historical"][0][1] == 5
+    assert not any("historical" in e for e in pkg["errors"])
+
+
+def test_historical_skipped_for_etf(stubs, monkeypatch):
+    monkeypatch.setattr(fundamentals, "classify_instrument",
+                        lambda sym, fetch=None: {"quote_type": "etf", "errors": [], "notes": []})
+    pkg = company.company_package("TEST", sections=("historical",))
+    assert pkg["historical"] is None
+    assert any("historical: skipped for ETF" in n for n in pkg["notes"])
+
+
+def test_sec_offerings_called_without_error(stubs):
+    # regression: the stub lacked fetch=, and the composer silently swallowed
+    # the TypeError as a section error — assert the section really succeeds
+    pkg = company.company_package("TEST", sections=("sec",))
+    assert not any(e.startswith("sec.offerings") for e in pkg["errors"]), pkg["errors"]
+
+
+def test_full_package_with_stubs_has_no_swallowed_errors(stubs):
+    # every stub must match its real signature; the composer turns a
+    # TypeError into a section error, which would otherwise pass unnoticed
+    pkg = company.company_package("TEST")
+    assert pkg["errors"] == [], pkg["errors"]
+
+
+def test_cli_company_historical(monkeypatch, capsys):
+    from stocklens import cli
+    monkeypatch.setattr(valuation, "historical_valuation",
+                        lambda sym, years=5, **k: {
+                            "symbol": sym, "source": "test", "method": "m",
+                            "months": [{"month": "2026-11", "pe": 30.0, "ps": None, "pb": 40.0}],
+                            "coverage": {"pe": 100.0, "ps": 0.0, "pb": 100.0, "any": 100.0,
+                                         "months": 1}, "errors": [], "notes": []})
+    assert cli.main(["company", "historical", "aapl", "--years", "3"]) == 0
+    out = capsys.readouterr().out
+    assert "AAPL historical valuation (3y" in out and "2026-11" in out and "—" in out
+    assert cli.main(["company", "historical", "AAPL", "--years", "11"]) == 2
+    assert cli.main(["company", "historical"]) == 2

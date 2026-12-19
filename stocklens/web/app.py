@@ -940,6 +940,27 @@ def create_app() -> FastAPI:
             "generated_at_utc": _now_utc(),
         })
 
+    @app.get("/api/company/{symbol}/historical")
+    def company_historical(symbol: str,
+                           years: int = Query(5),
+                           _: str = Depends(require_session)):
+        """Monthly trailing pe/ps/pb history with coverage (blocker #6).
+
+        years 1–10 (else 422). Equity sources: SEC XBRL first-disclosure facts
+        gated on filing date, Yahoo monthly closes; Yahoo statements fallback.
+        """
+        sym = _symbol(symbol)
+        if not 1 <= years <= 10:
+            return _err("years must be an integer 1–10", status=422)
+        try:
+            out = valuation.historical_valuation(sym, years=years)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        except Exception as exc:  # noqa: BLE001 - provider failure -> 502
+            return _err(f"historical valuation failed for {sym}: "
+                        f"{type(exc).__name__}: {exc}", status=502)
+        return _json(out)
+
     @app.get("/api/compare")
     def compare_view(symbols: str = Query(...),
                      _: str = Depends(require_session)):

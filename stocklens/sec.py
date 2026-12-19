@@ -312,6 +312,128 @@ def diluted_weighted_shares(symbol: str) -> list[dict] | None:
     return sorted(out, key=lambda p: (p["period_end"], p["filed_date"] or "")) or None
 
 
+_HIST_FLOW_CONCEPTS = {
+    "revenue": ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
+                "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"),
+    "net_income": ("NetIncomeLoss", "ProfitLoss"),
+}
+_HIST_INSTANT_CONCEPTS = {
+    "equity": (("us-gaap", "StockholdersEquity"),
+               ("us-gaap", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest")),
+    "shares": (("dei", "EntityCommonStockSharesOutstanding"),
+               ("us-gaap", "CommonStockSharesOutstanding")),
+}
+
+
+def _near(a: str, b: str, tol: int) -> bool:
+    """True when ISO dates a and b are within *tol* days (False if unparseable)."""
+    d = _days(a, b)
+    return d is not None and abs(d) <= tol
+
+
+def _days(a: str, b: str) -> int | None:
+    try:
+        return (datetime.fromisoformat(b) - datetime.fromisoformat(a)).days
+    except (TypeError, ValueError):
+        return None
+
+
+def _first_filed(entries) -> dict:
+    """{(start, end): (filed, val)} keeping the EARLIEST filing per period —
+    the value as first disclosed (point-in-time; later restatements ignored)."""
+    out: dict = {}
+    for e in entries:
+        key = (e.get("start"), e.get("end"))
+        filed, val = e.get("filed"), e.get("val")
+        if not key[1] or not filed or val is None:
+            continue
+        if key not in out or filed < out[key][0]:
+            out[key] = (filed, float(val))
+    return out
+
+
+def _quarterly_flow(us_gaap: dict, concepts: tuple) -> list[dict]:
+    """3-month flow facts across concepts (earlier concept wins per period),
+    with fiscal Q4 derived as FY − (Q1+Q2+Q3) when no 3-month Q4 is filed."""
+    quarters: dict = {}
+    annual: dict = {}
+    for concept in concepts:
+        node = us_gaap.get(concept) or {}
+        for (start, end), (filed, val) in _first_filed(
+                (node.get("units") or {}).get("USD") or []).items():
+            d = _days(start, end) if start else None
+            if d is None:
+                continue
+            if 80 <= d <= 100 and end not in quarters:
+                quarters[end] = {"start": start, "end": end, "filed": filed,
+                                 "val": val, "concept": concept, "derived": False}
+            elif 330 <= d <= 380 and end not in annual:
+                annual[end] = {"start": start, "end": end, "filed": filed,
+                               "val": val, "concept": concept}
+    for end, fy in annual.items():
+        if any(_near(q, end, 5) for q in quarters):
+            continue  # a 3-month Q4 was filed
+        inside = sorted((q for q in quarters.values()
+                         if q["start"] >= fy["start"] and not q.get("derived")
+                         and (_days(q["end"], end) or 0) > 5),
+                        key=lambda q: q["end"])[-3:]
+        if len(inside) != 3 or not _near(fy["start"], inside[0]["start"], 10):
+            continue
+        quarters[end] = {"start": inside[-1]["end"], "end": end, "filed": fy["filed"],
+                         "val": fy["val"] - sum(q["val"] for q in inside),
+                         "concept": fy["concept"], "derived": True}
+    return sorted(quarters.values(), key=lambda q: q["end"])
+
+
+def _instants(facts: dict, pairs: tuple, unit: str) -> list[dict]:
+    out: dict = {}
+    for ns, concept in pairs:
+        node = ((facts.get(ns) or {}).get(concept)) or {}
+        for (start, end), (filed, val) in _first_filed(
+                (node.get("units") or {}).get(unit) or []).items():
+            if start is None and end not in out:
+                out[end] = {"end": end, "filed": filed, "val": val,
+                            "concept": f"{ns}:{concept}"}
+    return sorted(out.values(), key=lambda p: p["end"])
+
+
+def valuation_history_facts(symbol: str) -> dict | None:
+    """Deep point-in-time inputs for historical valuation, from XBRL.
+
+    ``{"revenue": [q], "net_income": [q], "equity": [i], "shares": [i],
+    "source": "sec_xbrl"}`` where q = {"start", "end", "filed", "val",
+    "concept", "derived"} (3-month; fiscal Q4 derived from FY − Q1..Q3) and
+    i = {"end", "filed", "val", "concept"} (instants); ``shares_weighted`` =
+    3-month diluted weighted-average shares in the same point shape. Each value is the
+    FIRST disclosure of its period, so callers can gate on ``filed``.
+    Shares are as reported (not split-adjusted). None when unavailable.
+    """
+    cik = get_cik(symbol)
+    if not cik:
+        return None
+    facts = _company_facts_json(cik)
+    if not isinstance(facts, dict):
+        return None
+    f = facts.get("facts") or {}
+    us_gaap = f.get("us-gaap") or {}
+    out = {k: _quarterly_flow(us_gaap, c) for k, c in _HIST_FLOW_CONCEPTS.items()}
+    out["equity"] = _instants(f, _HIST_INSTANT_CONCEPTS["equity"], "USD")
+    out["shares"] = _instants(f, _HIST_INSTANT_CONCEPTS["shares"], "shares")
+    # Diluted weighted-average shares (income statement) as a second share
+    # source: many filers (e.g. Up-C structures) disclose few outstanding
+    # instants. Point = period end, first filing.
+    ns, concept = _DILUTED_WEIGHTED
+    node = (f.get(ns) or {}).get(concept) or {}
+    out["shares_weighted"] = [
+        {"end": end, "filed": filed, "val": val, "concept": f"{ns}:{concept}"}
+        for (start, end), (filed, val) in sorted(
+            _first_filed((node.get("units") or {}).get("shares") or []).items(),
+            key=lambda kv: kv[0][1])
+        if start and 80 <= (_days(start, end) or 0) <= 100]
+    out["source"] = "sec_xbrl"
+    return out if any(out[k] for k in ("revenue", "net_income", "equity", "shares")) else None
+
+
 def share_count_history(symbol: str) -> list[dict] | None:
     """Outstanding/issued share counts from XBRL facts, oldest first.
 

@@ -675,7 +675,8 @@ def _print_company(pkg: dict) -> None:
     elif src:
         print(f"source: {src}")
     for section in ("profile", "statements", "health", "valuation", "dcf",
-                    "scenarios", "sec", "earnings", "dividends", "score"):
+                    "scenarios", "historical", "sec", "earnings", "dividends",
+                    "score"):
         if section in pkg:
             _print_block(section, pkg[section])
     errs = pkg.get("errors") or []
@@ -721,6 +722,56 @@ def _print_compare(out: dict) -> None:
             print(f"  {e}")
 
 
+def _company_historical(toks: list, as_json: bool) -> int:
+    """stocklens company historical SYMBOL [--years N] [--json] (blocker #6)."""
+    from . import company as C
+    from . import valuation as V
+
+    if not toks:
+        print("error: SYMBOL required: company historical SYMBOL [--years N]",
+              file=sys.stderr)
+        return 2
+    years = 5
+    if "--years" in toks:
+        i = toks.index("--years")
+        try:
+            years = int(toks[i + 1])
+        except (IndexError, ValueError):
+            print("error: --years needs an integer 1–10", file=sys.stderr)
+            return 2
+        toks = toks[:i] + toks[i + 2:]
+    if not 1 <= years <= 10 or len(toks) != 1:
+        print("error: usage: company historical SYMBOL [--years 1-10]", file=sys.stderr)
+        return 2
+    try:
+        sym = C._validate_symbol(toks[0])
+        out = V.historical_valuation(sym, years=years)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        print(f"historical failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if as_json:
+        _out(out)
+        return 0
+    cov = out.get("coverage") or {}
+    print(f"=== {sym} historical valuation ({years}y, monthly) ===")
+    print(f"source: {out.get('source')}")
+    print(f"method: {out.get('method')}")
+    if cov:
+        print(f"coverage: any {cov.get('any')}% | pe {cov.get('pe')}% | "
+              f"ps {cov.get('ps')}% | pb {cov.get('pb')}% of {cov.get('months')} months")
+    fmt = lambda v: "—" if v is None else f"{v:,.2f}"  # noqa: E731
+    print(f"{'month':<8} {'P/E':>10} {'P/S':>10} {'P/B':>10}")
+    for m in (out.get("months") or [])[-24:]:
+        print(f"{m['month']:<8} {fmt(m.get('pe')):>10} {fmt(m.get('ps')):>10} "
+              f"{fmt(m.get('pb')):>10}")
+    for n in out.get("notes") or []:
+        print(f"note: {n}")
+    return 0
+
+
 def cmd_company(args) -> int:
     """v0.5 company research package / comparison (frozen v0.5 contract §5).
 
@@ -728,6 +779,7 @@ def cmd_company(args) -> int:
       stocklens company SYMBOL [--sections csv] [--dcf-growth X]
           [--dcf-discount X] [--dcf-terminal X] [--dcf-years N] [--json]
       stocklens company compare SYM1 SYM2 [SYM3] [SYM4] [--json]
+      stocklens company historical SYMBOL [--years N] [--json]
 
     Read-only research — no trade execution anywhere (contract §0).
     Exit 0 success, 2 invalid input/symbol, 1 unexpected failure.
@@ -753,6 +805,9 @@ def cmd_company(args) -> int:
         else:
             _print_compare(out)
         return 0
+
+    if toks and toks[0] == "historical":
+        return _company_historical(toks[1:], as_json)
 
     if not toks:
         print("error: SYMBOL required (or 'compare SYM1 SYM2 ...')",

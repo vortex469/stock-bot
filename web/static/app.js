@@ -4052,6 +4052,69 @@ function coHealthCard(pkg) {
   return coCard('Financial health', ...body);
 }
 
+/* Historical valuation — monthly trailing P/E, P/S, P/B with coverage. */
+function coHistoricalCard(pkg) {
+  const h = pkg.historical;
+  if (!h || !Array.isArray(h.months) || !h.months.length) {
+    return coCard('Historical valuation',
+      el('div', { class: 'table-empty' },
+        pkg.quote_type === 'etf' ? 'Not applicable to ETFs'
+          : 'Historical valuation not available for this symbol'),
+      h ? coDisclosure('historical notes', h.errors, h.notes) : null);
+  }
+  const cov = h.coverage || {};
+  const pct = (v) => (v == null ? null : fmtNum(v, 0) + '%');
+  const labels = { pe: 'P/E', ps: 'P/S', pb: 'P/B' };
+  const months = h.months;
+  const body = [];
+  body.push(coStats([
+    stat('Coverage (any)', pct(cov.any)),
+    stat('P/E months', pct(cov.pe)),
+    stat('P/S months', pct(cov.ps)),
+    stat('P/B months', pct(cov.pb)),
+    stat('Months', cov.months != null ? String(cov.months) : null),
+  ]));
+  if (cov.any != null && cov.any < 50) {
+    body.push(el('div', { class: 'co-note' },
+      'Partial history: fewer than half the months have any multiple (' + pct(cov.any) + ').'));
+  }
+  const chips = el('div', { class: 'co-chiprow' });
+  const plot = el('div');
+  function draw(key) {
+    chips.innerHTML = '';
+    for (const k of ['pe', 'ps', 'pb']) chips.appendChild(chip(labels[k], k === key, () => draw(k)));
+    plot.innerHTML = '';
+    const pts = months.map((m, i) => (m && m[key] != null && isFinite(Number(m[key])) ? [i, Number(m[key])] : null))
+      .filter(Boolean);
+    if (pts.length < 2) {
+      plot.appendChild(el('div', { class: 'table-empty' }, labels[key] + ': not enough months with a value'));
+      return;
+    }
+    const step = Math.max(1, Math.ceil(months.length / 6));
+    const chart = opChart({
+      w: 640, h: 200, aria: 'monthly trailing ' + labels[key],
+      series: [{ points: pts, cls: 'op-line',
+        tips: pts.map((pt) => months[pt[0]].month + ': ' + fmtNum(pt[1], 1) + 'x') }],
+      xTicks: months.map((m, i) => (i % step === 0 ? { x: i, label: m.month, anchor: 'middle' } : null)).filter(Boolean),
+      yFmt: (v) => fmtNum(v, 1) + 'x',
+    });
+    if (chart) plot.appendChild(el('div', { class: 'op-wrap' }, chart));
+    const vals = pts.map((p) => p[1]);
+    const last = months[months.length - 1];
+    plot.appendChild(coStats([
+      stat('Latest ' + labels[key], last && last[key] != null ? fmtNum(last[key], 1) + 'x' : null),
+      stat('Min', fmtNum(Math.min.apply(null, vals), 1) + 'x'),
+      stat('Max', fmtNum(Math.max.apply(null, vals), 1) + 'x'),
+    ]));
+  }
+  draw(cov.ps > 0 || cov.pe == null ? 'ps' : 'pe');
+  body.push(chips, plot);
+  if (h.source) body.push(el('div', { class: 'source-label' }, 'source: ' + h.source));
+  if (h.method) body.push(el('div', { class: 'co-note' }, 'method: ' + h.method));
+  body.push(coDisclosure('historical notes', h.errors, h.notes));
+  return coCard('Historical valuation', ...body.filter(Boolean));
+}
+
 /* Valuation stats + interactive DCF calculator + scenarios. */
 function coValuationCard(pkg, sym) {
   const v = pkg.valuation || {};
@@ -4598,6 +4661,7 @@ VIEWS.company = {
     grid.appendChild(coStatementsCard(pkg));
     grid.appendChild(coHealthCard(pkg));
     grid.appendChild(coValuationCard(pkg, sym));
+    grid.appendChild(coHistoricalCard(pkg));
     grid.appendChild(coSecCard(pkg));
     grid.appendChild(coEarningsCard(pkg));
     grid.appendChild(coDividendsCard(pkg));

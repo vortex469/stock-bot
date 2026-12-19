@@ -104,6 +104,11 @@ SCENARIO_DELTAS = {
 
 _GUARD_MSG = "discount rate must exceed terminal growth"
 _METHOD = "period-end approximation; actual filing availability lags"
+_METHOD_SEC = ("filed-date point-in-time: SEC XBRL values count from their filing "
+               "date; TTM = 4 consecutive first-disclosed quarters (fiscal Q4 = FY "
+               "- Q1..Q3); shares split-adjusted to the price basis")
+#: Below this share of months with any ratio, the payload carries a note.
+HIST_COVERAGE_NOTE_BELOW = 50.0
 
 # Statement row labels to look for, in preference order (Yahoo variants).
 _FCF_ROWS = ("Free Cash Flow",)
@@ -1033,19 +1038,56 @@ def historical_valuation(symbol: str, years: int = 5, as_of=None, fetch=None) ->
     as_of_date = _resolve_as_of(as_of)
     errors: list[str] = []
     notes: list[str] = []
-    bundle, fetch_errors = _get_bundle(fetch, sym, ("statements", "history"), years=years)
+    # Default path fetches statements lazily (only if the SEC source is
+    # unavailable); an injected fetch supplies everything in one bundle.
+    parts = (("history",) if fetch is None
+             else ("statements", "history", "sec_history", "splits"))
+    bundle, fetch_errors = _get_bundle(fetch, sym, parts, years=years)
     errors.extend(fetch_errors)
     payload = {
         "symbol": sym,
         "months": None,
         "method": _METHOD,
+        "source": None,
+        "coverage": None,
         "errors": errors,
         "notes": notes,
     }
     bars = _history_bars(bundle.get("history"))
     if not bars:
         notes.append("price history unavailable — historical valuation not computed")
+        payload["coverage"] = None
         return payload
+    # Deep source first: SEC XBRL first-disclosure facts (filed-date gated).
+    from .sec_intel import _load_splits
+    if fetch is not None:  # injected bundle: optional "sec_history"/"splits"
+        sec_hist = bundle.get("sec_history")
+        splits = _load_splits(sym, lambda _s: {"splits": bundle.get("splits")})
+    else:
+        from . import sec as _sec
+        try:
+            sec_hist = _sec.valuation_history_facts(sym)
+        except Exception as exc:  # noqa: BLE001
+            sec_hist = None
+            errors.append(f"sec_history: {type(exc).__name__}: {exc}")
+        splits = _load_splits(sym)
+    if isinstance(sec_hist, dict) and (sec_hist.get("revenue") or sec_hist.get("net_income")):
+        monthly = _monthly_snapshots(bars, years, as_of_date)
+        payload.update(_historical_from_sec(sec_hist, monthly, splits, notes))
+        payload["months"] = payload["months"] if monthly else None
+        if not monthly:
+            notes.append(f"no price history on or before as_of {as_of_date.isoformat()} "
+                         f"within the last {years} year(s)")
+        _attach_coverage(payload, notes)
+        return payload
+    notes.append("sec_history unavailable — using Yahoo statements (~5-7 quarters; "
+                 "period-end approximation)")
+    payload["source"] = "yahoo:statements+yahoo:monthly_closes"
+    if fetch is None:
+        try:
+            bundle["statements"] = _fetch_statements(sym)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"statements: {type(exc).__name__}: {exc}")
     statements = (
         bundle.get("statements") if isinstance(bundle.get("statements"), dict) else {}
     )
@@ -1098,4 +1140,111 @@ def historical_valuation(symbol: str, years: int = 5, as_of=None, fetch=None) ->
             "non-positive (meaningless ratios)"
         )
     payload["months"] = months
+    _attach_coverage(payload, notes)
     return payload
+
+
+def _attach_coverage(payload: dict, notes: list) -> None:
+    """coverage = % of months with each ratio present; note when < 50%."""
+    months = payload.get("months") or []
+    if not months:
+        payload["coverage"] = None
+        return
+    n = len(months)
+
+    def pct(pred):
+        return round(100.0 * sum(1 for m in months if pred(m)) / n, 1)
+
+    cov = {k: pct(lambda m, k=k: m.get(k) is not None) for k in ("pe", "ps", "pb")}
+    cov["any"] = pct(lambda m: any(m.get(k) is not None for k in ("pe", "ps", "pb")))
+    cov["months"] = n
+    payload["coverage"] = cov
+    if cov["any"] < HIST_COVERAGE_NOTE_BELOW:
+        notes.append(f"coverage: only {cov['any']:.0f}% of {n} months have any multiple "
+                     f"(pe {cov['pe']:.0f}%, ps {cov['ps']:.0f}%, pb {cov['pb']:.0f}%) — "
+                     "fewer than half; treat the history as partial")
+
+
+def _consecutive(quarters: list) -> bool:
+    """True when quarter ends are ~one quarter apart (75–105 days each)."""
+    ds = [q["_end"] for q in quarters]
+    return all(75 <= (b - a).days <= 105 for a, b in zip(ds, ds[1:]))
+
+
+def _historical_from_sec(sec_hist: dict, monthly: list, splits, notes: list) -> dict:
+    """Monthly pe/ps/pb from first-disclosed XBRL facts, gated on filing date.
+
+    A fact is usable for a month only when filed on or before that month's
+    price date (true point-in-time — no period-end approximation). Shares:
+    the latest outstanding instant or diluted weighted-average point filed by
+    then (latest period end wins), split-adjusted by every split after its
+    filing date (Yahoo monthly closes are split-adjusted to today's basis);
+    data-error spikes are rejected with the sec_intel rule.
+    """
+    from .sec_intel import _clean_share_points
+
+    def pts(key):
+        out = []
+        for p in sec_hist.get(key) or []:
+            filed = _parse_period_end(p.get("filed"))
+            end = _parse_period_end(p.get("end"))
+            val = _num(p.get("val"))
+            if filed is not None and end is not None and val is not None:
+                out.append({**p, "_filed": filed, "_end": end, "val": val})
+        return sorted(out, key=lambda p: p["_end"])
+
+    rev, ni, eq = pts("revenue"), pts("net_income"), pts("equity")
+    adj = []
+    for p in pts("shares") + pts("shares_weighted"):
+        factor = 1.0
+        for d, r in splits or ():
+            sd = _parse_period_end(d)
+            if sd is not None and sd > p["_filed"] and r and r > 0:
+                factor *= r
+        adj.append({**p, "shares": p["val"] * factor, "period_end": p["end"],
+                    "split_factor": factor})
+    shares = sorted(_clean_share_points(adj, splits, notes), key=lambda p: p["_end"])
+
+    def ttm(series, price_date):
+        last4 = [q for q in series if q["_filed"] <= price_date][-4:]
+        if len(last4) < 4 or not _consecutive(last4):
+            return None
+        return math.fsum(q["val"] for q in last4)
+
+    def latest(series, price_date, key="val"):
+        known = [p for p in series if p["_filed"] <= price_date]
+        return known[-1][key] if known else None
+
+    months, no_shares, no_ttm, nonpos = [], 0, 0, 0
+    for (year, month), price_date, close in monthly:
+        entry = {"month": f"{year:04d}-{month:02d}", "pe": None, "ps": None, "pb": None}
+        sh = latest(shares, price_date, key="shares")
+        if sh is None or sh <= 0:
+            no_shares += 1
+            months.append(entry)
+            continue
+        mcap = close * sh
+        n_i, r_v = ttm(ni, price_date), ttm(rev, price_date)
+        e_q = latest(eq, price_date)
+        if n_i is None or r_v is None:
+            no_ttm += 1
+        if (n_i is not None and n_i <= 0) or (e_q is not None and e_q <= 0):
+            nonpos += 1
+        entry["pe"] = mcap / n_i if n_i is not None and n_i > 0 else None
+        entry["ps"] = mcap / r_v if r_v is not None and r_v > 0 else None
+        entry["pb"] = mcap / e_q if e_q is not None and e_q > 0 else None
+        months.append(entry)
+    if no_shares:
+        notes.append(f"pe/ps/pb None for {no_shares} month(s): no share count filed "
+                     "on or before the price date")
+    if no_ttm:
+        notes.append(f"pe/ps None for {no_ttm} month(s): fewer than 4 consecutive "
+                     "quarters filed on or before the price date")
+    if nonpos:
+        notes.append(f"pe/pb None in {nonpos} month(s) where trailing earnings or book "
+                     "equity is non-positive (meaningless ratio)")
+    derived = sum(1 for q in rev + ni if q.get("derived"))
+    if derived:
+        notes.append(f"{derived} fiscal-Q4 value(s) derived as FY - (Q1+Q2+Q3)")
+    return {"months": months, "method": _METHOD_SEC,
+            "source": "sec_xbrl(first disclosure, filed-date gated)+yahoo:monthly_closes"}

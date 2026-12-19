@@ -45,7 +45,7 @@ _SYMBOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,11}$")
 # risk-factor diff (two extra primary-document fetches); scenarios ride with
 # "dcf" (their deltas are frozen in valuation.scenarios).
 SECTIONS = ("statements", "health", "valuation", "dcf", "sec", "earnings",
-            "dividends", "score", "research", "sec-deep")
+            "dividends", "score", "research", "sec-deep", "historical")
 
 # Core sections used per symbol inside compare_symbols (budget §1.1: ≤6 Yahoo
 # calls per symbol; statement/health frames are shared between the two).
@@ -193,6 +193,21 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
             errors.append(f"scenarios: {type(exc).__name__}: {exc}")
         _agg(errors, notes, "scenarios", scen)
     pkg["dcf"] = dcf
+
+    # -- historical valuation (monthly pe/ps/pb, SEC filed-date gated) ---------#
+    historical = None
+    if active("historical"):
+        if quote_type == "etf":
+            notes.append("historical: skipped for ETF — corporate pe/ps/pb "
+                         "history not applicable (contract §1.1)")
+        else:
+            try:
+                historical = valuation.historical_valuation(
+                    sym, years=5, as_of=as_of, fetch=fetch)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"historical: {type(exc).__name__}: {exc}")
+            _agg(errors, notes, "historical", historical)
+    pkg["historical"] = historical
     pkg["scenarios"] = scen
 
     # -- SEC intelligence (risk diff only with "sec-deep") ---------------------- #

@@ -492,3 +492,30 @@ def test_company_route_dcf_years_422(client, monkeypatch):
     r = client.get("/api/company/TEST?dcf_years=0")
     assert r.status_code == 422, r.text
     assert "years" in r.json()["detail"]
+
+
+# --------------------------------------------------------------------------- #
+# historical valuation route (blocker #6)
+# --------------------------------------------------------------------------- #
+def test_company_historical_route(client, monkeypatch):
+    from stocklens import valuation
+    _set_password(client)
+    seen = {}
+
+    def fake(sym, years=5, as_of=None, fetch=None):
+        seen["args"] = (sym, years)
+        return {"symbol": sym, "months": [{"month": "2026-11", "pe": 30.0, "ps": 9.0,
+                                           "pb": 40.0}],
+                "coverage": {"any": 100.0}, "errors": [], "notes": []}
+
+    monkeypatch.setattr(valuation, "historical_valuation", fake)
+    r = client.get("/api/company/aapl/historical?years=3")
+    assert r.status_code == 200, r.text
+    assert seen["args"] == ("AAPL", 3)
+    assert r.json()["months"][0]["ps"] == 9.0
+    for bad in ("years=0", "years=11"):
+        assert client.get(f"/api/company/AAPL/historical?{bad}").status_code == 422
+
+
+def test_company_historical_route_requires_auth(client):
+    assert client.get("/api/company/AAPL/historical").status_code == 401

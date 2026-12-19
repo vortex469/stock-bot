@@ -285,11 +285,24 @@ scenarios(symbol, fetch=None) -> dict
 #  (scenarios() and /api/company/{symbol}/dcf). *Amended 2026-12-19 (blocker #2).*
 
 historical_valuation(symbol, years=5, as_of=None, fetch=None) -> dict
-# Monthly price history × point-in-time financials (R5): for each month-end,
-# use the latest statement period with period_end <= price date; compute
-# trailing pe/ps/pb series. {"symbol", "months": [{month, pe, ps, pb}],
-# "method": "period-end approximation; actual filing availability lags",
-# "errors", "notes"}; None+note when history unavailable.
+# Monthly price history × point-in-time financials (R5); trailing pe/ps/pb.
+# {"symbol", "months": [{month, pe, ps, pb}], "method", "source",
+#  "coverage": {"pe","ps","pb","any": % of months with a value, "months": n}|None,
+#  "errors", "notes"}; months None+note when price history unavailable.
+# *Amended 2026-12-19 (blocker #6):*
+# - Primary source: SEC XBRL companyfacts (sec.valuation_history_facts) —
+#   3-month revenue / net income (fiscal Q4 derived as FY − Q1..Q3 when no
+#   3-month Q4 is filed), equity and share-count instants, diluted weighted
+#   shares. Each value is its FIRST disclosure and counts only from its
+#   filing date (method "filed-date point-in-time ..."; no period-end
+#   approximation). TTM = 4 consecutive quarters filed by the price date,
+#   else None. Shares are split-adjusted for splits after their filing date
+#   (prices are split-adjusted); share spikes are rejected (sec_intel rule).
+# - Fallback: Yahoo statements (~5-7 quarters) with the period-end
+#   approximation method and a note.
+# - P/S is computed (TTM revenue). pe/pb None when earnings/equity <= 0.
+# - coverage < 50% of months ("any") → note "coverage: only N% ... fewer
+#   than half; treat the history as partial". Dashboard shows coverage too.
 ```
 
 ### §3.3 `sec_intel.py` (Agent F3)
@@ -457,9 +470,10 @@ score_etf(dividends=None, research=None, price_history=None) -> dict
 - TTM: only complete quarters with `period_end <= as_of`; `< 4` → `None` + note.
 - SEC events / insider / guidance scan: `filing_date <= as_of`.
 - Earnings surprises: only rows dated `<= as_of`.
-- Historical valuation: trailing multiples use the latest period with
-  `period_end <= price_date` (documented period-end approximation; the
-  `method` field states it — actual filing availability lags period end).
+- Historical valuation: SEC facts count only from their filing date
+  (`filed <= price_date`, first disclosure; restatements never leak back).
+  The Yahoo fallback uses the latest period with `period_end <= price_date`
+  (documented period-end approximation; the `method` field states which).
 - Growth series: YoY pairs of eligible periods only; no future period may
   influence an earlier output (unit test asserts this with a synthetic fixture).
 
@@ -477,7 +491,8 @@ score_etf(dividends=None, research=None, price_history=None) -> dict
 company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
                 fetch=None) -> dict
 # sections: optional iterable limiting work, e.g. ("statements","health",
-#   "valuation","dcf","sec","earnings","dividends","score","research").
+#   "valuation","dcf","sec","earnings","dividends","score","research",
+#   "sec-deep","historical").
 # Default: all. ETFs: statement/earnings fetches still attempted once
 # (provider emptiness is the honest signal) unless sections say otherwise.
 # {"symbol", "name", "quote_type": "equity"|"etf"|"unknown",
@@ -485,6 +500,8 @@ company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
 #  "profile": {...},          # research block (company_research)
 #  "statements": {...}|None, "health": {...}|None,
 #  "valuation": {...}|None, "dcf": {...}|None, "scenarios": {...}|None,
+#  "historical": {...}|None,  # historical_valuation(years=5, as_of); None
+#                             # for ETFs (note). *Added 2026-12-19 (#6).*
 #  "sec": {...}|None,         # filing_intelligence merged with insiders +
 #                             # institutional + offerings + risk_factor_diff
 #                             # (risk diff only when sections include "sec-deep")
@@ -512,6 +529,8 @@ compare_symbols(symbols, fetch=None) -> dict
   → `company_package` JSON. `ValueError` → 422; provider/data errors → 502
   with the package's `errors` (never a bare stack trace). DCF params override
   `dcf_assumptions` when supplied.
+- `GET /api/company/{symbol}/historical?years=N` → `historical_valuation`
+  JSON; years 1–10 else 422. *Added 2026-12-19 (blocker #6).*
 - `GET /api/compare?symbols=SYM1,SYM2[,SYM3,SYM4]` → `compare_symbols` JSON;
   `> 4` symbols or `< 2` → 422.
 
@@ -521,6 +540,8 @@ compare_symbols(symbols, fetch=None) -> dict
   [--dcf-terminal X] [--dcf-years N] [--json]` — human-readable sectioned
   report + `--json` escape hatch.
 - `stocklens company compare SYM1 SYM2 [SYM3] [SYM4] [--json]`.
+- `stocklens company historical SYMBOL [--years 1-10] [--json]` — monthly
+  P/E, P/S, P/B table (last 24 months) + coverage. *Added 2026-12-19 (#6).*
 - `stocklens verify` gains `company_package` composition check (offline,
   synthetic fixtures) alongside `options_intel`.
 
@@ -529,6 +550,8 @@ compare_symbols(symbols, fetch=None) -> dict
 Panels (company): overview/research, statements (tables + growth chart,
 inline SVG — **no Plotly**, consistent with v0.4), financial health,
 valuation + DCF calculator (assumption inputs, live recompute via API),
+historical valuation (P/E · P/S · P/B monthly chart, coverage %, partial-history
+note below 50%; *added 2026-12-19, #6*),
 SEC filings (grouped, source links), earnings (surprises table, calendar,
 ratings, targets), dividends (history, growth, composition note, ETF extras),
 score (0–100 gauge + component breakdown, methodology label).

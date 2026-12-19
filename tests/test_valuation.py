@@ -495,3 +495,79 @@ def test_validate_dcf_unknown_key_and_none_dropped():
     with pytest.raises(ValueError, match="unknown"):
         V.validate_dcf_overrides({"horizon": 5})
     assert V.validate_dcf_overrides({"years": None, "growth_rate": 0.05}) == {"growth_rate": 0.05}
+
+
+# --------------------------------------------------------------------------
+# historical valuation — SEC XBRL path (blocker #6)
+# --------------------------------------------------------------------------
+def _q(start, end, filed, val, derived=False):
+    return {"start": start, "end": end, "filed": filed, "val": val,
+            "concept": "test", "derived": derived}
+
+
+SEC_QS = [("2024-01-01", "2024-03-31", "2024-05-01"), ("2024-04-01", "2024-06-30", "2024-08-01"),
+          ("2024-07-01", "2024-09-30", "2024-11-01"), ("2024-10-01", "2024-12-31", "2025-02-15"),
+          ("2025-01-01", "2025-03-31", "2025-05-01"), ("2025-04-01", "2025-06-30", "2025-08-01")]
+
+
+def _sec_hist_bundle(shares_filed="2024-02-01", splits=None):
+    rev = [_q(s, e, f, 100.0 + 10 * i) for i, (s, e, f) in enumerate(SEC_QS)]
+    ni = [_q(s, e, f, 10.0) for s, e, f in SEC_QS]
+    eq = [{"end": e, "filed": f, "val": 500.0, "concept": "test"} for _s, e, f in SEC_QS]
+    shares = [{"end": "2024-01-31", "filed": shares_filed, "val": 1000.0, "concept": "test"}]
+    months = ["2024-10-31", "2024-11-29", "2025-01-31", "2025-02-28", "2025-05-30",
+              "2025-08-29"]
+    df = pd.DataFrame({"close": [10.0] * len(months)}, index=pd.DatetimeIndex(months))
+    return {"history": {"df": df}, "statements": {}, "splits": splits or [],
+            "sec_history": {"revenue": rev, "net_income": ni, "equity": eq,
+                            "shares": shares, "shares_weighted": [], "source": "sec_xbrl"}}
+
+
+class TestHistoricalSec:
+    def test_ps_filled_and_filed_date_gated(self):
+        out = V.historical_valuation("TEST", years=2, as_of="2025-08-31",
+                                     fetch=_fetch(_sec_hist_bundle()))
+        m = {x["month"]: x for x in out["months"]}
+        assert out["source"].startswith("sec_xbrl")
+        # 2025-01: Q4-2024 (filed 2025-02-15) not yet known -> only 3 quarters
+        assert m["2025-01"]["ps"] is None
+        # 2025-02-28: Q1..Q4 2024 filed -> TTM revenue 100+110+120+130 = 460
+        assert m["2025-02"]["ps"] == pytest.approx(10.0 * 1000.0 / 460.0)
+        assert m["2025-02"]["pe"] == pytest.approx(10.0 * 1000.0 / 40.0)
+        # 2025-08-29: Q3-2024..Q2-2025 -> 120+130+140+150 = 540
+        assert m["2025-08"]["ps"] == pytest.approx(10.0 * 1000.0 / 540.0)
+        assert m["2025-08"]["pb"] == pytest.approx(10.0 * 1000.0 / 500.0)
+
+    def test_shares_split_adjusted_to_price_basis(self):
+        b = _sec_hist_bundle(splits=[("2024-06-10", 4.0)])
+        out = V.historical_valuation("TEST", years=2, as_of="2025-08-31", fetch=_fetch(b))
+        m = {x["month"]: x for x in out["months"]}
+        # shares 1000 filed before a 4:1 split -> 4000 on the adjusted price basis
+        assert m["2025-08"]["ps"] == pytest.approx(10.0 * 4000.0 / 540.0)
+
+    def test_gap_in_quarters_breaks_ttm(self):
+        b = _sec_hist_bundle()
+        b["sec_history"]["revenue"].pop(2)          # Q3-2024 missing
+        out = V.historical_valuation("TEST", years=2, as_of="2025-08-31", fetch=_fetch(b))
+        m = {x["month"]: x for x in out["months"]}
+        assert m["2025-02"]["ps"] is None           # non-consecutive -> None, not a guess
+
+    def test_coverage_reported_and_note_below_half(self):
+        b = _sec_hist_bundle(shares_filed="2025-07-01")  # shares known only from July 2025
+        out = V.historical_valuation("TEST", years=2, as_of="2025-08-31", fetch=_fetch(b))
+        cov = out["coverage"]
+        assert cov["months"] == 6 and cov["any"] == pytest.approx(100.0 / 6, abs=0.1)
+        assert any(n.startswith("coverage: only") and "fewer than half" in n
+                   for n in out["notes"])
+
+    def test_full_coverage_no_note(self):
+        out = V.historical_valuation("TEST", years=2, as_of="2025-08-31",
+                                     fetch=_fetch(_sec_hist_bundle()))
+        assert out["coverage"]["pb"] == 100.0
+        assert not any(n.startswith("coverage: only") for n in out["notes"])
+
+    def test_yahoo_fallback_labelled(self):
+        out = V.historical_valuation("TEST", years=2, as_of="2025-12-31",
+                                     fetch=_fetch(_hist_bundle()))
+        assert out["source"].startswith("yahoo")
+        assert any("sec_history unavailable" in n for n in out["notes"])
