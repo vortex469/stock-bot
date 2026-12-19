@@ -854,8 +854,10 @@ def cmd_verify(args) -> int:
     check("alerts db init", lambda: (A.init_db(), "ok")[1])
 
     def _company_composition():
-        """Offline composition check (contract §5): the composer wires all
-        five v0.5 research modules; stub them and verify the package shape."""
+        """OFFLINE wiring check only (contract §5): the five v0.5 research
+        modules are replaced by stubs, so this verifies company_package's
+        composition and NOT the modules themselves. The live v0.5 smoke
+        checks below (skipped with --offline) call the real modules."""
         from unittest import mock
 
         from . import company as C
@@ -876,11 +878,45 @@ def cmd_verify(args) -> int:
             raise AssertionError("company_package did not compose")
         return f"{len(pkg)}-key package composed offline"
 
-    check("company_package composition (offline)", _company_composition)
+    check("company_package wiring (offline, v0.5 modules stubbed — "
+          "not a module test)", _company_composition)
     if not args.offline:
         from . import data as D
 
         check("live quote AAPL", lambda: D.get_quote("AAPL").get("last_price"))
+
+        def _live(fn, *a, **k):
+            """Call a real v0.5 entry point; fail on exception or non-dict."""
+            out = fn(*a, **k)
+            if not isinstance(out, dict):
+                raise AssertionError(f"returned {type(out).__name__}, not dict")
+            errs = out.get("errors") or []
+            return f"{len(out)} keys, {len(errs)} error(s)" + (
+                f"; first: {str(errs[0])[:80]}" if errs else "")
+
+        from . import company as C
+        from . import earnings_div as ED
+        from . import fundamentals as FU
+        from . import sec_intel as SI
+        from . import valuation as VA
+
+        check("live v0.5 fundamentals.financial_health AAPL",
+              lambda: _live(FU.financial_health, "AAPL"))
+        check("live v0.5 valuation.multiples AAPL",
+              lambda: _live(VA.multiples, "AAPL"))
+        check("live v0.5 earnings_div.earnings_intelligence AAPL",
+              lambda: _live(ED.earnings_intelligence, "AAPL"))
+        check("live v0.5 sec_intel.insider_transactions AAPL",
+              lambda: _live(SI.insider_transactions, "AAPL", count=5))
+
+        def _live_score():
+            pkg = C.company_package("AAPL", sections=["score"])
+            sc = pkg.get("score")
+            if not isinstance(sc, dict):
+                raise AssertionError(f"score section missing: {pkg.get('errors')}")
+            return _live(lambda: sc)
+
+        check("live v0.5 company_package(score) → fundamental_score AAPL", _live_score)
     ok = all(c["ok"] for c in checks)
     _out({"verification": "PASS" if ok else "FAIL", "checks": checks})
     return 0 if ok else 1
