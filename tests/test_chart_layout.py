@@ -119,3 +119,10 @@ console.log(JSON.stringify({ phone_static: r(412, true, false), phone_live: r(41
     assert out["phone_live"] == [False, "pan", True, 34, 86]         # after the tap
     assert out["landscape_static"][:2] == [True, False] and out["landscape_static"][3] == 44
     assert out["desktop"] == [False, "zoom", False, 44, 96]
+
+
+def test_volume_listed_in_legend():
+    fig = charts.build_chart(_df(), {"symbol": "T", "timeframe": "1d"}, overlays=["sma20"],
+                             panes=["volume", "rsi"], volume=True)
+    vol = next(t for t in fig.data if t.name == "Volume")
+    assert vol.showlegend is True

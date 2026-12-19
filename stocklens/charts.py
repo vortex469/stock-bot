@@ -182,7 +182,7 @@ def build_chart(
     if show_volume:
         colors = ["#26a69a" if c >= o else "#ef5350" for o, c in zip(df["open"], df["close"])]
         fig.add_trace(go.Bar(x=df.index, y=df["volume"], name="Volume", marker_color=colors,
-                             opacity=0.6, showlegend=False), row=vol_row, col=1)
+                             opacity=0.6, showlegend=True), row=vol_row, col=1)
         if "relvol" in overlays:
             fig.add_trace(
                 go.Scatter(x=df.index, y=ind.relative_volume(df["volume"], 20), name="Rel Vol",
