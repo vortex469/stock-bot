@@ -55,6 +55,7 @@ function fmtCompact(v) {
   const n = Number(v);
   if (!isFinite(n)) return String(v);
   const a = Math.abs(n);
+  if (a >= 1e12) return (n / 1e12).toFixed(2) + 'T';
   if (a >= 1e9) return (n / 1e9).toFixed(2) + 'B';
   if (a >= 1e6) return (n / 1e6).toFixed(2) + 'M';
   if (a >= 1e3) return (n / 1e3).toFixed(1) + 'K';
@@ -71,7 +72,8 @@ function fmtUsdCompact(v) {
   if (v == null || !isFinite(Number(v))) return '—';
   const n = Number(v);
   const a = Math.abs(n);
-  const body = a >= 1e9 ? (a / 1e9).toFixed(2) + 'B'
+  const body = a >= 1e12 ? (a / 1e12).toFixed(2) + 'T'
+    : a >= 1e9 ? (a / 1e9).toFixed(2) + 'B'
     : a >= 1e6 ? (a / 1e6).toFixed(1) + 'M'
       : a >= 1e3 ? (a / 1e3).toFixed(1) + 'K' : fmtNum(a, 2);
   return (n < 0 ? '−$' : '$') + body;
@@ -3965,7 +3967,7 @@ function coFrameTable(frame, aliases, periods, freq) {
       seen.push(label);
       rows.push([el('span', { class: 'co-row-label', title: label }, label), ...(periods || []).map((p) => {
         const v = frame[label][p];
-        return v == null ? null : fmtCompact(Number(v));
+        return v == null ? null : fmtUsdCompact(Number(v));
       })]);
     }
   }
@@ -4016,7 +4018,7 @@ function coStatementsCard(pkg) {
         dRows.push([k, ...cols.map((p) => {
           const v = series[p];
           if (v == null) return coIsNm(block.growth_not_meaningful, k, p) ? coNm() : null;
-          return pct ? fmtNum(Number(v), 1) + '%' : fmtCompact(Number(v));
+          return pct ? fmtNum(Number(v), 1) + '%' : fmtUsdCompact(Number(v));
         })]);
       }
       body.appendChild(dRows.length ? coStickyTable(table(['Metric', ...cols.map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], dRows))
@@ -4036,7 +4038,7 @@ function coStatementsCard(pkg) {
           niPts ? { points: niPts, cls: 'op-line-2', dots: true } : null,
         ].filter(Boolean),
         xTicks: coPeriodTicks(periods),
-        yFmt: (v) => fmtCompact(v),
+        yFmt: (v) => fmtUsdCompact(v),
       });
       if (chart) {
         body.appendChild(el('div', { class: 'co-sub' },
@@ -4129,11 +4131,12 @@ function coHealthCard(pkg) {
   const h = pkg.health;
   if (!h) return coCard('Financial health', emptyTable('health block unavailable'));
   const grid = coStats([
-    stat('Cash & equivalents', h.cash_and_equivalents != null ? fmtCompact(Number(h.cash_and_equivalents)) : null,
+    stat('Cash & equivalents', h.cash_and_equivalents != null ? fmtUsdCompact(Number(h.cash_and_equivalents)) : null,
       h.as_of_period ? 'as of ' + h.as_of_period : null),
-    stat('Total debt', h.total_debt != null ? fmtCompact(Number(h.total_debt)) : null),
-    stat('Net debt', h.net_debt != null ? fmtCompact(Number(h.net_debt)) : null,
-      h.net_debt != null && Number(h.net_debt) < 0 ? 'net cash' : null),
+    stat('Total debt', h.total_debt != null ? fmtUsdCompact(Number(h.total_debt)) : null),
+    stat('Net debt', h.net_debt != null ? fmtUsdCompact(Number(h.net_debt)) : null,
+      h.net_debt == null ? null
+        : (Number(h.net_debt) < 0 ? 'net cash · ' : '') + (h.as_of_period ? 'balance sheet ' + h.as_of_period : '')),
     stat('Current ratio', h.current_ratio != null ? fmtNum(Number(h.current_ratio), 2) : null),
     stat('Quick ratio', h.quick_ratio != null ? fmtNum(Number(h.quick_ratio), 2) : null),
     stat('Debt / equity', h.debt_to_equity != null ? fmtNum(Number(h.debt_to_equity), 2) : null),
@@ -4143,23 +4146,26 @@ function coHealthCard(pkg) {
     stat('Cash runway', h.cash_runway_quarters != null ? fmtNum(Number(h.cash_runway_quarters), 1) + ' q' : null,
       h.cash_burn_quarterly == null ? null
         : Number(h.cash_burn_quarterly) < 0
-          ? 'burn ' + fmtCompact(Math.abs(Number(h.cash_burn_quarterly))) + '/q (avg OCF, 4q)'
-          : 'no burn: OCF +' + fmtCompact(Number(h.cash_burn_quarterly)) + '/q'),
+          ? 'burn ' + fmtUsdCompact(Math.abs(Number(h.cash_burn_quarterly))) + '/q (avg OCF, 4q)'
+          : 'no burn: OCF +' + fmtUsdCompact(Number(h.cash_burn_quarterly)) + '/q'),
     stat('Share dilution YoY', h.dilution_pct_yoy != null ? fmtNum(Number(h.dilution_pct_yoy), 2) + '%' : null,
       h.dilution_pct_yoy != null && Number(h.dilution_pct_yoy) > 0 ? 'share count rising' : null),
   ]);
   const body = [grid];
   const dist = h.distress;
   if (dist && typeof dist === 'object') {
+    /* Warnings red with ⚠; favourable signals (debt falling) green with ✓. */
     const flags = [];
-    if (dist.burning_cash === true) flags.push('burning cash');
-    if (dist.debt_trend != null && dist.debt_trend !== 'stable') flags.push('debt ' + dist.debt_trend);
+    if (dist.burning_cash === true) flags.push(['burning cash', false]);
+    if (dist.debt_trend === 'rising') flags.push(['debt rising', false]);
+    else if (dist.debt_trend === 'falling') flags.push(['debt falling', true]);
     if (dist.negative_fcf_streak != null && Number(dist.negative_fcf_streak) > 0) {
-      flags.push('negative FCF ×' + fmtInt(Number(dist.negative_fcf_streak)));
+      flags.push(['negative FCF ×' + fmtInt(Number(dist.negative_fcf_streak)), false]);
     }
     if (flags.length) {
       body.push(el('div', { class: 'co-chiprow' },
-        ...flags.map((f) => el('span', { class: 'chip co-flag' }, '⚠ ' + f))));
+        ...flags.map(([f, good]) => el('span', { class: 'chip ' + (good ? 'co-flag-good' : 'co-flag') },
+          (good ? '✓ ' : '⚠ ') + f))));
     }
     if (Array.isArray(dist.limitations)) {
       body.push(el('div', { class: 'co-note faint' }, 'distress indicators: ' + dist.limitations.join(' · ')));
@@ -4351,10 +4357,10 @@ function coValuationCard(pkg, sym) {
     dcfOut.appendChild(coStats([
       stat('DCF per share', per != null ? el('span', { class: clsPnl(per) }, '$' + fmtNum(Number(per), 2)) : null,
         per != null ? 'vs spot ' + (v.spot != null ? '$' + fmtNum(Number(v.spot), 2) : '—') : coDcfReason(d)),
-      stat('Equity value', d.equity_value != null ? fmtCompact(Number(d.equity_value)) : null),
-      stat('Enterprise value', d.enterprise_value != null ? fmtCompact(Number(d.enterprise_value)) : null),
-      stat('PV of FCFs', d.present_value_fcfs != null ? fmtCompact(Number(d.present_value_fcfs)) : null),
-      stat('Terminal value', d.terminal_value != null ? fmtCompact(Number(d.terminal_value)) : null),
+      stat('Equity value', d.equity_value != null ? fmtUsdCompact(Number(d.equity_value)) : null),
+      stat('Enterprise value', d.enterprise_value != null ? fmtUsdCompact(Number(d.enterprise_value)) : null),
+      stat('PV of FCFs', d.present_value_fcfs != null ? fmtUsdCompact(Number(d.present_value_fcfs)) : null),
+      stat('Terminal value', d.terminal_value != null ? fmtUsdCompact(Number(d.terminal_value)) : null),
     ]));
     if (au && Object.keys(au).length) {
       const aRows = coDcfAssumptionRows(au);
@@ -4374,8 +4380,8 @@ function coValuationCard(pkg, sym) {
       sRows.push([
         name,
         s.per_share != null ? '$' + fmtNum(Number(s.per_share), 2) : '—',
-        s.equity_value != null ? fmtCompact(Number(s.equity_value)) : '—',
-        s.enterprise_value != null ? fmtCompact(Number(s.enterprise_value)) : '—',
+        s.equity_value != null ? fmtUsdCompact(Number(s.equity_value)) : '—',
+        s.enterprise_value != null ? fmtUsdCompact(Number(s.enterprise_value)) : '—',
       ]);
     }
     dcfOut.appendChild(el('div', { class: 'co-sub' }, 'Scenarios'));
@@ -4483,7 +4489,7 @@ function coSecCard(pkg) {
         String((h || {}).holder || '—'),
         (h || {}).pct_held != null ? fmtNum(Number(h.pct_held) * 100, 2) + '%' : '—',
         (h || {}).shares != null ? fmtCompact(Number(h.shares)) : '—',
-        (h || {}).value != null ? fmtCompact(Number(h.value)) : '—',
+        (h || {}).value != null ? fmtUsdCompact(Number(h.value)) : '—',
         String((h || {}).date_reported || '—'),
       ])));
   }
@@ -4499,13 +4505,15 @@ function coSecCard(pkg) {
       stat('Series points', String((od.share_count_history || []).length)),
     ]));
     if (od.share_series_source) body.push(el('div', { class: 'co-note faint' }, 'source: ' + od.share_series_source));
-    const evRows = (list, kind) => list.slice(-6).reverse().map((e) => [
+    /* One table, newest first across both kinds; latest 8 by default. */
+    const events = dil.map((e) => ['dilution', e]).concat(buy.map((e) => ['buyback', e]))
+      .sort((a, b) => String(b[1].to_period || '').localeCompare(String(a[1].to_period || '')));
+    const rows = events.map(([kind, e]) => [
       kind, String(e.from_period || '—') + ' → ' + String(e.to_period || '—'),
       e.shares_to != null ? fmtCompact(Number(e.shares_to)) : '—',
       e.pct_change != null ? (Number(e.pct_change) > 0 ? '+' : '') + fmtNum(Number(e.pct_change), 1) + '%' : '—',
     ]);
-    const rows = evRows(dil, 'dilution').concat(evRows(buy, 'buyback'));
-    if (rows.length) body.push(table(['Type', 'Periods', 'Shares after', 'Change'], rows));
+    if (rows.length) body.push(coRecentTable(['Type', 'Periods', { label: 'Shares after', num: true }, { label: 'Change', num: true }], rows));
     const offs = Array.isArray(od.offerings) ? od.offerings : [];
     if (offs.length) {
       const box = el('details', { class: 'co-disclosure' },
@@ -4552,6 +4560,32 @@ function coSecCard(pkg) {
   return coCard('SEC filings & ownership', ...body);
 }
 
+/* Time-series table, rows already newest first: the latest `n` (default 8
+   quarters) with a "Show all" toggle for the rest. */
+function coRecentTable(headers, rows, n = 8) {
+  if (rows.length <= n) return table(headers, rows);
+  const wrap = el('div');
+  let all = false;
+  const btn = el('button', { class: 'btn btn-sm', type: 'button' });
+  const paint = () => {
+    wrap.innerHTML = '';
+    wrap.appendChild(table(headers, all ? rows : rows.slice(0, n)));
+    btn.textContent = all ? 'Show latest ' + n : 'Show all ' + rows.length;
+    wrap.appendChild(btn);
+  };
+  btn.addEventListener('click', () => { all = !all; paint(); });
+  paint();
+  return wrap;
+}
+
+/* Yahoo recommendation periods: "0m" current month, "-1m" one month ago. */
+function coRatingsPeriod(p) {
+  const m = /^(-?\d+)m$/.exec(String(p));
+  if (!m) return String(p);
+  const k = Math.abs(Number(m[1]));
+  return k === 0 ? 'current month' : k === 1 ? '1 month ago' : k + ' months ago';
+}
+
 /* Earnings card: surprises, ratings, targets, estimates, 8-K guidance. */
 function coEarningsCard(pkg) {
   const e = pkg.earnings;
@@ -4565,9 +4599,8 @@ function coEarningsCard(pkg) {
     /* Newest first. Surprise % is n/m when |estimate| < $0.05 or the
        estimate and actual differ in sign; the $ difference is shown then. */
     const rows = e.surprises.filter((s) => s && typeof s === 'object').slice()
-      .sort((a, b) => String(b.reported_date || b.period || '').localeCompare(String(a.reported_date || a.period || '')))
-      .slice(0, 12);
-    body.push(table(
+      .sort((a, b) => String(b.reported_date || b.period || '').localeCompare(String(a.reported_date || a.period || '')));
+    body.push(coRecentTable(
       ['Reported', { label: 'Estimate', num: true }, { label: 'Actual', num: true },
         { label: 'Surprise', num: true }],
       rows.map((s) => {
@@ -4597,7 +4630,7 @@ function coEarningsCard(pkg) {
       .filter(([k, v]) => k !== 'period' && v != null && Number(v) > 0)
       .map(([k, v]) => chip(k.replace(/_/g, ' ') + ' ×' + fmtNum(Number(v), 0), false));
     if (chips.length) {
-      body.push(el('div', { class: 'co-sub' }, 'Analyst ratings' + (r.period ? ' (' + r.period + ')' : '')));
+      body.push(el('div', { class: 'co-sub' }, 'Analyst ratings' + (r.period ? ' (' + coRatingsPeriod(r.period) + ')' : '')));
       body.push(el('div', { class: 'co-chiprow' }, ...chips));
     }
   }
@@ -4615,7 +4648,15 @@ function coEarningsCard(pkg) {
   if (e.estimates && typeof e.estimates === 'object' && Object.keys(e.estimates).length) {
     const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Estimates'));
     const list = el('div', { class: 'co-disclosure-body' });
-    list.appendChild(quoteTable(e.estimates));
+    const es = e.estimates;
+    const range = Array.isArray(es.revenue_estimate_range) && es.revenue_estimate_range.length === 2
+      ? fmtUsdCompact(es.revenue_estimate_range[0]) + ' – ' + fmtUsdCompact(es.revenue_estimate_range[1]) : null;
+    list.appendChild(table(['Estimate', { label: 'Value', num: true }], [
+      ['Next quarter EPS', es.next_eps_estimate != null ? fmtUsd(Number(es.next_eps_estimate), 2) : null],
+      ['Next quarter revenue', es.next_revenue_estimate != null ? fmtUsdCompact(Number(es.next_revenue_estimate)) : null],
+      ['Revenue range', range],
+    ]));
+    if (es.source) list.appendChild(el('div', { class: 'source-label' }, 'source: ' + es.source));
     box.appendChild(list);
     body.push(box);
   }

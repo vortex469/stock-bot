@@ -1036,3 +1036,4 @@ details.collapse[open] > summary { color: var(--text); }
 /* Company headline tiles (price, yields) and the not-applicable line. */
 .co-headline { margin: 4px 0 14px; }
 .co-na-line { margin: 14px 2px 4px; }
+.co-flag-good { border-color: var(--green); color: var(--green); }

@@ -822,3 +822,47 @@ def test_no_developer_text_in_user_strings():
     strings = re.findall(r"'(?:[^'\\\n]|\\.)*'", code)
     bad = [s for s in strings if re.search(r"contract §|fraction × 100|\(R\d\)|in v0\.5|from caller|portfolio\.py", s)]
     assert bad == []
+
+
+# --------------------------------------------------------------------------- #
+# AAPL round
+# --------------------------------------------------------------------------- #
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_money_format_trillions_and_ratings_period(tmp_path):
+    import json
+    import subprocess
+    js = _app_js()
+    script = tmp_path / "t.js"
+    script.write_text("function fmtNum(v,d){return Number(v).toFixed(d);}\n"
+                      + _pick_js(js, "fmtCompact") + _pick_js(js, "fmtUsdCompact") + _pick_js(js, "coRatingsPeriod")
+                      + "console.log(JSON.stringify([fmtUsdCompact(3182240000000), fmtUsdCompact(-43806000000),"
+                        " fmtCompact(1.5e12), coRatingsPeriod('0m'), coRatingsPeriod('-1m'), coRatingsPeriod('-3m')]));\n")
+    out = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
+                                    check=True).stdout)
+    assert out == ["$3.18T", "−$43.81B", "1.50T", "current month", "1 month ago", "3 months ago"]
+
+
+def test_distress_positive_signal_not_red():
+    from pathlib import Path
+    hc = _pick_js(_app_js(), "coHealthCard")
+    assert "'debt falling', true" in hc and "co-flag-good" in hc and "'debt rising', false" in hc
+    css = (Path(__file__).resolve().parent.parent / "web" / "static" / "style.css").read_text()
+    assert ".co-flag-good { border-color: var(--green)" in css
+
+
+def test_time_series_tables_newest_first_latest_8():
+    js = _app_js()
+    assert "function coRecentTable(headers, rows, n = 8)" in js
+    sec = _pick_js(js, "coSecCard")
+    assert "localeCompare(String(a[1].to_period" in sec and "coRecentTable(" in sec
+    ec = _pick_js(js, "coEarningsCard")
+    assert "body.push(coRecentTable(" in ec and ".slice(0, 12)" not in ec
+
+
+def test_money_tiles_use_dollar_format():
+    js = _app_js()
+    hc = _pick_js(js, "coHealthCard")
+    for k in ("h.cash_and_equivalents", "h.total_debt", "h.net_debt"):
+        assert f"fmtUsdCompact(Number({k}))" in hc
+    assert "'balance sheet ' + h.as_of_period" in hc
+    assert "fmtUsdCompact(Number(v))" in _pick_js(js, "coFrameTable")
