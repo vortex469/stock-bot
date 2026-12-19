@@ -334,6 +334,54 @@ def _latest_from(norm, aliases, dates):
     return None, row
 
 
+def _interest_coverage(income, dates, notes):
+    """Operating income / |interest expense|, both from the SAME period.
+
+    Operating income is the numerator; Yahoo's "EBIT" row (pretax income +
+    interest) folds in non-operating items such as warrant fair-value gains,
+    which can turn a large operating loss into a small positive "EBIT" (LUNR
+    2026-09: operating income -34.25M, EBIT +1.18M -> a misleading 0.26x).
+    EBIT is used only when no operating-income row exists (noted).
+
+    An operating loss gives a NEGATIVE ratio plus a note: interest is not
+    covered by operations. It is kept (not None) so the health rubric still
+    scores it at its floor instead of dropping the input. Returns
+    (ratio|None, numerator|None).
+    """
+    if not isinstance(income, dict):
+        return None, None
+    rows = list(income)
+    num_row = _find_row(rows, OPERATING_INCOME_ALIASES)
+    src = "operating income"
+    if num_row is None:
+        num_row = _find_row(rows, EBIT_ALIASES)
+        src = "EBIT"
+    int_row = _find_row(rows, INTEREST_ALIASES)
+    if num_row is None or int_row is None:
+        return None, None
+    for d in reversed(dates):
+        num = _num((income.get(num_row) or {}).get(d))
+        den = _num((income.get(int_row) or {}).get(d))
+        if num is None or den is None:
+            continue
+        if den == 0:
+            return None, num
+        ratio = _ratio(num, abs(den))
+        period = str(d)[:10]
+        if src == "EBIT":
+            notes.append(f"interest_coverage: no Operating Income row; used "
+                         f"provider EBIT for {period} (may include non-operating items)")
+        if num <= 0:
+            notes.append(
+                f"interest_coverage: operating loss in {period} ({src} "
+                f"{num:,.0f} vs interest expense {abs(den):,.0f}) — negative "
+                "ratio: interest is not covered by operations")
+        return ratio, num
+    notes.append("interest_coverage: no period with both operating income and "
+                 "interest expense; None (not zero)")
+    return None, None
+
+
 def _ratio(num, den):
     n, d = _num(num), _num(den)
     if n is None or d is None or d == 0:
@@ -756,10 +804,7 @@ def financial_health(symbol, frequency="quarterly", fetch=None) -> dict:
             debt_to_equity = _ratio(debt_val, equity_val)
 
     interest_val, _ = _latest_from(income, INTEREST_ALIASES, inc_dates)
-    ebit_val, _ = _latest_from(income, EBIT_ALIASES, inc_dates)
-    interest_coverage = None
-    if interest_val is not None and interest_val != 0 and ebit_val is not None:
-        interest_coverage = _ratio(ebit_val, abs(interest_val))
+    interest_coverage, ebit_val = _interest_coverage(income, inc_dates, notes)
 
     # R4 transparency: explain the major None metrics instead of degrading silently
     if cash_val is None:
@@ -782,7 +827,7 @@ def financial_health(symbol, frequency="quarterly", fetch=None) -> dict:
     elif interest_val == 0:
         notes.append("interest_coverage: 'Interest Expense' is zero; ratio "
                      "undefined; None")
-    elif ebit_val is None:
+    elif ebit_val is None and not any(n.startswith("interest_coverage:") for n in notes):
         notes.append(
             "interest_coverage: no EBIT/Operating Income value in the selected "
             f"{frequency} income frame; None (not zero)")

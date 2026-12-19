@@ -267,7 +267,8 @@ class TestHealth:
         assert out["current_ratio"] == pytest.approx(300.0 / 150.0, abs=1e-3)
         assert out["quick_ratio"] == pytest.approx(260.0 / 150.0, abs=1e-3)
         assert out["debt_to_equity"] == pytest.approx(200.0 / 120.0, abs=1e-3)
-        assert out["interest_coverage"] == pytest.approx(310.0 / 10.0, abs=1e-3)
+        # operating income (rev*0.30 = 300), not provider EBIT (310)
+        assert out["interest_coverage"] == pytest.approx(300.0 / 10.0, abs=1e-3)
         assert out["net_debt"] == pytest.approx(-300.0)
 
     def test_burn_and_runway(self, eq_bundle):
@@ -336,6 +337,37 @@ class TestHealth:
         assert out["quick_ratio"] is None
         assert any(n.startswith("quick_ratio: inventory not reported")
                    for n in out["notes"])
+
+    def test_interest_coverage_operating_loss_negative_lunr_like(self):
+        # regression: LUNR 2026-09 operating income -34.25M, provider EBIT
+        # +1.18M (non-operating gains), interest 4.53M -> was 0.26x
+        frames = _frames(Q_PERIODS)
+        latest = frames["income"][_ts(Q_PERIODS[0])]
+        latest.update({"Operating Income": -34.25e6, "EBIT": 1.18e6,
+                       "Interest Expense": 4.53e6})
+        out = F.financial_health("TEST", fetch=_fetch(
+            {"statements_quarterly": frames, "info": {"quoteType": "EQUITY"}}))
+        assert out["interest_coverage"] == pytest.approx(-34.25 / 4.53, abs=1e-3)
+        assert any(n.startswith("interest_coverage: operating loss in 2026-09-30")
+                   for n in out["notes"])
+
+    def test_interest_coverage_same_period(self):
+        # latest quarter lacks interest expense: numerator must come from the
+        # same (previous) quarter as the denominator, not the latest one
+        frames = _frames(Q_PERIODS)
+        del frames["income"][_ts(Q_PERIODS[0])]["Interest Expense"]
+        out = F.financial_health("TEST", fetch=_fetch(
+            {"statements_quarterly": frames, "info": {"quoteType": "EQUITY"}}))
+        assert out["interest_coverage"] == pytest.approx(900.0 * 0.30 / 11.0, abs=1e-3)
+
+    def test_interest_coverage_ebit_fallback_noted(self):
+        frames = _frames(Q_PERIODS)
+        for cells in frames["income"].values():
+            del cells["Operating Income"]
+        out = F.financial_health("TEST", fetch=_fetch(
+            {"statements_quarterly": frames, "info": {"quoteType": "EQUITY"}}))
+        assert out["interest_coverage"] == pytest.approx(310.0 / 10.0, abs=1e-3)
+        assert any("used provider EBIT" in n for n in out["notes"])
 
     def test_missing_interest_explained(self):
         frames = _frames(Q_PERIODS)

@@ -3995,7 +3995,8 @@ function coHealthCard(pkg) {
     stat('Quick ratio', h.quick_ratio != null ? fmtNum(Number(h.quick_ratio), 2) : null),
     stat('Debt / equity', h.debt_to_equity != null ? fmtNum(Number(h.debt_to_equity), 2) : null),
     stat('Interest coverage', h.interest_coverage != null ? fmtNum(Number(h.interest_coverage), 2) : null,
-      h.interest_coverage == null ? 'not itemised by provider' : null),
+      h.interest_coverage == null ? 'not available (see notes)'
+        : Number(h.interest_coverage) < 0 ? 'operating loss: interest not covered' : 'operating income ÷ interest'),
     stat('Cash runway', h.cash_runway_quarters != null ? fmtNum(Number(h.cash_runway_quarters), 1) + ' q' : null,
       h.cash_burn_quarterly == null ? null
         : Number(h.cash_burn_quarterly) < 0

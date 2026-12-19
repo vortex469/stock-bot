@@ -199,10 +199,12 @@ financial_health(symbol, frequency="quarterly", fetch=None) -> dict
 #  "cash_and_equivalents", "total_debt", "net_debt",          # latest period
 #  "current_ratio", "quick_ratio",                             # (CA/CL);
 #                                                              # (CA−Inventory)/CL
-#  "debt_to_equity", "interest_coverage",                      # EBIT/interest
-#                                                              # expense where row
-#                                                              # "Interest Expense"
-#                                                              # present & != 0
+#  "debt_to_equity", "interest_coverage",                      # see below
+#  # interest_coverage *amended 2026-12-19*: Operating Income / |Interest
+#  # Expense| from the SAME period (latest with both; provider EBIT only if
+#  # no Operating Income row, noted — Yahoo EBIT folds in non-operating
+#  # gains). Operating loss -> NEGATIVE ratio + note (kept so the rubric
+#  # scores it at its floor); interest 0/absent -> None + note.
 #  "cash_burn_quarterly": float|None,     # mean OCF of last 4 eligible quarters
 #                                          # (negative = burn); None if <4 quarters
 #  "cash_runway_quarters": float|None,    # cash / |burn| when burn < 0, else None
