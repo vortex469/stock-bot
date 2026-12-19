@@ -275,12 +275,12 @@ DCF_DEFAULTS = {"growth_rate": 0.10, "years": 10, "terminal_growth": 0.025,
 
 dcf(symbol, assumptions=None, fetch=None) -> dict
 # assumptions keys: base_fcf, growth_rate, years, terminal_growth,
+#   discount_rate, net_debt, shares  (missing key → DCF_DEFAULTS or derived
+#   from statements/info; derivation labelled in "assumptions_used")
 #   *Amended 2026-12-19 (AAPL):* derived net_debt = latest quarterly balance
 #   sheet (Total Debt, else Long Term + Current Debt, − cash), the same
 #   figure and date as financial_health; Yahoo info totalDebt − totalCash
 #   only when the balance sheet lacks them. Derivation names the date.
-#   discount_rate, net_debt, shares  (missing key → DCF_DEFAULTS or derived
-#   from statements/info; derivation labelled in "assumptions_used")
 # years must be an integer 1–20 (validate_dcf_overrides); invalid assumptions
 #   → ValueError → HTTP 422 on /api/company/{symbol}[/dcf], CLI exit 2, checked
 #   before any provider call. *Amended 2026-12-19 (owner blocker #5); years=0
