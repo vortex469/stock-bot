@@ -312,14 +312,17 @@ def cmd_screen(args) -> int:
 
 def cmd_backtest(args) -> int:
     from . import data as D
-    from .backtest import run_backtest
+    from . import backtest as B
 
     hist = D.fetch_history(args.symbol, "1d", args.period)
-    res = run_backtest(
+    res = B.run_backtest(
         hist["df"], strategy=args.strategy, symbol=args.symbol,
         fast=args.fast, slow=args.slow,
         buy_threshold=args.buy, sell_threshold=args.sell,
-        commission_bps=args.commission_bps, slippage_bps=args.slippage_bps,
+        commission_bps=(B.DEFAULT_COMMISSION_BPS if args.commission_bps is None
+                        else args.commission_bps),
+        slippage_bps=(B.DEFAULT_SLIPPAGE_BPS if args.slippage_bps is None
+                      else args.slippage_bps),
     )
     d = res.__dict__.copy()
     d.pop("equity_curve", None)
@@ -1001,8 +1004,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--slow", type=int, default=200)
     sp.add_argument("--buy", type=float, default=30.0)
     sp.add_argument("--sell", type=float, default=70.0)
-    sp.add_argument("--commission-bps", dest="commission_bps", type=float, default=0.0)
-    sp.add_argument("--slippage-bps", dest="slippage_bps", type=float, default=0.0)
+    sp.add_argument("--commission-bps", dest="commission_bps", type=float, default=None,
+                    help="per-fill commission in bps (default: backtest.DEFAULT_COMMISSION_BPS)")
+    sp.add_argument("--slippage-bps", dest="slippage_bps", type=float, default=None,
+                    help="per-fill slippage in bps (default: backtest.DEFAULT_SLIPPAGE_BPS)")
     sp.set_defaults(fn=cmd_backtest)
 
     sp = sub.add_parser("ta", help="v0.3 technical analysis package (multi-timeframe)")
