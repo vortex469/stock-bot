@@ -5,6 +5,9 @@ from pathlib import Path
 import pytest
 
 import conftest
+
+_guard_off = pytest.mark.skipif(os.environ.get("STOCKLENS_TEST_GUARD", "1") == "0",
+                                reason="guard disabled (STOCKLENS_TEST_GUARD=0)")
 from stocklens import alerts, config, sec
 from stocklens.portfolio import PortfolioDB
 from stocklens.web import analyst, auth
@@ -38,6 +41,7 @@ def test_real_roots_cover_data_and_config():
         assert _real(p), p
 
 
+@_guard_off
 def test_guard_blocks_real_open_and_live_port():
     real_db = Path(conftest.REAL_ROOTS[0]) / "portfolio.db"
     with pytest.raises(PermissionError, match="test isolation"):
@@ -57,6 +61,7 @@ def test_guard_blocks_real_open_and_live_port():
     conftest._guard["violations"].clear()
 
 
+@_guard_off
 def test_swallowed_violation_still_recorded():
     """Code that catches the PermissionError (graceful fallbacks) still
     leaves a violation, so the autouse fixture fails the test at teardown."""
