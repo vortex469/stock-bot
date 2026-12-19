@@ -77,7 +77,7 @@ clients as a generic 503, never echoed.
 | `#/market` | Watchlist quotes with staleness badges, monitor status, Quick Quote (per-feed) |
 | `#/chart` | Plotly candlesticks + SMA/EMA/BB/VWAP overlays, RSI/MACD/stochastic/volume panes |
 | `#/analyze` | Indicators, support/resistance, divergences, patterns, scenario outlook |
-| `#/portfolio` | Positions, totals, transactions (newest first; inline Edit, Delete with confirm, Undo in the toast and under "Recent changes"), CSV import |
+| `#/portfolio` | Positions, totals, transactions (newest first; inline Edit, Delete with confirm, Undo in the toast and under "Recent changes"), CSV import (StockLens CSV, Schwab Positions, Schwab Transactions: Preview table of what is added/skipped and why, then Confirm; each import undoable as one batch) |
 | `#/dividends` | Distribution history + projected income (an estimate, never a forecast) |
 | `#/screen` | Rule-based screener over the watchlist |
 | `#/options` | Chain analytics: greeks, IV, PCR, expected move, ITM probabilities, liquidity warnings |
@@ -131,7 +131,11 @@ wide spreads / zero activity / stale quotes per contract.
    undone; changes that would break a later transaction are refused (HTTP 409).
    Routes: `GET /api/portfolio/transactions`, `PUT|DELETE
    /api/portfolio/transactions/{id}`, `GET /api/portfolio/audit`,
-   `POST /api/portfolio/audit/{audit_id}/undo`.
+   `POST /api/portfolio/audit/{audit_id}/undo`. Imports: `POST
+   /api/portfolio/import/preview` (dry run, returns a digest), `POST
+   /api/portfolio/import` (requires that digest; 409 if the outcome
+   changed), `GET /api/portfolio/import/batches`, `POST
+   /api/portfolio/import/batches/{batch_id}/undo`.
 
 ## Tests
 

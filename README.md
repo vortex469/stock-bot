@@ -83,7 +83,21 @@ $VENV -m stocklens portfolio edit --id 7 --price 34.01 --note "broker fix"
 $VENV -m stocklens portfolio delete --id 7 --yes              # without --yes: shows the row, exit 2
 $VENV -m stocklens portfolio history                           # audit log (newest first)
 $VENV -m stocklens portfolio undo --audit-id 3
+$VENV -m stocklens portfolio import --file export.csv --opening-date 2026-12-19 --dry-run
+$VENV -m stocklens portfolio import --file export.csv --opening-date 2026-12-19
+$VENV -m stocklens portfolio imports                           # import batches
+$VENV -m stocklens portfolio undo-import --batch-id 1a2b3c4d5e6f
 ```
+
+Imports detect the format: StockLens CSV
+(`date,symbol,tx_type,quantity,price,amount,fees,note,dist_type`), a Schwab
+**Positions** export (one opening BUY per holding at cost basis / quantity on
+the `--opening-date` you choose; cash, money-market, totals and option rows
+skipped, symbols already held skipped) or a Schwab **Transactions** export
+(Buy, Sell, Reinvest Shares, Qualified / Non-Qualified / Cash Dividend,
+Return Of Capital; anything else is listed as unmapped, never guessed). Each
+import is one audited batch that can be undone as a whole. The account name
+and number in a Schwab export are never stored.
 
 Every edit/delete keeps the previous row in the `transaction_audit` table
 (schema v1, `PRAGMA user_version = 1`) and can be undone once. A change that

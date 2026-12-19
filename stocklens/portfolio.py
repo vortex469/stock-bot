@@ -1183,4 +1183,7 @@ class PortfolioDB:
         new_id = self._audit(conn, tx_id, "UNDO", cur, None, linked, source)
         conn.execute("UPDATE transaction_audit SET undone_by=? WHERE audit_id=?",
                      (new_id, entry["audit_id"]))
+        if entry.get("batch_id"):
+            conn.execute("UPDATE transaction_audit SET batch_id=? WHERE audit_id=?",
+                         (entry["batch_id"], new_id))
         return new_id

@@ -1736,12 +1736,13 @@ VIEWS.portfolio = {
     async function load() {
       host.innerHTML = '';
       host.appendChild(spinner('Loading portfolio…'));
-      let p, txs = [], audit = [];
+      let p, txs = [], audit = [], batches = [];
       try {
-        [p, txs, audit] = await Promise.all([
+        [p, txs, audit, batches] = await Promise.all([
           api('/portfolio'),
           api('/portfolio/transactions').then((r) => r.transactions || []),
           api('/portfolio/audit?limit=10').then((r) => r.audit || []),
+          api('/portfolio/import/batches').then((r) => (r.batches || []).slice(0, 5)),
         ]);
       }
       catch (e) {
@@ -1794,7 +1795,7 @@ VIEWS.portfolio = {
       /* transactions: newest first, inline edit, delete with confirm */
       host.appendChild(el('div', { class: 'section-title' }, 'Transactions (' + txs.length + ')'));
       host.appendChild(txTable(txs, load));
-      if (audit.length) host.appendChild(auditList(audit, load));
+      if (audit.length || batches.length) host.appendChild(auditList(audit, batches, load));
 
       /* add transaction */
       host.appendChild(el('div', { class: 'section-title' }, 'Add transaction'));
@@ -1953,9 +1954,25 @@ VIEWS.portfolio = {
     }
 
     /* Recent audited changes with Undo (each change can be undone once). */
-    function auditList(audit, onDone) {
-      const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Recent changes (' + audit.length + ')'));
-      const rows = audit.map((a) => {
+    function auditList(audit, importBatches, onDone) {
+      // imports show as one row each (from importBatches); their per-row
+      // INSERT entries and the UNDO entries of an import undo are folded in
+      const items = audit.filter((a) => !a.batch_id).concat((importBatches || []).map((b) => (
+        { batch: b, changed_at: b.created_at })));
+      items.sort((x, y) => String(y.changed_at).localeCompare(String(x.changed_at)));
+      const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Recent changes (' + items.length + ')'));
+      const rows = items.map((a) => {
+        if (a.batch) {
+          const b = a.batch;
+          return [
+            String(b.created_at || '').replace('T', ' ').replace(/\+00:00$/, ' UTC'),
+            'import ' + b.batch_id,
+            'imported ' + b.rows_added + ' transaction' + (b.rows_added === 1 ? '' : 's') + ' (' + String(b.format || '').replace(/_/g, ' ') + ')',
+            b.source || null,
+            b.undone_at ? el('span', { class: 'dim' }, 'undone')
+              : el('button', { class: 'btn btn-sm', type: 'button', onclick: () => undoImport(b.batch_id, onDone) }, 'Undo import'),
+          ];
+        }
         const row = a.after || a.before || {};
         const what = a.action === 'DELETE' ? 'deleted ' + txSummary(a.before)
           : a.action === 'UPDATE' ? 'edited → ' + txSummary(a.after)
@@ -1973,42 +1990,105 @@ VIEWS.portfolio = {
       return box;
     }
 
+    /* Import: Preview (dry run) -> Confirm (one audited batch) -> Undo. */
+    async function undoImport(batchId, onDone) {
+      try {
+        const r = await api('/portfolio/import/batches/' + encodeURIComponent(batchId) + '/undo', { method: 'POST' });
+        toast('Import undone (' + r.removed + ' transaction' + (r.removed === 1 ? '' : 's') + ' removed)', 'success');
+        onDone();
+      } catch (err) {
+        if (!err.auth) toast('Undo import failed: ' + err.message, 'error');
+      }
+    }
+
+    function importPreviewTable(rows) {
+      const stCls = { add: 'pos', skip: 'dim', error: 'neg' };
+      const stLabel = { add: 'Add', skip: 'Skip', error: 'Error' };
+      return table(
+        [{ label: 'Line', num: true }, { label: 'Source' }, { label: 'Symbol' }, { label: 'Type' },
+          { label: 'Qty', num: true }, { label: 'Price', num: true }, { label: 'Cash', num: true },
+          { label: 'Date' }, { label: 'Status' }, { label: 'Reason' }],
+        rows.map((r) => [
+          r.line != null ? String(r.line) : null, r.source_action || null,
+          r.symbol ? el('span', { class: 'sym' }, r.symbol) : null, r.tx_type || null,
+          r.quantity != null ? fmtNum(r.quantity, 4).replace(/\.?0+$/, '') : null,
+          r.price != null ? fmtUsd(r.price) : null, r.cash != null ? fmtUsd(r.cash) : null,
+          r.date || null, el('span', { class: stCls[r.status] || '' }, stLabel[r.status] || r.status),
+          r.reason || null,
+        ]));
+    }
+
     function importCard(onDone) {
       const fileIn = el('input', { type: 'file', accept: '.csv,text/csv', class: 'input', style: 'padding:6px' });
+      const dateIn = el('input', { type: 'date', class: 'input', max: todayISO(), title: 'Date for the opening BUYs (Schwab Positions export only)' });
       const out = el('div');
-      return el('div', { class: 'card' },
-        el('div', { class: 'info-banner' }, 'Expected CSV columns: date,symbol,tx_type,quantity,price,fees,note'),
-        el('div', { class: 'form-row' }, fileIn,
-          el('button', {
-            class: 'btn', type: 'button',
-            onclick: async (e) => {
-              const btn = e.currentTarget;
-              const f = fileIn.files && fileIn.files[0];
-              if (!f) { toast('Choose a CSV file first', 'warn'); return; }
-              btn.disabled = true;
+      const form = () => {
+        const fd = new FormData();
+        fd.append('file', fileIn.files[0]);
+        fd.append('opening_date', dateIn.value || '');
+        return fd;
+      };
+      async function preview(btn) {
+        const f = fileIn.files && fileIn.files[0];
+        if (!f) { toast('Choose a CSV file first', 'warn'); return; }
+        btn.disabled = true;
+        out.innerHTML = '';
+        out.appendChild(spinner('Reading file…'));
+        try {
+          const p = await api('/portfolio/import/preview', { method: 'POST', body: form() });
+          out.innerHTML = '';
+          if (p.needs_opening_date) {
+            if (p.as_of && !dateIn.value) dateIn.value = p.as_of;
+            out.appendChild(el('div', { class: 'warn-banner' },
+              p.format_label + (p.as_of ? ' (as of ' + p.as_of + ')' : '') +
+              ': choose the opening date for the opening BUYs, then Preview again.' +
+              (p.as_of ? ' The export date is filled in.' : '')));
+            dateIn.focus && dateIn.focus();
+            return;
+          }
+          out.appendChild(el('div', { class: 'co-note' },
+            el('b', {}, p.format_label), (p.as_of ? ' · as of ' + p.as_of : '') +
+            ' · ' + p.added + ' to add · ' + p.skipped + ' skipped' + (p.errors ? ' · ' + p.errors + ' error' + (p.errors === 1 ? '' : 's') : '')));
+          if (p.unmapped && p.unmapped.length) {
+            out.appendChild(el('div', { class: 'warn-banner' },
+              el('b', {}, 'Not imported (unmapped actions): '),
+              p.unmapped.map((u) => u.action + ' ×' + u.count + ' (line' + (u.lines.length === 1 ? ' ' : 's ') + u.lines.join(', ') + ')').join('; ')));
+          }
+          out.appendChild(importPreviewTable(p.rows || []));
+          const confirmBtn = el('button', { class: 'btn btn-primary', type: 'button', disabled: !p.added },
+            p.added ? 'Confirm import (' + p.added + ')' : 'Nothing to import');
+          confirmBtn.addEventListener('click', async () => {
+            confirmBtn.disabled = true;
+            try {
+              const fd = form();
+              fd.append('digest', p.digest);
+              const r = await api('/portfolio/import', { method: 'POST', body: fd });
               out.innerHTML = '';
-              out.appendChild(spinner('Importing…'));
-              try {
-                const fd = new FormData();
-                fd.append('file', f);
-                const r = await api('/portfolio/import', { method: 'POST', body: fd });
-                out.innerHTML = '';
-                toast('Imported ' + (r.imported != null ? r.imported : '?') + ', skipped ' + (r.skipped != null ? r.skipped : '?'), 'success');
-                if (Array.isArray(r.errors) && r.errors.length) {
-                  out.appendChild(el('div', { class: 'warn-banner' },
-                    el('b', {}, r.errors.length + ' row error(s):'),
-                    el('div', { style: 'margin-top:6px' }, ...r.errors.slice(0, 20).map((x) => el('div', {}, String(x))))));
-                }
-                onDone();
-              } catch (err) {
-                out.innerHTML = '';
-                if (!err.auth) {
-                  out.appendChild(el('div', { class: 'error-banner' }, 'Import failed: ' + err.message));
-                  toast('Import failed: ' + err.message, 'error');
-                }
-              } finally { btn.disabled = false; }
-            },
-          }, 'Import CSV')),
+              fileIn.value = '';
+              toastAction('Imported ' + r.added + ' transaction' + (r.added === 1 ? '' : 's'), 'success',
+                'Undo import', () => undoImport(r.batch_id, onDone));
+              onDone();
+            } catch (err) {
+              confirmBtn.disabled = false;
+              if (!err.auth) toast('Import failed: ' + err.message, 'error');
+            }
+          });
+          out.appendChild(el('div', { class: 'form-row', style: 'margin-top:10px' }, confirmBtn,
+            el('button', { class: 'btn', type: 'button', onclick: () => { out.innerHTML = ''; } }, 'Cancel')));
+        } catch (err) {
+          out.innerHTML = '';
+          if (!err.auth) out.appendChild(el('div', { class: 'error-banner' }, 'Preview failed: ' + err.message));
+        } finally { btn.disabled = false; }
+      }
+      return el('div', { class: 'card' },
+        el('div', { class: 'info-banner' },
+          el('div', {}, el('b', {}, 'Accepted files'), ' (detected automatically; nothing is written until you confirm the preview):'),
+          el('div', {}, 'StockLens CSV: date, symbol, tx_type, quantity, price, amount, fees, note, dist_type'),
+          el('div', {}, 'Schwab Positions export: Symbol, Description, Qty (Quantity), Price, Cost Basis, Asset Type. One opening BUY per holding at cost basis, on the opening date you choose.'),
+          el('div', {}, 'Schwab Transactions export: Date, Action, Symbol, Description, Quantity, Price, Fees & Comm, Amount')),
+        el('div', { class: 'form-row' }, fileIn,
+          el('label', { class: 'dim', style: 'display:flex;gap:6px;align-items:center' }, 'Opening date', dateIn),
+          el('button', { class: 'btn', type: 'button', onclick: (e) => preview(e.currentTarget) }, 'Preview')),
         out);
     }
 

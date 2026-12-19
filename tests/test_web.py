@@ -974,7 +974,14 @@ def test_portfolio_transactions_ui_wiring():
     assert "method: 'PUT'" in view and "method: 'DELETE'" in view
     assert "'/portfolio/audit/' + auditId + '/undo'" in view
     assert "if (!confirm('Delete transaction #'" in view
-    assert view.count("toastAction(") == 2          # after edit and after delete
+    assert view.count("toastAction(") == 3          # after edit, delete and import
+    # import: preview first, confirm sends the preview digest, undo per batch
+    assert "api('/portfolio/import/preview'" in view
+    assert "fd.append('digest', p.digest)" in view
+    assert "'/portfolio/import/batches/' + encodeURIComponent(batchId) + '/undo'" in view
+    assert "Expected CSV columns: date,symbol,tx_type,quantity,price,fees,note" not in view
+    for col in ("Qty (Quantity)", "Cost Basis", "Fees & Comm", "dist_type"):
+        assert col in view
     # a dividend edit sends date + note only
     assert "const body = { date: dateIn.value, note: noteIn.value };\n          if (!isDiv)" in view
 
