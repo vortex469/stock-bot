@@ -3967,8 +3967,8 @@ function coHealthCard(pkg) {
   const h = pkg.health;
   if (!h) return coCard('Financial health', emptyTable('health block unavailable'));
   const grid = coStats([
-    stat('Total cash', h.total_cash != null ? fmtCompact(Number(h.total_cash)) : null,
-      h.cash != null ? 'cash ' + fmtCompact(Number(h.cash)) : null),
+    stat('Cash & equivalents', h.cash_and_equivalents != null ? fmtCompact(Number(h.cash_and_equivalents)) : null,
+      h.as_of_period ? 'as of ' + h.as_of_period : null),
     stat('Total debt', h.total_debt != null ? fmtCompact(Number(h.total_debt)) : null),
     stat('Net debt', h.net_debt != null ? fmtCompact(Number(h.net_debt)) : null,
       h.net_debt != null && Number(h.net_debt) < 0 ? 'net cash' : null),
@@ -3978,9 +3978,10 @@ function coHealthCard(pkg) {
     stat('Interest coverage', h.interest_coverage != null ? fmtNum(Number(h.interest_coverage), 2) : null,
       h.interest_coverage == null ? 'not itemised by provider' : null),
     stat('Cash runway', h.cash_runway_quarters != null ? fmtNum(Number(h.cash_runway_quarters), 1) + ' q' : null,
-      h.burn_rate != null ? 'burn ' + fmtCompact(Number(h.burn_rate)) + '/q' : null),
-    stat('ROE', h.roe != null ? fmtNum(Number(h.roe) * 100, 1) + '%' : null),
-    stat('ROA', h.roa != null ? fmtNum(Number(h.roa) * 100, 1) + '%' : null),
+      h.cash_burn_quarterly == null ? null
+        : Number(h.cash_burn_quarterly) < 0
+          ? 'burn ' + fmtCompact(Math.abs(Number(h.cash_burn_quarterly))) + '/q (avg OCF, 4q)'
+          : 'no burn: OCF +' + fmtCompact(Number(h.cash_burn_quarterly)) + '/q'),
     stat('Share dilution YoY', h.dilution_pct_yoy != null ? fmtNum(Number(h.dilution_pct_yoy), 2) + '%' : null,
       h.dilution_pct_yoy != null && Number(h.dilution_pct_yoy) > 0 ? 'share count rising' : null),
   ]);

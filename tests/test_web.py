@@ -543,3 +543,19 @@ def test_v05_views_clear_router_loading_placeholder(view):
     body = _view_render_body(_app_js(), view)
     first_append = body.index("c.appendChild")
     assert "c.innerHTML = ''" in body[:first_append]
+
+
+def test_health_card_reads_only_real_health_fields():
+    # regression: tiles read h.total_cash / h.cash / h.burn_rate / h.roe /
+    # h.roa, none of which financial_health returns, so they always showed
+    # "—" even when the data existed (e.g. LUNR cash $463.8M)
+    import re
+    from stocklens import fundamentals as F
+    js = _app_js()
+    start = js.index("function coHealthCard(pkg)")
+    body = js[start:js.index("\nfunction ", start + 10)]
+    used = set(re.findall(r"\bh\.([a-z_]+)", body))
+    real = set(F.financial_health("TEST", fetch=lambda s: {}))
+    assert used, "no h.<field> references found"
+    assert used <= real, f"health card reads unknown fields: {sorted(used - real)}"
+    assert "cash_and_equivalents" in used
