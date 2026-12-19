@@ -31,6 +31,31 @@ Every number produced by stocklens carries one of three provenance labels:
   otherwise reported unavailable. Forward yield is computed only from
   recorded/known data and labeled as such.
 
+## Fundamental research (v0.5)
+
+The `company` package draws on two provider families; every section carries
+`source`, `as_of` and per-section `errors`/`notes`:
+
+- **Yahoo Finance via yfinance** — quote/reference data, key statistics,
+  financial-data summary, earnings history/estimates, dividend history,
+  institutional-holder summary. Delayed like all Yahoo data (≤ 15 min);
+  missing fields stay `None`/`null`, never zero.
+- **SEC EDGAR (official)** — filings list, XBRL company facts, insider
+  transactions (Form 4), institutional ownership (13F aggregates where
+  available), offerings, and 10-K/10-Q risk-factor diffs. Ticker→CIK cache
+  refreshed weekly; 10 req/s politeness delay.
+
+Instrument classification drives section availability: **equities** get the
+full package; **ETFs/funds** skip statement- and earnings-derived sections
+per contract §1.1 (they report dividends, distributions and total-return
+proxies instead — the payload states the skip explicitly).
+
+The composer is fully injectable for offline testing: passing a `fetch`
+callable replaces every Yahoo-backed loader (including the nested
+institutional-holder lookup inside filing intelligence), so unit tests never
+touch the network. A regression test (`test_institutional_fetch_seam_threaded`)
+pins this behaviour.
+
 ## Portfolio database
 
 `data/portfolio.db` (SQLite). Transactions support fractional shares

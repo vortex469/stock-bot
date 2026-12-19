@@ -1,0 +1,377 @@
+"""Contract §4 acceptance tests for the stocklens.company composer (v0.5.0).
+
+All offline: every research module is monkeypatched with deterministic stubs.
+"""
+import json
+
+import pytest
+
+import stocklens.company as company
+from stocklens import (earnings_div, fundamental_score, fundamentals,
+                       sec_intel, valuation)
+
+PKG_KEYS = {"symbol", "name", "quote_type", "generated_at_utc", "as_of",
+            "source", "profile", "statements", "health", "valuation", "dcf",
+            "scenarios", "sec", "earnings", "dividends", "score", "errors",
+            "notes"}
+
+
+def _stmt_block():
+    return {"income": {"revenue": {"2025-09-30": 100.0}},
+            "derived": {"revenue_growth": {"2025-09-30": 5.0}},
+            "source": "yahoo", "errors": [], "notes": []}
+
+
+def _health_block():
+    return {"profitability_trends": {"net_margin": {"2025-09-30": 22.0}},
+            "source": "yahoo", "errors": [], "notes": []}
+
+
+def _val_block(spot=100.0):
+    return {"spot": spot, "pe": 25.0, "ps": 5.0, "pb": 8.0,
+            "fcf_yield": 0.03, "source": "yahoo", "errors": [], "notes": []}
+
+
+def _sec_block():
+    return {"symbol": "TEST", "as_of": "2026-01-01",
+            "filing_intelligence": None, "insiders": None,
+            "institutional": None, "offerings": None,
+            "errors": [], "notes": []}
+
+
+def _earnings_block():
+    return {"calendar": [], "surprises": [], "source": "yahoo",
+            "errors": [], "notes": []}
+
+
+def _div_block():
+    return {"annual_totals": {"2025": 4.0}, "variable_distributions": False,
+            "distributions": [{"amount": 1.0}, {"amount": 1.0},
+                              {"amount": 1.0}, {"amount": 1.0}],
+            "source": "yahoo", "errors": [], "notes": []}
+
+
+def _score_block(total=71.5):
+    return {"total": total, "components": {}, "weights_used": {},
+            "missing": [], "rubric_version": "v0.5",
+            "errors": [], "notes": []}
+
+
+@pytest.fixture
+def stubs(monkeypatch):
+    """Deterministic stubs for every module call company.py makes."""
+    seen = {"classify": [], "statements": [], "sec_as_of": [],
+            "score_company": [], "score_etf": [], "inst_fetch": [],
+            "filing_fetch": []}
+
+    def classify(sym, fetch=None):
+        seen["classify"].append(sym)
+        return {"quote_type": "equity", "category": None, "source": "yahoo"}
+
+    def research(sym, fetch=None):
+        return {"name": "Test Co", "source": "yahoo", "errors": [],
+                "notes": []}
+
+    def statements(sym, frequency=None, fetch=None):
+        seen["statements"].append(frequency)
+        return _stmt_block()
+
+    def health(sym, fetch=None):
+        return _health_block()
+
+    def multiples(sym, fetch=None):
+        return _val_block()
+
+    def dcf(sym, assumptions=None, fetch=None):
+        return {"per_share": 120.0, "source": "yahoo", "errors": [],
+                "notes": []}
+
+    def scenarios(sym, fetch=None):
+        return {"bullish": {}, "neutral": {}, "bearish": {},
+                "errors": [], "notes": []}
+
+    def filing_intel(sym, as_of=None, fetch=None):
+        seen["sec_as_of"].append(as_of)
+        seen["filing_fetch"].append(fetch)
+        return {"filings": [], "errors": [], "notes": []}
+
+    def insiders(sym, as_of=None):
+        seen["sec_as_of"].append(as_of)
+        return {"transactions": [], "errors": [], "notes": []}
+
+    def institutional(sym, fetch=None):
+        seen["inst_fetch"].append(fetch)
+        return {"holders": [], "errors": [], "notes": []}
+
+    def offerings(sym, as_of=None):
+        seen["sec_as_of"].append(as_of)
+        return {"events": [], "errors": [], "notes": []}
+
+    def risk_diff(sym):
+        return {"added": [], "removed": [], "errors": [], "notes": []}
+
+    def guidance(sym, as_of=None):
+        seen["sec_as_of"].append(as_of)
+        return {"candidates": [], "errors": [], "notes": []}
+
+    def earnings_intel(sym, fetch=None):
+        return _earnings_block()
+
+    def dividend_intel(sym, fetch=None):
+        return _div_block()
+
+    def score_company(**kw):
+        seen["score_company"].append(kw)
+        return _score_block()
+
+    def score_etf(**kw):
+        seen["score_etf"].append(kw)
+        return _score_block(total=55.0)
+
+    monkeypatch.setattr(fundamentals, "classify_instrument", classify)
+    monkeypatch.setattr(fundamentals, "company_research", research)
+    monkeypatch.setattr(fundamentals, "financial_statements", statements)
+    monkeypatch.setattr(fundamentals, "financial_health", health)
+    monkeypatch.setattr(valuation, "multiples", multiples)
+    monkeypatch.setattr(valuation, "dcf", dcf)
+    monkeypatch.setattr(valuation, "scenarios", scenarios)
+    monkeypatch.setattr(sec_intel, "filing_intelligence", filing_intel)
+    monkeypatch.setattr(sec_intel, "insider_transactions", insiders)
+    monkeypatch.setattr(sec_intel, "institutional_ownership", institutional)
+    monkeypatch.setattr(sec_intel, "offerings_and_dilution", offerings)
+    monkeypatch.setattr(sec_intel, "risk_factor_diff", risk_diff)
+    monkeypatch.setattr(sec_intel, "guidance_candidates", guidance)
+    monkeypatch.setattr(earnings_div, "earnings_intelligence", earnings_intel)
+    monkeypatch.setattr(earnings_div, "dividend_intelligence", dividend_intel)
+    monkeypatch.setattr(fundamental_score, "score_company", score_company)
+    monkeypatch.setattr(fundamental_score, "score_etf", score_etf)
+    return seen
+
+
+# -- symbol validation -------------------------------------------------------- #
+
+@pytest.mark.parametrize("bad", ["", "  ", "..", "a" * 13, "BRK.B x",
+                                 "AAPL;rm", "LUN R", None])
+def test_invalid_symbols_raise(bad):
+    with pytest.raises(ValueError):
+        company.company_package(bad)
+
+
+def test_symbol_normalized_to_upper(stubs):
+    pkg = company.company_package("aapl", sections=("valuation",))
+    assert pkg["symbol"] == "AAPL"
+
+
+# -- section filtering --------------------------------------------------------- #
+
+def test_unknown_section_raises(stubs):
+    with pytest.raises(ValueError):
+        company.company_package("TEST", sections=("statements", "bogus"))
+
+
+def test_section_filtering_limits_work(stubs):
+    pkg = company.company_package("TEST", sections=("statements",))
+    assert pkg["statements"] is not None
+    assert pkg["valuation"] is None
+    assert pkg["profile"] is None
+    assert pkg["sec"] is None
+    assert pkg["earnings"] is None
+    assert pkg["dividends"] is None
+    assert pkg["score"] is None
+    # classification always runs (drives methodology)
+    assert pkg["quote_type"] == "equity"
+
+
+def test_sec_deep_adds_risk_diff(stubs, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sec_intel, "risk_factor_diff",
+                        lambda sym: calls.append(sym) or {"errors": [],
+                                                          "notes": []})
+    company.company_package("TEST", sections=("sec",))
+    assert calls == []          # deep off by default
+    company.company_package("TEST", sections=("sec", "sec-deep"))
+    assert calls == ["TEST"]    # deep on with sec-deep
+
+
+def test_institutional_fetch_seam_threaded(stubs):
+    """Hermeticity regression (contract §1.1 injectability): the composer's
+    injected fetch must reach every Yahoo-backed sec_intel entry point —
+    institutional_ownership directly AND filing_intelligence's nested
+    institutional block. Previously both were called without the seam, so
+    the Yahoo holders loader ran live network calls even in offline
+    compositions."""
+    sentinel = lambda sym: {}  # noqa: E731
+
+    company.company_package("TEST", sections=("sec",), fetch=sentinel)
+    assert stubs["inst_fetch"] == [sentinel]
+    assert stubs["filing_fetch"] == [sentinel]
+
+    # Default (production) path: fetch stays None → module default loader.
+    company.company_package("TEST", sections=("sec",))
+    assert stubs["inst_fetch"][-1] is None
+    assert stubs["filing_fetch"][-1] is None
+
+
+# -- package shape -------------------------------------------------------------- #
+
+def test_frozen_package_keys(stubs):
+    pkg = company.company_package("TEST")
+    assert set(pkg) == PKG_KEYS
+    assert pkg["source"] == "yahoo+sec_edgar"
+    assert pkg["name"] == "Test Co"          # from profile
+    assert pkg["as_of"] == pkg["generated_at_utc"]
+
+
+def test_package_json_serializable(stubs):
+    pkg = company.company_package("TEST")
+    json.dumps(pkg)  # must not raise (v0.4 Timestamp lesson)
+
+
+def test_name_falls_back_to_symbol(stubs, monkeypatch):
+    monkeypatch.setattr(fundamentals, "company_research",
+                        lambda sym, fetch=None: {"source": "yahoo",
+                                                 "errors": [], "notes": []})
+    pkg = company.company_package("TEST", sections=("research",))
+    assert pkg["name"] == "TEST"
+
+
+# -- degradation (R3: never fatal, never fabricated) ---------------------------- #
+
+def test_module_failure_degrades_with_prefixed_error(stubs, monkeypatch):
+    def boom(sym, frequency=None, fetch=None):
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(fundamentals, "financial_statements", boom)
+    pkg = company.company_package("TEST", sections=("statements",))
+    assert pkg["statements"] == {"annual": None, "quarterly": None,
+                                 "ttm": None}
+    assert any(e.startswith("statements.annual: RuntimeError")
+               for e in pkg["errors"])
+
+
+def test_classification_failure_defaults_unknown(stubs, monkeypatch):
+    def boom(sym, fetch=None):
+        raise ValueError("bad ticker data")
+
+    monkeypatch.setattr(fundamentals, "classify_instrument", boom)
+    pkg = company.company_package("TEST", sections=("valuation",))
+    assert pkg["quote_type"] == "unknown"
+    assert any(e.startswith("classify:") for e in pkg["errors"])
+
+
+def test_errors_notes_aggregated_with_section_prefix(stubs, monkeypatch):
+    def research(sym, fetch=None):
+        return {"source": "yahoo", "errors": ["rate limited"],
+                "notes": ["partial data"]}
+
+    monkeypatch.setattr(fundamentals, "company_research", research)
+    pkg = company.company_package("TEST", sections=("research",))
+    assert "research: rate limited" in pkg["errors"]
+    assert "research: partial data" in pkg["notes"]
+
+
+# -- score routing (contract §3.5 methodologies) -------------------------------- #
+
+def test_score_routes_equity_to_score_company(stubs):
+    company.company_package("TEST", sections=("score",))
+    assert len(stubs["score_company"]) == 1
+    kw = stubs["score_company"][0]
+    assert set(kw) == {"statements", "health", "valuation", "sec",
+                       "dividends"}
+    assert stubs["score_etf"] == []
+
+
+def test_score_routes_etf_to_score_etf(stubs, monkeypatch):
+    monkeypatch.setattr(
+        fundamentals, "classify_instrument",
+        lambda sym, fetch=None: {"quote_type": "etf", "category":
+                                 "Large Value", "source": "yahoo"})
+    company.company_package("TEST", sections=("score",))
+    assert len(stubs["score_etf"]) == 1
+    kw = stubs["score_etf"][0]
+    assert set(kw) == {"dividends", "research", "price_history"}
+    assert stubs["score_company"] == []
+
+
+def test_score_failure_degrades(stubs, monkeypatch):
+    monkeypatch.setattr(fundamental_score, "score_company",
+                        lambda **kw: (_ for _ in ()).throw(ValueError("x")))
+    pkg = company.company_package("TEST", sections=("score",))
+    assert pkg["score"] is None
+    assert any(e.startswith("score:") for e in pkg["errors"])
+
+
+# -- as_of threading (R5) -------------------------------------------------------- #
+
+def test_as_of_threaded_into_sec_calls(stubs):
+    company.company_package("TEST", sections=("sec", "earnings"),
+                            as_of="2026-06-01")
+    assert stubs["sec_as_of"]  # some calls recorded
+    assert all(a == "2026-06-01" for a in stubs["sec_as_of"])
+
+
+# -- compare_symbols (contract §4) ------------------------------------------------ #
+
+def test_compare_validation():
+    with pytest.raises(ValueError):
+        company.compare_symbols(["AAPL"])
+    with pytest.raises(ValueError):
+        company.compare_symbols(["AAPL", "MSFT", "VTI", "SCHD", "YMAX"])
+    with pytest.raises(ValueError):
+        company.compare_symbols("AAPL,MSFT")          # not a list
+    with pytest.raises(ValueError):
+        company.compare_symbols(["AAPL", "AAPL"])     # dedup -> 1
+
+
+def test_compare_row_math(stubs, monkeypatch):
+    def fake_package(sym, sections=None, fetch=None):
+        if sym == "BAD":
+            raise ValueError("no data for BAD")
+        return {"symbol": sym, "quote_type": "equity",
+                "score": _score_block(71.5), "valuation": _val_block(100.0),
+                "statements": {"annual": _stmt_block()},
+                "health": _health_block(), "dividends": _div_block(),
+                "errors": [], "notes": []}
+
+    monkeypatch.setattr(company, "company_package", fake_package)
+    out = company.compare_symbols(["AAPL", "BAD"])
+    assert out["symbols"] == ["AAPL", "BAD"]
+    good, bad = out["rows"]
+    assert good["pe"] == 25.0 and good["score_total"] == 71.5
+    assert good["revenue_growth"] == 5.0
+    assert good["net_margin"] == 22.0
+    assert good["dividend_yield"] == 4.0        # 4.0 / 100.0 * 100
+    assert good["distribution_stability"] is True
+    # one bad symbol -> all-None row, prefixed error, no fabrication
+    assert all(bad[k] is None for k in ("pe", "ps", "pb", "fcf_yield",
+                                        "revenue_growth", "net_margin",
+                                        "dividend_yield", "score_total"))
+    assert any(e.startswith("BAD:") for e in out["errors"])
+
+
+def test_compare_dividend_yield_trailing4_fallback(stubs, monkeypatch):
+    def fake_package(sym, sections=None, fetch=None):
+        div = {"variable_distributions": True,
+               "distributions": [{"amount": 1.0}] * 5,
+               "errors": [], "notes": []}
+        return {"symbol": sym, "quote_type": "etf", "score": None,
+                "valuation": _val_block(50.0), "statements": None,
+                "health": None, "dividends": div, "errors": [], "notes": []}
+
+    monkeypatch.setattr(company, "company_package", fake_package)
+    out = company.compare_symbols(["A1", "A2"])
+    row = out["rows"][0]
+    # trailing-4 sum = 4.0; 4.0 / 50.0 * 100 = 8.0
+    assert row["dividend_yield"] == 8.0
+    assert row["distribution_stability"] is False   # variable -> unstable
+    assert any("trailing_4_distributions" in n for n in out["notes"])
+
+
+# -- _latest helper ---------------------------------------------------------------- #
+
+def test_latest_picks_latest_finite_numeric():
+    assert company._latest({"a": None, "b": 1.0, "c": 2.0,
+                            "d": float("nan"), "e": True}) == 2.0
+    assert company._latest({}) is None
+    assert company._latest(None) is None
+    assert company._latest({"x": float("inf")}) is None

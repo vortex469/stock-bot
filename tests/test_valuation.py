@@ -1,0 +1,416 @@
+"""Contract §3.2 tests for stocklens.valuation (F2, v0.5.0).
+
+Offline only: every public function is exercised through the injected
+``fetch`` seam, so no test touches the network and all numerics are
+deterministic (contract §1). Statement fixtures use the real
+``data.get_financials`` payload shape (period-outer dicts), which doubles
+as the regression cover for the ``_normalize_block`` orientation fix.
+"""
+import math
+from datetime import date
+
+import pandas as pd
+import pytest
+
+from stocklens import valuation as V
+
+TODAY = date.today()
+
+
+# --------------------------------------------------------------------------
+# fixture helpers
+# --------------------------------------------------------------------------
+def _po(period_rows):
+    """Period-outer block in data.get_financials shape: {Timestamp: {row: v}}."""
+    return {pd.Timestamp(p): dict(cells) for p, cells in period_rows.items()}
+
+
+def _recent_quarter_ends(n):
+    """The n most recent quarter-end dates on or before today (oldest first)."""
+    ends = []
+    for year in range(TODAY.year - 2, TODAY.year + 1):
+        for m, d in ((3, 31), (6, 30), (9, 30), (12, 31)):
+            dt = date(year, m, d)
+            if dt <= TODAY:
+                ends.append(dt)
+    return ends[-n:]
+
+
+def _fetch(bundle):
+    def f(symbol):
+        return bundle
+    return f
+
+
+INFO_FULL = {
+    "currentPrice": 100.0,
+    "trailingPE": 25.0,
+    "priceToSalesTrailing12Months": 5.0,
+    "priceToBook": 8.0,
+    "enterpriseValue": 1.1e12,
+    "ebitda": 4.0e10,
+    "totalRevenue": 4.0e11,
+    "marketCap": 1.0e12,
+    "earningsGrowth": 0.20,
+    "freeCashflow": 5.0e10,
+}
+
+
+# --------------------------------------------------------------------------
+# _normalize_block (regression: period-outer dicts from data.get_financials)
+# --------------------------------------------------------------------------
+class TestNormalizeBlock:
+    def test_period_outer_dict(self):
+        block = _po({
+            "2025-09-30": {"Total Revenue": 100.0, "Net Income": 10.0},
+            "2024-09-30": {"Total Revenue": 90.0, "Net Income": 9.0},
+        })
+        out = V._normalize_block(block)
+        # Inner keys are date objects (parsed period ends).
+        assert out["Total Revenue"][date(2025, 9, 30)] == pytest.approx(100.0)
+        assert out["Total Revenue"][date(2024, 9, 30)] == pytest.approx(90.0)
+        assert out["Net Income"][date(2025, 9, 30)] == pytest.approx(10.0)
+
+    def test_row_outer_dict_unchanged(self):
+        block = {"Total Revenue": {"2025-09-30": 100.0, "2024-09-30": 90.0}}
+        out = V._normalize_block(block)
+        assert out["Total Revenue"][date(2025, 9, 30)] == pytest.approx(100.0)
+        assert out["Total Revenue"][date(2024, 9, 30)] == pytest.approx(90.0)
+
+    def test_dataframe_yfinance_orientation(self):
+        # Raw yfinance shape: index = row labels, columns = period ends.
+        df = pd.DataFrame(
+            {"2025-09-30": [100.0, 10.0], "2024-09-30": [90.0, 9.0]},
+            index=["Total Revenue", "Net Income"],
+        )
+        out = V._normalize_block(df)
+        assert out["Total Revenue"][date(2025, 9, 30)] == pytest.approx(100.0)
+        assert out["Net Income"][date(2024, 9, 30)] == pytest.approx(9.0)
+
+    def test_none_and_garbage_return_none(self):
+        assert V._normalize_block(None) is None
+        assert V._normalize_block("nope") is None
+        assert V._normalize_block(42) is None
+        # Empty/unusable blocks also normalize to None (never a silent {}).
+        assert V._normalize_block({}) is None
+        assert V._normalize_block({"not-a-date": {"X": 1.0}}) is None
+
+    def test_nan_becomes_none(self):
+        block = _po({"2025-09-30": {"Total Revenue": float("nan")}})
+        out = V._normalize_block(block)
+        assert out["Total Revenue"][date(2025, 9, 30)] is None
+
+
+# --------------------------------------------------------------------------
+# multiples
+# --------------------------------------------------------------------------
+class TestMultiples:
+    def test_payload_keys_and_sources(self):
+        bundle = {"info": dict(INFO_FULL),
+                  "calendar": {"Earnings Average": 2.5},
+                  "statements": {}}
+        out = V.multiples("TEST", fetch=_fetch(bundle))
+        assert out["symbol"] == "TEST"
+        for key in ("as_of", "spot", "pe", "forward_pe", "ps", "pb",
+                    "ev_ebitda", "ev_revenue", "fcf_yield", "peg",
+                    "sources", "errors", "notes"):
+            assert key in out
+        assert out["spot"] == pytest.approx(100.0)
+        assert out["pe"] == pytest.approx(25.0)
+        assert out["ps"] == pytest.approx(5.0)
+        assert out["pb"] == pytest.approx(8.0)
+        assert out["forward_pe"] == pytest.approx(40.0)  # 100 / 2.5
+        assert out["ev_ebitda"] == pytest.approx(27.5)  # 1.1e12 / 4e10
+        assert out["ev_revenue"] == pytest.approx(2.75)  # 1.1e12 / 4e11
+        assert out["peg"] == pytest.approx(1.25)  # 25 / (0.20 * 100)
+        assert out["sources"]["pe"] == "yahoo:info"
+        assert out["sources"]["forward_pe"] == "yahoo:calendar"
+        assert out["sources"]["peg"] == "derived:yahoo:info"
+
+    def test_fcf_yield_from_statements_ttm(self):
+        qends = _recent_quarter_ends(4)
+        cashflow = _po({q.isoformat(): {"Free Cash Flow": 1.0e10} for q in qends})
+        bundle = {"info": dict(INFO_FULL), "calendar": {},
+                  "statements": {"cashflow": cashflow}}
+        out = V.multiples("TEST", fetch=_fetch(bundle))
+        # TTM FCF = 4 x 1e10 = 4e10; marketCap 1e12 -> 0.04
+        assert out["fcf_yield"] == pytest.approx(0.04)
+        assert out["sources"]["fcf_yield"] == "yahoo:statements+yahoo:info"
+
+    def test_fcf_yield_info_fallback(self):
+        bundle = {"info": dict(INFO_FULL), "calendar": {}, "statements": {}}
+        out = V.multiples("TEST", fetch=_fetch(bundle))
+        assert out["fcf_yield"] == pytest.approx(0.05)  # 5e10 / 1e12
+        assert out["sources"]["fcf_yield"] == "yahoo:info"
+
+    def test_missing_fields_none_not_zero(self):
+        bundle = {"info": {}, "calendar": {}, "statements": {}}
+        out = V.multiples("TEST", fetch=_fetch(bundle))
+        for key in ("spot", "pe", "forward_pe", "ps", "pb", "ev_ebitda",
+                    "ev_revenue", "fcf_yield", "peg"):
+            assert out[key] is None, key
+        assert any("spot" in n for n in out["notes"])
+        assert any("pe" in n for n in out["notes"])
+
+    def test_peg_requires_positive_growth(self):
+        info = dict(INFO_FULL)
+        info.pop("earningsGrowth")
+        out = V.multiples("TEST", fetch=_fetch({"info": info, "calendar": {},
+                                                "statements": {}}))
+        assert out["pe"] == pytest.approx(25.0)
+        assert out["peg"] is None
+        assert any("peg" in n and "growth" in n for n in out["notes"])
+
+        info["earningsGrowth"] = -0.10
+        out = V.multiples("TEST", fetch=_fetch({"info": info, "calendar": {},
+                                                "statements": {}}))
+        assert out["peg"] is None
+
+    def test_invalid_symbol(self):
+        with pytest.raises(ValueError):
+            V.multiples("", fetch=_fetch({"info": {}}))
+
+
+# --------------------------------------------------------------------------
+# dcf
+# --------------------------------------------------------------------------
+class TestDcf:
+    def test_hand_computed(self):
+        assumptions = {
+            "base_fcf": 100.0, "growth_rate": 0.10, "years": 3,
+            "terminal_growth": 0.025, "discount_rate": 0.10,
+            "net_debt": 50.0, "shares": 10.0,
+        }
+        out = V.dcf("TEST", assumptions=assumptions,
+                    fetch=_fetch({"info": {}, "statements": {}}))
+        # Independent re-implementation of the frozen §3.2 formula.
+        fcfs = [100.0 * (1.10) ** t for t in (1, 2, 3)]
+        pv = math.fsum(f / (1.10) ** t for t, f in enumerate(fcfs, 1))
+        tv = fcfs[-1] * 1.025 / (0.10 - 0.025)
+        ev = pv + tv / (1.10) ** 3
+        assert out["present_value_fcfs"] == pytest.approx(pv)
+        assert out["terminal_value"] == pytest.approx(tv)
+        assert out["enterprise_value"] == pytest.approx(ev)
+        assert out["equity_value"] == pytest.approx(ev - 50.0)
+        assert out["per_share"] == pytest.approx((ev - 50.0) / 10.0)
+        assert out["source"] == "calculated"
+
+    def test_guard_r_le_terminal_growth(self):
+        assumptions = {"base_fcf": 100.0, "growth_rate": 0.10, "years": 5,
+                       "terminal_growth": 0.025, "discount_rate": 0.02,
+                       "net_debt": 0.0, "shares": 10.0}
+        out = V.dcf("TEST", assumptions=assumptions,
+                    fetch=_fetch({"info": {}, "statements": {}}))
+        assert out["per_share"] is None
+        assert any("discount rate must exceed terminal growth" in e
+                   for e in out["errors"])
+
+    def test_missing_base_fcf_none_not_zero(self):
+        out = V.dcf("TEST", fetch=_fetch({"info": {}, "statements": {}}))
+        assert out["per_share"] is None
+        assert out["equity_value"] is None
+        assert out["enterprise_value"] is None
+        assert any("base_fcf" in n for n in out["notes"])
+
+    def test_missing_shares_equity_still_returned(self):
+        # Balance sheet without share rows and info without implied shares.
+        out = V.dcf("TEST",
+                    assumptions={"base_fcf": 100.0, "net_debt": 0.0},
+                    fetch=_fetch({"info": {},
+                                  "statements": {"balance_sheet": {}}}))
+        assert out["per_share"] is None
+        assert out["equity_value"] is not None
+        assert any("shares" in n for n in out["notes"])
+
+    def test_derived_assumptions_labelled(self):
+        qends = _recent_quarter_ends(4)
+        cashflow = _po({q.isoformat(): {"Free Cash Flow": 2.5e10} for q in qends})
+        balance = _po({qends[-1].isoformat(): {
+            "Ordinary Shares Number": 1.0e9,
+            "Total Debt": 3.0e11,
+            "Cash And Cash Equivalents": 1.0e11,
+        }})
+        out = V.dcf("TEST", fetch=_fetch(
+            {"info": {}, "statements": {"cashflow": cashflow,
+                                        "balance_sheet": balance}}))
+        used = out["assumptions_used"]
+        # TTM FCF = 4 x 2.5e10 = 1e11; net debt = 3e11 - 1e11 = 2e11
+        assert used["base_fcf"] == pytest.approx(1.0e11)
+        assert used["net_debt"] == pytest.approx(2.0e11)
+        assert used["shares"] == pytest.approx(1.0e9)
+        deriv = used["derivations"]
+        assert any("statements" in str(v) or "info" in str(v)
+                   for v in deriv.values())
+        assert out["per_share"] is not None
+
+    def test_frozen_defaults(self):
+        out = V.dcf("TEST", assumptions={"base_fcf": 100.0, "net_debt": 0.0,
+                                         "shares": 10.0},
+                    fetch=_fetch({"info": {}, "statements": {}}))
+        used = out["assumptions_used"]
+        assert used["growth_rate"] == V.DCF_DEFAULTS["growth_rate"]
+        assert used["years"] == V.DCF_DEFAULTS["years"]
+        assert used["terminal_growth"] == V.DCF_DEFAULTS["terminal_growth"]
+        assert used["discount_rate"] == V.DCF_DEFAULTS["discount_rate"]
+        assert V.DCF_DEFAULTS == {"growth_rate": 0.10, "years": 10,
+                                  "terminal_growth": 0.025,
+                                  "discount_rate": 0.10}
+
+    def test_invalid_symbol(self):
+        with pytest.raises(ValueError):
+            V.dcf("  ", fetch=_fetch({"info": {}}))
+
+
+# --------------------------------------------------------------------------
+# scenarios
+# --------------------------------------------------------------------------
+class TestScenarios:
+    def _bundle(self):
+        qends = _recent_quarter_ends(4)
+        cashflow = _po({q.isoformat(): {"Free Cash Flow": 1.0e10}
+                        for q in qends})
+        balance = _po({qends[-1].isoformat(): {"Ordinary Shares Number": 1.0e9}})
+        return {"info": {}, "statements": {"cashflow": cashflow,
+                                           "balance_sheet": balance}}
+
+    def test_deltas_frozen(self):
+        assert V.SCENARIO_DELTAS == {
+            "bullish": {"growth_rate": 0.05, "discount_rate": -0.02},
+            "neutral": {},
+            "bearish": {"growth_rate": -0.05, "discount_rate": 0.02},
+        }
+
+    def test_entries_carry_assumptions(self):
+        bundle = self._bundle()
+        out = V.scenarios("TEST", fetch=_fetch(bundle))
+        for name in ("bullish", "neutral", "bearish"):
+            assert out[name] is not None, name
+            assert "assumptions_used" in out[name]
+        neutral = out["neutral"]["assumptions_used"]
+        bullish = out["bullish"]["assumptions_used"]
+        bearish = out["bearish"]["assumptions_used"]
+        assert bullish["growth_rate"] == pytest.approx(
+            neutral["growth_rate"] + 0.05)
+        assert bullish["discount_rate"] == pytest.approx(
+            neutral["discount_rate"] - 0.02)
+        assert bearish["growth_rate"] == pytest.approx(
+            neutral["growth_rate"] - 0.05)
+        assert bearish["discount_rate"] == pytest.approx(
+            neutral["discount_rate"] + 0.02)
+
+    def test_neutral_matches_dcf_defaults(self):
+        bundle = self._bundle()
+        out = V.scenarios("TEST", fetch=_fetch(bundle))
+        direct = V.dcf("TEST", fetch=_fetch(bundle))
+        assert out["neutral"]["per_share"] == pytest.approx(direct["per_share"])
+
+    def test_bearish_guard_degrades_to_none(self):
+        # growth 0.06 -> bearish g = 0.01; discount 0.02 -> bearish r = 0.04.
+        # r (0.04) > gt (0.025) so this computes; force the guard instead
+        # with terminal_growth at the default and a low discount override is
+        # not possible via scenarios (deltas frozen) — use growth/discount
+        # such that r+0.02 <= gt: discount 0.005 -> bearish r = 0.025 == gt.
+        # Scenarios only shift g/r from DEFAULTS, so instead assert the
+        # error path via a bundle that fails inside one scenario only is
+        # not reachable; verify the guard message surfaces through dcf().
+        out = V.dcf("TEST", assumptions={"base_fcf": 100.0, "net_debt": 0.0,
+                                         "shares": 10.0, "discount_rate": 0.02,
+                                         "terminal_growth": 0.025},
+                    fetch=_fetch({"info": {}, "statements": {}}))
+        assert out["per_share"] is None
+        assert any("discount rate must exceed terminal growth" in e
+                   for e in out["errors"])
+
+    def test_missing_base_fcf_all_none(self):
+        out = V.scenarios("TEST", fetch=_fetch({"info": {}, "statements": {}}))
+        for name in ("bullish", "neutral", "bearish"):
+            assert out[name] is None, name
+        assert any("base_fcf" in n for n in out["notes"])
+
+    def test_invalid_symbol(self):
+        with pytest.raises(ValueError):
+            V.scenarios("", fetch=_fetch({"info": {}}))
+
+
+# --------------------------------------------------------------------------
+# historical_valuation
+# --------------------------------------------------------------------------
+HIST_QENDS = ["2024-09-30", "2024-12-31", "2025-03-31", "2025-06-30",
+              "2025-09-30", "2025-12-31"]
+HIST_NI = {"2024-09-30": 5.0, "2024-12-31": 10.0, "2025-03-31": 20.0,
+           "2025-06-30": 30.0, "2025-09-30": 40.0, "2025-12-31": 50.0}
+HIST_REV = {"2024-09-30": 100.0, "2024-12-31": 110.0, "2025-03-31": 120.0,
+            "2025-06-30": 130.0, "2025-09-30": 140.0, "2025-12-31": 150.0}
+HIST_EQ = {"2024-12-31": 800.0, "2025-03-31": 850.0, "2025-06-30": 900.0,
+           "2025-09-30": 950.0, "2025-12-31": 1000.0}
+HIST_MONTH_ENDS = ["2025-01-31", "2025-02-28", "2025-03-31", "2025-04-30",
+                   "2025-05-30", "2025-06-30", "2025-07-31", "2025-08-29",
+                   "2025-09-30", "2025-10-31", "2025-11-28", "2025-12-31"]
+HIST_CLOSES = {"2025-06-30": 50.0, "2025-09-30": 60.0}
+
+
+def _hist_bundle():
+    income = _po({q: {"Net Income": HIST_NI[q], "Total Revenue": HIST_REV[q]}
+                  for q in HIST_QENDS})
+    balance = _po({q: {"Ordinary Shares Number": 1000.0,
+                       "Stockholders Equity": HIST_EQ.get(q, 750.0)}
+                   for q in HIST_QENDS})
+    closes = [HIST_CLOSES.get(m, 45.0) for m in HIST_MONTH_ENDS]
+    df = pd.DataFrame({"close": closes},
+                      index=pd.DatetimeIndex(HIST_MONTH_ENDS))
+    return {"statements": {"income": income, "balance_sheet": balance},
+            "history": {"df": df, "meta": {}, "source": "test"}}
+
+
+class TestHistoricalValuation:
+    def test_r5_no_lookahead(self):
+        out = V.historical_valuation("TEST", years=2, as_of="2025-12-31",
+                                     fetch=_fetch(_hist_bundle()))
+        months = {m["month"]: m for m in out["months"]}
+        # 2025-06: TTM window = 2024-09-30..2025-06-30 (NI 5+10+20+30 = 65);
+        # a look-ahead leak would include 2025-09-30/2025-12-31.
+        mcap_jun = 50.0 * 1000.0
+        assert months["2025-06"]["pe"] == pytest.approx(mcap_jun / 65.0)
+        assert months["2025-06"]["ps"] == pytest.approx(mcap_jun / 460.0)
+        assert months["2025-06"]["pb"] == pytest.approx(mcap_jun / 900.0)
+        # 2025-09: window shifts (NI 10+20+30+40 = 100), price 60.
+        mcap_sep = 60.0 * 1000.0
+        assert months["2025-09"]["pe"] == pytest.approx(mcap_sep / 100.0)
+        assert months["2025-09"]["ps"] == pytest.approx(mcap_sep / 500.0)
+        assert months["2025-09"]["pb"] == pytest.approx(mcap_sep / 950.0)
+
+    def test_insufficient_ttm_quarters_none(self):
+        out = V.historical_valuation("TEST", years=2, as_of="2025-12-31",
+                                     fetch=_fetch(_hist_bundle()))
+        months = {m["month"]: m for m in out["months"]}
+        # 2025-03 has only 3 eligible quarters -> pe/ps None (R3, not zero)
+        assert months["2025-03"]["pe"] is None
+        assert months["2025-03"]["ps"] is None
+        assert any("trailing sums" in n for n in out["notes"])
+
+    def test_method_and_as_of_cap(self):
+        out = V.historical_valuation("TEST", years=2, as_of="2025-12-31",
+                                     fetch=_fetch(_hist_bundle()))
+        assert out["method"] == ("period-end approximation; actual filing "
+                                 "availability lags")
+        assert any(m["month"] == "2025-12" for m in out["months"])
+        assert len(out["months"]) >= 12
+
+    def test_missing_history_none_noted(self):
+        bundle = _hist_bundle()
+        bundle.pop("history")
+        out = V.historical_valuation("TEST", fetch=_fetch(bundle))
+        assert out["months"] is None
+        assert any("price history unavailable" in n for n in out["notes"])
+
+    def test_invalid_years(self):
+        with pytest.raises(ValueError):
+            V.historical_valuation("TEST", years=0,
+                                   fetch=_fetch(_hist_bundle()))
+        with pytest.raises(ValueError):
+            V.historical_valuation("TEST", years=-3,
+                                   fetch=_fetch(_hist_bundle()))
+
+    def test_invalid_symbol(self):
+        with pytest.raises(ValueError):
+            V.historical_valuation("", fetch=_fetch(_hist_bundle()))

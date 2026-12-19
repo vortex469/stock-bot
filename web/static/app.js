@@ -337,6 +337,7 @@ const NAV = [
   ['options', '🎛️', 'Options'],
   ['fundamentals', '📑', 'Fundamentals'],
   ['sec', '📰', 'SEC & News'],
+  ['company', '🏢', 'Company'],
   ['alerts', '🔔', 'Alerts'],
   ['ai', '🤖', 'AI Analyst'],
 ];
@@ -369,16 +370,28 @@ function setActiveNav(name) {
 
 function parseRoute() {
   const hraw = (location.hash || '').replace(/^#\/?/, '');
-  const parts = hraw.split('/').filter(Boolean);
+  const qpos = hraw.indexOf('?');
+  const pathPart = qpos < 0 ? hraw : hraw.slice(0, qpos);
+  const queryPart = qpos < 0 ? '' : hraw.slice(qpos + 1);
+  const parts = pathPart.split('/').filter(Boolean);
   const name = (parts[0] || 'market').toLowerCase();
-  return { name: VIEWS[name] ? name : 'market', param: parts[1] ? decodeURIComponent(parts[1]) : null };
+  const query = {};
+  if (queryPart) {
+    for (const kv of queryPart.split('&')) {
+      if (!kv) continue;
+      const eq = kv.indexOf('=');
+      const k = decodeURIComponent(eq < 0 ? kv : kv.slice(0, eq));
+      if (k) query[k] = eq < 0 ? '' : decodeURIComponent(kv.slice(eq + 1));
+    }
+  }
+  return { name: VIEWS[name] ? name : 'market', param: parts[1] ? decodeURIComponent(parts[1]) : null, query };
 }
 
-let currentRoute = { name: 'market', param: null };
+let currentRoute = { name: 'market', param: null, query: {} };
 
 async function renderRoute() {
-  const { name, param } = parseRoute();
-  currentRoute = { name, param };
+  const { name, param, query } = parseRoute();
+  currentRoute = { name, param, query };
   const view = VIEWS[name];
   $('#view-title').textContent = view.title;
   document.title = view.title + ' · StockLens';
@@ -387,7 +400,7 @@ async function renderRoute() {
   c.innerHTML = '';
   c.appendChild(spinner('Loading ' + view.title + '…'));
   try {
-    await view.render(c, param);
+    await view.render(c, param, query);
   } catch (e) {
     if (e.auth) {
       c.innerHTML = '';
@@ -2301,15 +2314,19 @@ function opChart(cfg) {
   return svg;
 }
 
-/* Vertical bar chart (IV skew by moneyness bucket). items: [{label, value, n}]
+/* Vertical bar chart (IV skew by moneyness bucket; reused for company
+   distributions/sector weights). items: [{label, value, n}]
    value null → 'n/a' tick, no bar (§5: unavailable values are never drawn
-   as 0). */
+   as 0). opts: {w, h, aria, barFmt, yFmt} — formats default to the v0.4
+   options-view conventions. */
 function opBarsSvg(items, opts) {
   const vals = items
     .map((it) => (it.value != null && isFinite(Number(it.value)) ? Number(it.value) : null))
     .filter((v) => v != null);
   if (!vals.length) return null;
   const W = (opts && opts.w) || 560, H = (opts && opts.h) || 230;
+  const barFmt = (opts && opts.barFmt) || ((v) => fmtNum(v, 4));
+  const yFmt = (opts && opts.yFmt) || ((v) => fmtNum(v, 3));
   const padL = 52, padR = 12, padT = 20, padB = 44;
   let vMin = Math.min.apply(null, vals), vMax = Math.max.apply(null, vals);
   if (vMin === vMax) { vMin = Math.max(0, vMin - 0.05); vMax = vMax + 0.05; }
@@ -2317,11 +2334,11 @@ function opBarsSvg(items, opts) {
   const py = (v) => padT + ih - ((v - vMin) / (vMax - vMin)) * ih;
   const svg = opSvg('svg', {
     viewBox: '0 0 ' + W + ' ' + H, 'class': 'op-svg', preserveAspectRatio: 'xMidYMid meet',
-    role: 'img', 'aria-label': 'implied volatility by moneyness bucket',
+    role: 'img', 'aria-label': (opts && opts.aria) || 'implied volatility by moneyness bucket',
   });
   for (const v of [vMin, (vMin + vMax) / 2, vMax]) {
     svg.appendChild(opSvg('line', { x1: padL, y1: py(v), x2: W - padR, y2: py(v), 'class': 'op-grid-line' }));
-    svg.appendChild(opSvgText(padL - 6, py(v) + 3, fmtNum(v, 3), { 'text-anchor': 'end' }));
+    svg.appendChild(opSvgText(padL - 6, py(v) + 3, yFmt(v), { 'text-anchor': 'end' }));
   }
   const slot = iw / Math.max(1, items.length);
   const bw = Math.min(64, slot * 0.58);
@@ -2332,7 +2349,7 @@ function opBarsSvg(items, opts) {
       svg.appendChild(opSvg('rect', {
         x: cx - bw / 2, y: py(v), width: bw, height: Math.max(1, padT + ih - py(v)), rx: 2, 'class': 'op-bar',
       }));
-      svg.appendChild(opSvgText(cx, py(v) - 5, fmtNum(v, 4), { 'text-anchor': 'middle', 'class': 'op-bar-label' }));
+      svg.appendChild(opSvgText(cx, py(v) - 5, barFmt(v), { 'text-anchor': 'middle', 'class': 'op-bar-label' }));
     } else {
       svg.appendChild(opSvgText(cx, padT + ih - 6, 'n/a', { 'text-anchor': 'middle', 'class': 'op-bar-na' }));
     }
@@ -3762,6 +3779,935 @@ VIEWS.ai = {
     sendBtn.addEventListener('click', send);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
     input.focus();
+  },
+};
+
+/* ============================================================================
+   VIEW: Company Research (v0.5 §5)
+   #/company/{symbol} — one package from /api/company/{symbol}: overview,
+   statements + growth charts, health, valuation + interactive DCF, SEC
+   filings, earnings, dividends, fundamental score. Missing data renders as
+   "—" with the payload note; it is never drawn as zero (contract §1).
+   ========================================================================== */
+
+/* Mirror of the backend symbol policy (stocklens/company.py _SYMBOL_RE). */
+const CO_SYMBOL_RE = /^[A-Za-z0-9][A-Za-z0-9.\-]{0,11}$/;
+
+function coCard(title, ...body) {
+  return el('section', { class: 'co-card' },
+    el('h3', { class: 'co-card-title' }, title), ...body);
+}
+
+function coStats(items) {
+  return el('div', { class: 'co-stats' }, ...items.filter(Boolean));
+}
+
+/* errors + notes disclosure; entries are plain strings from the payload. */
+function coDisclosure(title, errors, notes) {
+  const errs = Array.isArray(errors) ? errors : [];
+  const nts = Array.isArray(notes) ? notes : [];
+  if (!errs.length && !nts.length) return null;
+  const box = el('details', { class: 'co-disclosure' },
+    el('summary', {}, title + ' (' + (errs.length + nts.length) + ')'));
+  const list = el('div', { class: 'co-disclosure-body' });
+  for (const e of errs) list.appendChild(el('div', { class: 'co-err' }, '⚠ ' + e));
+  for (const n of nts) list.appendChild(el('div', { class: 'co-note' }, String(n)));
+  box.appendChild(list);
+  return box;
+}
+
+function coShort(s, n) {
+  const t = String(s == null ? '' : s);
+  return t.length > n ? t.slice(0, n) + '…' : t;
+}
+
+/* {row: {period: value}} frame → points for opChart over the period list. */
+function coFramePoints(frame, rowLabel, periods) {
+  const row = (frame || {})[rowLabel];
+  if (!row) return null;
+  const pts = [];
+  (periods || []).forEach((p, i) => {
+    const v = row[p];
+    if (v != null && isFinite(Number(v))) pts.push([i, Number(v)]);
+  });
+  return pts.length ? pts : null;
+}
+
+function coPeriodTicks(periods) {
+  return (periods || []).map((p, i) => ({ x: i, label: String(p).slice(0, 4), anchor: 'middle' }));
+}
+
+/* Pick the first frame row whose lowercased label contains any alias. */
+function coFindRow(frame, aliases) {
+  if (!frame) return null;
+  for (const k of Object.keys(frame)) {
+    const kl = k.toLowerCase();
+    for (const a of aliases) if (kl.includes(a)) return k;
+  }
+  return null;
+}
+
+const CO_INCOME_ALIASES = ['operating revenue', 'total revenue', 'gross profit',
+  'operating income', 'ebit', 'net income'];
+const CO_BS_ALIASES = ['total assets', 'total debt', 'cash and cash equivalents',
+  'stockholders equity', 'working capital'];
+const CO_CF_ALIASES = ['operating cash flow', 'free cash flow', 'capital expenditure'];
+
+function coFrameTable(frame, aliases, periods) {
+  if (!frame || !Object.keys(frame).length) return emptyTable('not available');
+  const rows = [];
+  const seen = [];
+  for (const a of aliases) {
+    const label = coFindRow(frame, [a]);
+    if (label && !seen.includes(label)) {
+      seen.push(label);
+      rows.push([label, ...(periods || []).map((p) => {
+        const v = frame[label][p];
+        return v == null ? null : fmtCompact(Number(v));
+      })]);
+    }
+  }
+  if (!rows.length) return emptyTable('no known rows in frame');
+  return table(['Row', ...(periods || []).map((p) => ({ label: String(p).slice(0, 4), num: true }))], rows);
+}
+
+/* Financial statements card with frequency chips + growth charts. */
+function coStatementsCard(pkg) {
+  const st = pkg.statements;
+  let freq = 'annual';
+  const body = el('div');
+  const chips = el('div', { class: 'co-chiprow' });
+
+  function drawFreq(f) {
+    freq = f;
+    chips.innerHTML = '';
+    for (const opt of ['annual', 'quarterly', 'ttm']) {
+      chips.appendChild(chip(opt, opt === f, () => drawFreq(opt)));
+    }
+    body.innerHTML = '';
+    const block = st && st[freq];
+    if (!block) {
+      body.appendChild(el('div', { class: 'table-empty' },
+        freq === 'ttm' ? 'TTM statements not available for this symbol'
+          : 'Statements not available for this symbol (ETFs carry no corporate statements)'));
+      return;
+    }
+    const periods = block.periods || [];
+    /* Income / balance sheet / cash flow tables. */
+    body.appendChild(el('div', { class: 'co-sub' }, 'Income statement'));
+    body.appendChild(coFrameTable(block.income, CO_INCOME_ALIASES, periods));
+    body.appendChild(el('div', { class: 'co-sub' }, 'Balance sheet'));
+    body.appendChild(coFrameTable(block.balance_sheet, CO_BS_ALIASES, periods));
+    body.appendChild(el('div', { class: 'co-sub' }, 'Cash flow'));
+    body.appendChild(coFrameTable(block.cash_flow, CO_CF_ALIASES, periods));
+    /* Derived growth metrics. */
+    const der = block.derived || {};
+    if (der && Object.keys(der).length) {
+      body.appendChild(el('div', { class: 'co-sub' }, 'Derived metrics (per period)'));
+      const dRows = [];
+      for (const [k, series] of Object.entries(der)) {
+        if (!series || typeof series !== 'object') continue;
+        dRows.push([k, ...(periods || []).map((p) => {
+          const v = series[p];
+          return v == null ? null : fmtNum(Number(v), 1) + '%';
+        })]);
+      }
+      body.appendChild(dRows.length ? table(['Metric', ...periods.map((p) => ({ label: String(p).slice(0, 4), num: true }))], dRows)
+        : emptyTable('no derived metrics'));
+    }
+    /* Growth charts: revenue + net income levels, growth-rate series. */
+    const revLabel = coFindRow(block.income, ['operating revenue', 'total revenue']);
+    const niLabel = coFindRow(block.income, ['net income']);
+    const revPts = coFramePoints(block.income, revLabel, periods);
+    const niPts = coFramePoints(block.income, niLabel, periods);
+    if (revPts || niPts) {
+      const chart = opChart({
+        w: 640, h: 220, includeZero: true,
+        aria: 'revenue and net income by period',
+        series: [
+          revPts ? { points: revPts, cls: 'op-line', tips: periods } : null,
+          niPts ? { points: niPts, cls: 'op-line-2', dots: true } : null,
+        ].filter(Boolean),
+        xTicks: coPeriodTicks(periods),
+        yFmt: (v) => fmtCompact(v),
+      });
+      if (chart) {
+        body.appendChild(el('div', { class: 'co-sub' },
+          'Revenue vs net income' + (revLabel ? ' (' + revLabel + ')' : '')));
+        body.appendChild(el('div', { class: 'op-wrap' }, chart));
+      }
+    }
+    const growthSeries = [];
+    for (const [key, cls] of [['revenue_growth', 'op-line'], ['earnings_growth', 'op-line-2']]) {
+      const pts = coFramePoints(der, key, periods);
+      if (pts) growthSeries.push({ points: pts, cls, dots: true });
+    }
+    if (growthSeries.length) {
+      const chart = opChart({
+        w: 640, h: 200, includeZero: true,
+        aria: 'growth rates by period',
+        series: growthSeries,
+        xTicks: coPeriodTicks(periods),
+        yFmt: (v) => fmtNum(v, 0) + '%',
+      });
+      if (chart) {
+        body.appendChild(el('div', { class: 'co-sub' }, 'Growth rates (%)'));
+        body.appendChild(el('div', { class: 'op-wrap' }, chart));
+      }
+    }
+    body.appendChild(coDisclosure(freq + ' statements notes', block.errors, block.notes));
+  }
+
+  drawFreq('annual');
+  return coCard('Financial statements', chips, body);
+}
+
+/* Financial health card. */
+function coHealthCard(pkg) {
+  const h = pkg.health;
+  if (!h) return coCard('Financial health', emptyTable('health block unavailable'));
+  const grid = coStats([
+    stat('Total cash', h.total_cash != null ? fmtCompact(Number(h.total_cash)) : null,
+      h.cash != null ? 'cash ' + fmtCompact(Number(h.cash)) : null),
+    stat('Total debt', h.total_debt != null ? fmtCompact(Number(h.total_debt)) : null),
+    stat('Net debt', h.net_debt != null ? fmtCompact(Number(h.net_debt)) : null,
+      h.net_debt != null && Number(h.net_debt) < 0 ? 'net cash' : null),
+    stat('Current ratio', h.current_ratio != null ? fmtNum(Number(h.current_ratio), 2) : null),
+    stat('Quick ratio', h.quick_ratio != null ? fmtNum(Number(h.quick_ratio), 2) : null),
+    stat('Debt / equity', h.debt_to_equity != null ? fmtNum(Number(h.debt_to_equity), 2) : null),
+    stat('Interest coverage', h.interest_coverage != null ? fmtNum(Number(h.interest_coverage), 2) : null,
+      h.interest_coverage == null ? 'not itemised by provider' : null),
+    stat('Cash runway', h.cash_runway_quarters != null ? fmtNum(Number(h.cash_runway_quarters), 1) + ' q' : null,
+      h.burn_rate != null ? 'burn ' + fmtCompact(Number(h.burn_rate)) + '/q' : null),
+    stat('ROE', h.roe != null ? fmtNum(Number(h.roe) * 100, 1) + '%' : null),
+    stat('ROA', h.roa != null ? fmtNum(Number(h.roa) * 100, 1) + '%' : null),
+    stat('Share dilution YoY', h.dilution_pct_yoy != null ? fmtNum(Number(h.dilution_pct_yoy), 2) + '%' : null,
+      h.dilution_pct_yoy != null && Number(h.dilution_pct_yoy) > 0 ? 'share count rising' : null),
+  ]);
+  const body = [grid];
+  const dist = h.distress;
+  if (dist && typeof dist === 'object') {
+    const flags = [];
+    if (dist.burning_cash === true) flags.push('burning cash');
+    if (dist.debt_trend != null && dist.debt_trend !== 'stable') flags.push('debt ' + dist.debt_trend);
+    if (dist.negative_fcf_streak != null && Number(dist.negative_fcf_streak) > 0) {
+      flags.push('negative FCF ×' + fmtInt(Number(dist.negative_fcf_streak)));
+    }
+    if (flags.length) {
+      body.push(el('div', { class: 'co-chiprow' },
+        ...flags.map((f) => el('span', { class: 'chip co-flag' }, '⚠ ' + f))));
+    }
+    if (Array.isArray(dist.limitations)) {
+      body.push(el('div', { class: 'co-note faint' }, 'distress indicators: ' + dist.limitations.join(' · ')));
+    }
+  }
+  /* Margin trends. */
+  const pt = h.profitability_trends;
+  if (pt && typeof pt === 'object') {
+    const periods = [];
+    for (const series of Object.values(pt)) {
+      if (series && typeof series === 'object') {
+        for (const p of Object.keys(series)) if (!periods.includes(p)) periods.push(p);
+      }
+    }
+    periods.sort();
+    const series = [];
+    for (const [name, s] of Object.entries(pt)) {
+      if (!s || typeof s !== 'object') continue;
+      const pts = periods.map((p, i) => (s[p] != null && isFinite(Number(s[p])) ? [i, Number(s[p])] : null))
+        .filter(Boolean);
+      if (pts.length) series.push({ points: pts, cls: name === 'net_margin' ? 'op-line-2' : 'op-line', dots: true });
+    }
+    if (series.length) {
+      const chart = opChart({
+        w: 640, h: 200, includeZero: true, aria: 'profitability margins by period',
+        series, xTicks: periods.map((p, i) => ({ x: i, label: String(p).slice(0, 7), anchor: 'middle' })),
+        yFmt: (v) => fmtNum(v, 0) + '%',
+      });
+      if (chart) {
+        body.push(el('div', { class: 'co-sub' }, 'Profitability margins (%)'));
+        body.push(el('div', { class: 'op-wrap' }, chart));
+      }
+    }
+  }
+  /* Share count history. */
+  const sch = h.share_count_history;
+  if (Array.isArray(sch) && sch.length > 1) {
+    const pts = sch.map((r, i) => (r && r.shares != null && isFinite(Number(r.shares)) ? [i, Number(r.shares)] : null))
+      .filter(Boolean);
+    if (pts.length > 1) {
+      const chart = opChart({
+        w: 640, h: 170, aria: 'share count history',
+        series: [{ points: pts, cls: 'op-line', dots: true }],
+        xTicks: sch.map((r, i) => ({ x: i, label: String((r || {}).period || '').slice(0, 7), anchor: 'middle' })),
+        yFmt: (v) => fmtCompact(v),
+      });
+      if (chart) {
+        body.push(el('div', { class: 'co-sub' }, 'Share count history'));
+        body.push(el('div', { class: 'op-wrap' }, chart));
+      }
+    }
+  }
+  body.push(coDisclosure('health notes', h.errors, h.notes));
+  return coCard('Financial health', ...body);
+}
+
+/* Valuation stats + interactive DCF calculator + scenarios. */
+function coValuationCard(pkg, sym) {
+  const v = pkg.valuation || {};
+  const grid = coStats([
+    stat('Spot', v.spot != null ? '$' + fmtNum(Number(v.spot), 2) : null),
+    stat('P/E (TTM)', v.pe != null ? fmtNum(Number(v.pe), 1) : null),
+    stat('Forward P/E', v.forward_pe != null ? fmtNum(Number(v.forward_pe), 1) : null),
+    stat('P/S', v.ps != null ? fmtNum(Number(v.ps), 2) : null),
+    stat('P/B', v.pb != null ? fmtNum(Number(v.pb), 2) : null),
+    stat('EV/EBITDA', v.ev_ebitda != null ? fmtNum(Number(v.ev_ebitda), 1) : null),
+    stat('EV/Revenue', v.ev_revenue != null ? fmtNum(Number(v.ev_revenue), 2) : null),
+    stat('FCF yield', v.fcf_yield != null ? fmtNum(Number(v.fcf_yield) * 100, 2) + '%' : null,
+      'fraction × 100'),
+    stat('PEG', v.peg != null ? fmtNum(Number(v.peg), 2) : null),
+  ]);
+  const body = [grid];
+  if (v.sources) {
+    const src = typeof v.sources === 'object' ? Object.entries(v.sources).map(([k, val]) => k + ': ' + val).join(' · ') : String(v.sources);
+    body.push(el('div', { class: 'source-label' }, 'sources: ' + src));
+  } else if (v.source) {
+    body.push(el('div', { class: 'source-label' }, 'source: ' + v.source));
+  }
+
+  /* DCF calculator — assumptions are user inputs; the server does the math. */
+  const dcfOut = el('div', { class: 'co-dcf-out' });
+  function paintDcf(data) {
+    dcfOut.innerHTML = '';
+    const d = (data && data.dcf) || {};
+    const au = d.assumptions_used || {};
+    const per = d.per_share;
+    dcfOut.appendChild(coStats([
+      stat('DCF per share', per != null ? el('span', { class: clsPnl(per) }, '$' + fmtNum(Number(per), 2)) : null,
+        per != null ? 'vs spot ' + (v.spot != null ? '$' + fmtNum(Number(v.spot), 2) : '—') : 'not calculable'),
+      stat('Equity value', d.equity_value != null ? fmtCompact(Number(d.equity_value)) : null),
+      stat('Enterprise value', d.enterprise_value != null ? fmtCompact(Number(d.enterprise_value)) : null),
+      stat('PV of FCFs', d.present_value_fcfs != null ? fmtCompact(Number(d.present_value_fcfs)) : null),
+      stat('Terminal value', d.terminal_value != null ? fmtCompact(Number(d.terminal_value)) : null),
+    ]));
+    if (au && Object.keys(au).length) {
+      const deriv = au.derivations || {};
+      const aRows = [];
+      for (const [k, val] of Object.entries(au)) {
+        if (k === 'derivations' || val == null || typeof val === 'object') continue;
+        aRows.push([k, String(val)]);
+      }
+      for (const [k, val] of Object.entries(deriv)) {
+        if (val == null || typeof val === 'object') continue;
+        aRows.push([k, String(val)]);
+      }
+      if (aRows.length) body.length && dcfOut.appendChild(table(['Assumption', 'Value'], aRows));
+    }
+    if (Array.isArray(d.errors)) for (const e of d.errors) dcfOut.appendChild(el('div', { class: 'co-err' }, '⚠ ' + e));
+    /* Scenarios. */
+    const sc = (data && data.scenarios) || pkg.scenarios || {};
+    const sRows = [];
+    for (const name of ['bullish', 'neutral', 'bearish']) {
+      const s = sc[name];
+      if (s == null) { sRows.push([name, '—', '—', '—']); continue; }
+      if (typeof s === 'string') { sRows.push([name, '—', '—', s]); continue; }
+      sRows.push([
+        name,
+        s.per_share != null ? '$' + fmtNum(Number(s.per_share), 2) : '—',
+        s.equity_value != null ? fmtCompact(Number(s.equity_value)) : '—',
+        s.enterprise_value != null ? fmtCompact(Number(s.enterprise_value)) : '—',
+      ]);
+    }
+    dcfOut.appendChild(el('div', { class: 'co-sub' }, 'Scenarios'));
+    dcfOut.appendChild(table(
+      [{ label: 'Scenario' }, { label: 'Per share', num: true }, { label: 'Equity value', num: true }, { label: 'Enterprise value', num: true }],
+      sRows));
+    const dcfDisc = coDisclosure('DCF notes', d.errors, d.notes);
+    if (dcfDisc) dcfOut.appendChild(dcfDisc);
+  }
+
+  const num = (label, id, value, step) => el('div', { class: 'form-field' },
+    el('label', { for: id }, label),
+    el('input', { class: 'input', id, type: 'number', value: String(value), step: String(step), min: '0' }));
+  const gIn = num('Revenue growth %/yr', 'co-dcf-g', 10, 0.5);
+  const dIn = num('Discount rate %/yr', 'co-dcf-d', 10, 0.5);
+  const tIn = num('Terminal growth %/yr', 'co-dcf-t', 2.5, 0.25);
+  const yIn = num('Years', 'co-dcf-y', 10, 1);
+  const recalc = el('button', { class: 'btn btn-primary', type: 'button' }, 'Recompute DCF');
+  recalc.addEventListener('click', async () => {
+    const g = Number($('#co-dcf-g').value) / 100;
+    const dr = Number($('#co-dcf-d').value) / 100;
+    const tg = Number($('#co-dcf-t').value) / 100;
+    const yrs = Math.round(Number($('#co-dcf-y').value));
+    if (!isFinite(g) || !isFinite(dr) || !isFinite(tg) || !isFinite(yrs) || yrs < 1 || yrs > 30) {
+      toast('Enter valid DCF assumptions', 'warn');
+      return;
+    }
+    recalc.disabled = true;
+    dcfOut.innerHTML = '';
+    dcfOut.appendChild(spinner('Running DCF…'));
+    try {
+      const data = await api('/company/' + encodeURIComponent(sym) + '/dcf?growth=' + g + '&discount=' + dr
+        + '&terminal=' + tg + '&years=' + yrs);
+      paintDcf(data);
+    } catch (e) {
+      dcfOut.innerHTML = '';
+      dcfOut.appendChild(unavailable(e.message || String(e), null));
+    } finally {
+      recalc.disabled = false;
+    }
+  });
+  body.push(el('div', { class: 'co-sub' }, 'DCF calculator (deterministic — server-computed)'));
+  body.push(el('div', { class: 'form-row co-dcf-form' }, gIn, dIn, tIn, yIn, recalc));
+  body.push(dcfOut);
+  if (pkg.dcf) paintDcf({ dcf: pkg.dcf, scenarios: pkg.scenarios });
+  body.push(coDisclosure('valuation notes', v.errors, v.notes));
+  return coCard('Valuation & DCF', ...body);
+}
+
+/* SEC filings, insiders, institutions, offerings, risk-factor diff. */
+function coSecCard(pkg) {
+  const s = pkg.sec;
+  if (!s) return coCard('SEC filings', emptyTable('SEC block unavailable'));
+  const fi = s.filing_intelligence || {};
+  const body = [];
+  body.push(coStats([
+    stat('CIK', fi.cik != null ? String(fi.cik) : null),
+    stat('Entity', fi.entity_name || null),
+    stat('Filings tracked', Array.isArray(fi.periodic) ? String(fi.periodic.length) : null),
+  ]));
+  const periodic = Array.isArray(fi.periodic) ? fi.periodic : [];
+  if (periodic.length) {
+    const byForm = {};
+    for (const f of periodic) {
+      const form = String((f || {}).form || '?');
+      byForm[form] = (byForm[form] || 0) + 1;
+    }
+    body.push(el('div', { class: 'co-chiprow' },
+      ...Object.entries(byForm).map(([form, n]) => chip(form + ' ×' + n, false))));
+    body.push(table(
+      ['Form', 'Filed', 'Period', 'Document'],
+      periodic.slice(0, 25).map((f) => [
+        String((f || {}).form || '—'),
+        String((f || {}).filing_date || '—'),
+        String((f || {}).report_date || '—'),
+        (f || {}).primary_document_url
+          ? el('a', { href: String(f.primary_document_url), target: '_blank', rel: 'noopener noreferrer' }, 'view')
+          : '—',
+      ])));
+  } else {
+    body.push(emptyTable('no periodic filings found'));
+  }
+  const ins = s.insiders;
+  if (ins && typeof ins === 'object') {
+    body.push(el('div', { class: 'co-sub' }, 'Insider activity (Form 4)'));
+    body.push(coStats([
+      stat('Net insider shares (90d)', ins.net_insider_shares_90d != null
+        ? el('span', { class: clsPnl(ins.net_insider_shares_90d) }, fmtCompact(Number(ins.net_insider_shares_90d)))
+        : null),
+      stat('Form 4 filings', Array.isArray(ins.filings) ? String(ins.filings.length) : null,
+        ins.as_of ? 'as of ' + ins.as_of : null),
+    ]));
+  }
+  const inst = s.institutional;
+  if (inst && typeof inst === 'object' && Array.isArray(inst.holders) && inst.holders.length) {
+    body.push(el('div', { class: 'co-sub' }, 'Institutional holders'));
+    body.push(coStats([
+      stat('Insiders %', inst.insiders_pct != null ? fmtNum(Number(inst.insiders_pct) * 100, 1) + '%' : null),
+      stat('Institutions %', inst.institutions_pct != null ? fmtNum(Number(inst.institutions_pct) * 100, 1) + '%' : null),
+      stat('Institutions (float) %', inst.institutions_float_pct != null ? fmtNum(Number(inst.institutions_float_pct) * 100, 1) + '%' : null),
+    ]));
+    body.push(table(
+      ['Holder', '% held', 'Shares', 'Value', 'Reported'],
+      inst.holders.slice(0, 8).map((h) => [
+        String((h || {}).holder || '—'),
+        (h || {}).pct_held != null ? fmtNum(Number(h.pct_held) * 100, 2) + '%' : '—',
+        (h || {}).shares != null ? fmtCompact(Number(h.shares)) : '—',
+        (h || {}).value != null ? fmtCompact(Number(h.value)) : '—',
+        String((h || {}).date_reported || '—'),
+      ])));
+  }
+  if (s.offerings != null) {
+    const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Offerings / S-1 activity'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    if (Array.isArray(s.offerings)) {
+      for (const o of s.offerings.slice(0, 10)) list.appendChild(genericItem(o));
+    } else list.appendChild(genericItem(s.offerings));
+    box.appendChild(list);
+    body.push(box);
+  }
+  const rfd = s.risk_factor_diff;
+  if (rfd && typeof rfd === 'object') {
+    const numOr = (v) => (v == null ? '—' : String(v));
+    const box = el('details', { class: 'co-disclosure' },
+      el('summary', {}, 'Risk-factor diff — +' + numOr(rfd.added_sentences)
+        + ' / −' + numOr(rfd.removed_sentences) + ' sentences'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    list.appendChild(el('div', { class: 'co-note' },
+      'paragraphs +' + numOr(rfd.added_paragraphs) + ' / −' + numOr(rfd.removed_paragraphs)));
+    for (const sent of (Array.isArray(rfd.added_samples) ? rfd.added_samples : []).slice(0, 5)) {
+      list.appendChild(el('div', { class: 'co-note' }, '+ ' + coShort(sent, 320)));
+    }
+    for (const sent of (Array.isArray(rfd.removed_samples) ? rfd.removed_samples : []).slice(0, 5)) {
+      list.appendChild(el('div', { class: 'co-note' }, '− ' + coShort(sent, 320)));
+    }
+    if (rfd.latest && rfd.latest.url) {
+      list.appendChild(el('div', { class: 'co-note faint' },
+        'latest ', el('a', { href: String(rfd.latest.url), target: '_blank', rel: 'noopener noreferrer' },
+          String(rfd.latest.accession || '10-K')),
+        rfd.previous && rfd.previous.url ? el('span', {}, ' vs ') : null,
+        rfd.previous && rfd.previous.url ? el('a', { href: String(rfd.previous.url), target: '_blank', rel: 'noopener noreferrer' },
+          String(rfd.previous.accession || 'prior')) : null));
+    }
+    box.appendChild(list);
+    body.push(box);
+  }
+  body.push(coDisclosure('SEC notes', s.errors, s.notes));
+  return coCard('SEC filings & ownership', ...body);
+}
+
+/* Earnings card: surprises, ratings, targets, estimates, 8-K guidance. */
+function coEarningsCard(pkg) {
+  const e = pkg.earnings;
+  if (!e) return coCard('Earnings', emptyTable('earnings block unavailable'));
+  const body = [];
+  body.push(coStats([
+    stat('Next earnings', e.next_earnings_date || null),
+    stat('Surprises tracked', Array.isArray(e.surprises) ? String(e.surprises.length) : null),
+  ]));
+  if (Array.isArray(e.surprises) && e.surprises.length) {
+    body.push(table(
+      ['Period', 'Estimate', 'Actual', 'Surprise %'],
+      e.surprises.slice(0, 12).map((s) => [
+        String((s || {}).period || '—'),
+        (s || {}).eps_estimate != null ? fmtNum(Number(s.eps_estimate), 2) : '—',
+        (s || {}).eps_actual != null ? fmtNum(Number(s.eps_actual), 2) : '—',
+        (s || {}).surprise_pct != null
+          ? el('span', { class: clsPnl(s.surprise_pct) }, fmtSigned(Number(s.surprise_pct), 1) + '%')
+          : '—',
+      ])));
+  } else {
+    body.push(emptyTable('no earnings surprises in window'));
+  }
+  const r = e.ratings;
+  if (r && typeof r === 'object') {
+    const chips = Object.entries(r)
+      .filter(([k, v]) => k !== 'period' && v != null && Number(v) > 0)
+      .map(([k, v]) => chip(k.replace(/_/g, ' ') + ' ×' + fmtNum(Number(v), 0), false));
+    if (chips.length) {
+      body.push(el('div', { class: 'co-sub' }, 'Analyst ratings' + (r.period ? ' (' + r.period + ')' : '')));
+      body.push(el('div', { class: 'co-chiprow' }, ...chips));
+    }
+  }
+  const pt = e.price_targets;
+  if (pt && typeof pt === 'object') {
+    body.push(el('div', { class: 'co-sub' }, 'Analyst price targets'));
+    body.push(coStats([
+      stat('Current', pt.current != null ? '$' + fmtNum(Number(pt.current), 2) : null),
+      stat('Mean', pt.mean != null ? '$' + fmtNum(Number(pt.mean), 2) : null),
+      stat('Median', pt.median != null ? '$' + fmtNum(Number(pt.median), 2) : null),
+      stat('Low', pt.low != null ? '$' + fmtNum(Number(pt.low), 2) : null),
+      stat('High', pt.high != null ? '$' + fmtNum(Number(pt.high), 2) : null),
+    ]));
+  }
+  if (e.estimates && typeof e.estimates === 'object' && Object.keys(e.estimates).length) {
+    const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Estimates'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    list.appendChild(quoteTable(e.estimates));
+    box.appendChild(list);
+    body.push(box);
+  }
+  if (e.growth_trends && typeof e.growth_trends === 'object' && Object.keys(e.growth_trends).length) {
+    /* {metric: {period: pct}} → period rows × metric columns. */
+    const metrics = Object.keys(e.growth_trends).filter((k) => e.growth_trends[k] && typeof e.growth_trends[k] === 'object');
+    const periods = [];
+    for (const m of metrics) {
+      for (const p of Object.keys(e.growth_trends[m])) if (!periods.includes(p)) periods.push(p);
+    }
+    periods.sort();
+    if (metrics.length && periods.length) {
+      body.push(el('div', { class: 'co-sub' }, 'Growth trends (% YoY)'));
+      body.push(table(
+        ['Period', ...metrics.map((m) => ({ label: m.replace(/_yoy$/, ''), num: true }))],
+        periods.map((p) => [String(p).slice(0, 7),
+          ...metrics.map((m) => {
+            const v = e.growth_trends[m][p];
+            return v == null ? null : el('span', { class: clsPnl(v) }, fmtSigned(Number(v), 1) + '%');
+          })])));
+    }
+  }
+  const g = e.guidance;
+  if (g && typeof g === 'object') {
+    const cands = Array.isArray(g.candidates) ? g.candidates : [];
+    const box = el('details', { class: 'co-disclosure' },
+      el('summary', {}, '8-K guidance candidates (' + cands.length + ') — links to primary documents only'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    if (g.note) list.appendChild(el('div', { class: 'co-note faint' }, String(g.note)));
+    for (const cnd of cands.slice(0, 10)) {
+      const row = el('div', { class: 'news-item' });
+      if (cnd && cnd.url) {
+        row.appendChild(el('a', { href: String(cnd.url), target: '_blank', rel: 'noopener noreferrer' },
+          String(cnd.form || '8-K') + ' ' + String(cnd.filing_date || '')));
+      } else {
+        row.appendChild(document.createTextNode(String((cnd || {}).form || '8-K')));
+      }
+      if (cnd && cnd.excerpt) row.appendChild(el('div', { class: 'faint' }, coShort(cnd.excerpt, 240)));
+      list.appendChild(row);
+    }
+    if (!cands.length) list.appendChild(el('div', { class: 'faint' }, 'no candidates in window'));
+    box.appendChild(list);
+    body.push(box);
+  }
+  body.push(coDisclosure('earnings notes', e.errors, e.notes));
+  return coCard('Earnings', ...body);
+}
+
+/* Dividends card — ETF branch shows distributions + fund extras; company
+   branch shows the distribution history (empty is reported honestly). */
+function coDividendsCard(pkg) {
+  const d = pkg.dividends;
+  if (!d) return coCard('Dividends & distributions', emptyTable('dividends block unavailable'));
+  const isEtf = pkg.quote_type === 'etf' || d.etf_extras != null;
+  const body = [];
+  const dists = Array.isArray(d.distributions) ? d.distributions : [];
+  if (dists.length) {
+    body.push(table(
+      ['Ex-date', 'Amount'],
+      dists.slice(-14).reverse().map((r) => [
+        String((r || {}).ex_date || '—'),
+        (r || {}).amount != null ? fmtNum(Number(r.amount), 4) : '—',
+      ])));
+  } else {
+    body.push(emptyTable('no distributions in the available window'));
+  }
+  const at = d.annual_totals;
+  if (at && typeof at === 'object' && Object.keys(at).length) {
+    const years = Object.keys(at).sort();
+    const bars = years.map((y) => ({ label: y, value: at[y] != null ? Number(at[y]) : null }));
+    const chart = opBarsSvg(bars, {
+      w: 560, h: 200, aria: 'distributions per year',
+      barFmt: (v) => fmtNum(v, 2), yFmt: (v) => fmtNum(v, 2),
+    });
+    if (chart) {
+      body.push(el('div', { class: 'co-sub' }, 'Distributions per year'));
+      body.push(el('div', { class: 'op-wrap' }, chart));
+    }
+  }
+  body.push(coStats([
+    stat('Frequency', d.frequency || null),
+    stat('Variable', d.variable_distributions != null ? (d.variable_distributions ? 'yes' : 'no') : null),
+    stat('Payout ratio', d.payout_ratio != null ? fmtNum(Number(d.payout_ratio), 3) : null,
+      d.payout_ratio == null ? 'not scoreable' : null),
+    stat('Coverage', d.coverage != null ? fmtNum(Number(d.coverage), 2) : null),
+    stat('YoY growth', d.yoy_growth && typeof d.yoy_growth === 'object'
+      ? Object.entries(d.yoy_growth).map(([y, v]) => y + ': ' + fmtNum(Number(v), 1) + '%').join(' · ')
+      : (d.yoy_growth != null ? fmtNum(Number(d.yoy_growth), 1) + '%' : null)),
+    stat('CAGR', d.cagr != null ? fmtNum(Number(d.cagr), 1) + '%' : null),
+  ]));
+  if (d.upcoming && typeof d.upcoming === 'object') {
+    const u = d.upcoming;
+    if (u.ex_dividend_date || u.dividend_date || u.amount != null) {
+      body.push(coStats([
+        stat('Next ex-date', u.ex_dividend_date || null),
+        stat('Next pay date', u.dividend_date || null),
+        stat('Amount', u.amount != null ? fmtNum(Number(u.amount), 4) : null),
+      ]));
+    }
+  }
+  if (d.pay_date_source_note) body.push(el('div', { class: 'co-note faint' }, d.pay_date_source_note));
+  const ex = d.etf_extras;
+  if (ex && typeof ex === 'object') {
+    body.push(el('div', { class: 'co-sub' }, 'Fund profile'));
+    body.push(coStats([
+      stat('Category', ex.category || null),
+      stat('Family', ex.family || null),
+      stat('Legal type', ex.legal_type || null),
+      stat('Total assets', ex.total_assets != null ? fmtCompact(Number(ex.total_assets)) : null),
+      stat('Total return proxy', ex.total_return_proxy != null
+        ? fmtNum(Number(ex.total_return_proxy) * 100, 1) + '%' : null,
+        ex.total_return_proxy != null ? 'fraction × 100 — proxy, not NAV' : null),
+    ]));
+    if (ex.nav_note) body.push(el('div', { class: 'co-note faint' }, 'NAV: ' + ex.nav_note));
+    if (ex.proxy_note) body.push(el('div', { class: 'co-note faint' }, ex.proxy_note));
+    const th = Array.isArray(ex.top_holdings) ? ex.top_holdings : [];
+    if (th.length) {
+      body.push(el('div', { class: 'co-sub' }, 'Top holdings'));
+      body.push(table(['Holding', '% of fund'], th.slice(0, 10).map((h) => [
+        String((h || {}).name || '—'),
+        (h || {}).pct != null ? fmtNum(Number(h.pct) * 100, 2) + '%' : '—',
+      ])));
+    }
+    const sw = ex.sector_weightings;
+    if (sw && typeof sw === 'object') {
+      const entries = Object.entries(sw)
+        .map(([k, v]) => ({ label: k.replace(/_/g, ' '), value: v != null ? Number(v) * 100 : null }))
+        .sort((a, b) => (b.value || 0) - (a.value || 0))
+        .slice(0, 8);
+      const chart = opBarsSvg(entries, {
+        w: 560, h: 210, aria: 'sector weightings by percent',
+        barFmt: (v) => fmtNum(v, 1) + '%', yFmt: (v) => fmtNum(v, 0) + '%',
+      });
+      if (chart) {
+        body.push(el('div', { class: 'co-sub' }, 'Sector weightings (%)'));
+        body.push(el('div', { class: 'op-wrap' }, chart));
+      }
+    }
+  }
+  if (!isEtf && d.composition && typeof d.composition === 'object') {
+    body.push(el('div', { class: 'co-note faint' },
+      'Distribution composition: ordinary ' + (d.composition.ordinary == null ? 'n/a' : d.composition.ordinary)
+      + ', return of capital ' + (d.composition.return_of_capital == null ? 'n/a' : d.composition.return_of_capital)
+      + (d.composition.note ? ' — ' + d.composition.note : '')));
+  }
+  body.push(coDisclosure('dividends notes', d.errors, d.notes));
+  return coCard(isEtf ? 'Dividends & fund profile' : 'Dividends & distributions', ...body);
+}
+
+/* Fundamental score card: total + per-component bars (contract §3.5). */
+function coScoreCard(pkg) {
+  const s = pkg.score;
+  if (!s || typeof s !== 'object') return coCard('Fundamental score', emptyTable('score unavailable'));
+  const total = s.total != null ? Number(s.total) : null;
+  const cls = total == null ? '' : total >= 70 ? 'pos' : total >= 40 ? '' : 'neg';
+  const body = [];
+  body.push(el('div', { class: 'co-score-head' },
+    el('div', { class: 'co-score-total ' + cls }, total == null ? '—' : fmtNum(total, 1)),
+    el('div', {},
+      el('div', { class: 'co-chiprow' },
+        chip(String(s.methodology || 'unknown'), false),
+        chip('rubric ' + String(s.rubric_version || '?'), false)),
+      el('div', { class: 'co-score-bar' },
+        el('div', {
+          class: 'co-score-fill ' + cls,
+          style: 'width:' + (total == null ? 0 : Math.max(0, Math.min(100, total))) + '%',
+        })))));
+  const comps = s.components && typeof s.components === 'object' ? s.components : null;
+  if (comps && Object.keys(comps).length) {
+    const rows = Object.entries(comps).map(([name, c]) => {
+      const sc = c && c.score != null ? Number(c.score) : null;
+      const missing = c && Array.isArray(c.missing) ? c.missing : [];
+      const used = c && Array.isArray(c.inputs_used) ? c.inputs_used : [];
+      return el('div', { class: 'co-comp' },
+        el('div', { class: 'co-comp-name' }, name.replace(/_/g, ' ')),
+        el('div', { class: 'co-comp-bar' },
+          el('div', {
+            class: 'co-comp-fill ' + (sc == null ? 'co-comp-na' : sc >= 70 ? 'pos' : sc >= 40 ? '' : 'neg'),
+            style: 'width:' + (sc == null ? 0 : Math.max(0, Math.min(100, sc))) + '%',
+          })),
+        el('div', { class: 'co-comp-score ' + (sc == null ? 'faint' : clsPnl(sc - 50)) },
+          sc == null ? 'n/a' : fmtNum(sc, 0)),
+        el('div', { class: 'co-comp-meta faint' },
+          used.length ? 'uses: ' + used.slice(0, 3).join(', ') : '',
+          missing.length ? ' · missing: ' + missing.slice(0, 3).join(', ') : ''));
+    });
+    body.push(...rows);
+  }
+  if (Array.isArray(s.missing) && s.missing.length) {
+    body.push(el('div', { class: 'co-note faint' },
+      'components excluded from scoring: ' + s.missing.map((m) => String(m)).join(', ')));
+  }
+  if (s.weights_used && typeof s.weights_used === 'object' && Object.keys(s.weights_used).length) {
+    const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Component weights (renormalised)'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    list.appendChild(table(['Component', { label: 'Weight', num: true }],
+      Object.entries(s.weights_used).map(([k, wv]) =>
+        [k.replace(/_/g, ' '), wv != null ? fmtNum(Number(wv) * 100, 1) + '%' : '—'])));
+    box.appendChild(list);
+    body.push(box);
+  }
+  body.push(coDisclosure('score notes', null, s.notes));
+  return coCard('Fundamental score', ...body);
+}
+
+VIEWS.company = {
+  title: 'Company Research',
+  async render(c, param, query) {
+    const host = el('div');
+    c.appendChild(host);
+    const initial = ((param || (query && query.symbol) || getStoredSym() || '')).trim().toUpperCase();
+    host.appendChild(symbolBar(initial, (s) => {
+      location.hash = '#/company/' + encodeURIComponent(s);
+    }));
+    const content = el('div');
+    host.appendChild(content);
+    if (!initial) {
+      content.appendChild(el('div', { class: 'loading-box dim' }, 'Enter a symbol to load company research.'));
+      return;
+    }
+    if (!CO_SYMBOL_RE.test(initial)) {
+      content.appendChild(unavailable('Invalid symbol "' + initial + '" — use 1-12 letters/digits, dots or hyphens (e.g. AAPL, BRK.B).', null));
+      return;
+    }
+    const sym = initial;
+    setStoredSym(sym);
+    content.innerHTML = '';
+    content.appendChild(spinner('Loading company package for ' + sym + '…'));
+    let pkg;
+    try {
+      pkg = await api('/company/' + encodeURIComponent(sym));
+    } catch (e) {
+      content.innerHTML = '';
+      content.appendChild(unavailable(e.message || String(e), () => renderRoute()));
+      return;
+    }
+    content.innerHTML = '';
+    /* Header strip. */
+    const prof = pkg.profile || {};
+    const header = el('div', { class: 'co-header' },
+      el('div', { class: 'co-header-title' },
+        el('h2', {}, String(prof.name || sym) + ' ', el('span', { class: 'mono dim' }, sym)),
+        el('div', { class: 'co-chiprow' },
+          chip(String(pkg.quote_type || 'unknown'), false),
+          pkg.as_of ? chip('as of ' + pkg.as_of, false) : null,
+          pkg.generated_at_utc ? chip('generated ' + fmtUtc(pkg.generated_at_utc), false) : null,
+          el('button', {
+            class: 'btn btn-sm', type: 'button',
+            onclick: () => { location.hash = '#/compare?symbols=' + encodeURIComponent(sym); },
+          }, 'Compare…'))),
+      pkg.source ? el('div', { class: 'source-label' }, 'source: ' + pkg.source) : null);
+    content.appendChild(header);
+    const grid = el('div', { class: 'co-grid' });
+    grid.appendChild(coScoreCard(pkg));
+    grid.appendChild(coOverviewCard(pkg));
+    grid.appendChild(coStatementsCard(pkg));
+    grid.appendChild(coHealthCard(pkg));
+    grid.appendChild(coValuationCard(pkg, sym));
+    grid.appendChild(coSecCard(pkg));
+    grid.appendChild(coEarningsCard(pkg));
+    grid.appendChild(coDividendsCard(pkg));
+    content.appendChild(grid);
+    const notes = coDisclosure('Package errors & notes', pkg.errors, pkg.notes);
+    if (notes) content.appendChild(notes);
+  },
+};
+
+/* Overview/research card — profile + business summary. */
+function coOverviewCard(pkg) {
+  const p = pkg.profile || {};
+  const body = [];
+  body.push(coStats([
+    stat('Sector', p.sector || null),
+    stat('Industry', p.industry || null),
+    stat('Employees', p.employees != null || p.fullTimeEmployees != null
+      ? fmtInt(Number(p.employees != null ? p.employees : p.fullTimeEmployees)) : null),
+    stat('Quote type', pkg.quote_type || null),
+  ]));
+  if (p.business_summary) {
+    const txt = String(p.business_summary);
+    if (txt.length > 280) {
+      const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Business summary'));
+      box.appendChild(el('div', { class: 'co-disclosure-body' }, txt));
+      body.push(box);
+    } else {
+      body.push(el('div', { class: 'co-note' }, txt));
+    }
+  }
+  for (const key of ['segments', 'customer_concentration', 'competitive_positioning', 'research_signals']) {
+    if (p[key] != null) {
+      const box = el('details', { class: 'co-disclosure' }, el('summary', {}, key.replace(/_/g, ' ')));
+      const list = el('div', { class: 'co-disclosure-body' });
+      if (Array.isArray(p[key])) {
+        for (const item of p[key]) list.appendChild(genericItem(item));
+      } else if (typeof p[key] === 'object') {
+        list.appendChild(quoteTable(p[key]));
+      } else {
+        list.appendChild(document.createTextNode(String(p[key])));
+      }
+      box.appendChild(list);
+      body.push(box);
+    }
+  }
+  return coCard('Company overview', ...body);
+}
+
+/* ============================================================================
+   VIEW: Compare (v0.5 §5)
+   #/compare?symbols=A,B[,C,D] — side-by-side core metrics from /api/compare.
+   ========================================================================== */
+
+const CO_CMP_COLS = [
+  { key: 'score_total', label: 'Score', fmt: (v) => el('span', { class: v >= 70 ? 'pos' : v >= 40 ? '' : 'neg' }, fmtNum(v, 1)) },
+  { key: 'quote_type', label: 'Type', fmt: (v) => chip(String(v || '—'), false) },
+  { key: 'pe', label: 'P/E', fmt: (v) => fmtNum(v, 1) },
+  { key: 'ps', label: 'P/S', fmt: (v) => fmtNum(v, 2) },
+  { key: 'pb', label: 'P/B', fmt: (v) => fmtNum(v, 2) },
+  { key: 'fcf_yield', label: 'FCF yield', fmt: (v) => fmtNum(v * 100, 2) + '%' },
+  { key: 'revenue_growth', label: 'Rev growth', fmt: (v) => fmtNum(v, 1) + '%' },
+  { key: 'net_margin', label: 'Net margin', fmt: (v) => fmtNum(v, 1) + '%' },
+  { key: 'dividend_yield', label: 'Div yield', fmt: (v) => fmtNum(v, 2) + '%' },
+  { key: 'distribution_stability', label: 'Dist. stability', fmt: (v) => (v == null ? '—' : v ? 'yes' : 'no') },
+];
+
+VIEWS.compare = {
+  title: 'Compare',
+  async render(c, param, query) {
+    const host = el('div');
+    c.appendChild(host);
+    const fromQuery = ((query && query.symbols) || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+    const initial = fromQuery.length ? fromQuery.join(', ') : getStoredSym();
+    const input = el('input', {
+      class: 'input', type: 'text', value: initial,
+      placeholder: 'AAPL, MSFT, SCHD', spellcheck: 'false',
+      style: 'text-transform:uppercase;min-width:220px',
+    });
+    const go = () => {
+      const syms = [];
+      for (const raw of input.value.split(',')) {
+        const s = raw.trim().toUpperCase();
+        if (!s) continue;
+        if (!CO_SYMBOL_RE.test(s)) { toast('Invalid symbol: ' + s, 'warn'); return; }
+        if (!syms.includes(s)) syms.push(s);
+      }
+      if (syms.length < 2 || syms.length > 4) {
+        toast('Compare needs 2-4 distinct symbols', 'warn');
+        return;
+      }
+      location.hash = '#/compare?symbols=' + encodeURIComponent(syms.join(','));
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    host.appendChild(el('div', { class: 'form-row' },
+      el('div', { class: 'form-field' }, el('label', {}, 'Symbols (comma-separated, 2-4)'), input),
+      el('button', { class: 'btn btn-primary', type: 'button', onclick: go }, 'Compare')));
+    const content = el('div');
+    host.appendChild(content);
+    const syms = fromQuery;
+    if (syms.length < 2) {
+      content.appendChild(el('div', { class: 'loading-box dim' },
+        'Enter 2-4 symbols (e.g. AAPL, MSFT) and press Compare.'));
+      return;
+    }
+    content.appendChild(spinner('Comparing ' + syms.join(', ') + '…'));
+    let data;
+    try {
+      data = await api('/compare?symbols=' + encodeURIComponent(syms.join(',')));
+    } catch (e) {
+      content.innerHTML = '';
+      content.appendChild(unavailable(e.message || String(e), () => renderRoute()));
+      return;
+    }
+    content.innerHTML = '';
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    if (!rows.length) {
+      content.appendChild(unavailable('No comparison rows returned.', null));
+    } else {
+      const headers = [{ label: 'Symbol' }, ...CO_CMP_COLS.map((col) => ({ label: col.label, num: col.key !== 'quote_type' }))];
+      const body = rows.map((r) => {
+        const sym = String((r || {}).symbol || '?');
+        return [
+          el('a', { href: '#/company/' + encodeURIComponent(sym), class: 'mono' }, sym),
+          ...CO_CMP_COLS.map((col) => {
+            const v = (r || {})[col.key];
+            if (v == null) return '—';
+            try { return col.fmt(v); } catch (_) { return String(v); }
+          }),
+        ];
+      });
+      content.appendChild(el('div', { class: 'co-sub' },
+        'Core metrics — FCF yield shown as % of price; growth/margin/yield fields are percent (contract §3.5 units)'));
+      content.appendChild(table(headers, body));
+    }
+    const notes = coDisclosure('Compare errors & notes', data.errors, data.notes);
+    if (notes) content.appendChild(notes);
   },
 };
 

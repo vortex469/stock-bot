@@ -2,7 +2,7 @@
 
 Credentials are NEVER stored in source code. Resolution order:
 1. Environment variable STOCKLENS_FINNHUB_KEY (or FINNHUB_API_KEY)
-2. ~/.config/stock-analyst/credentials.json  ({"finnhub_api_key": "***"}, chmod 600)
+2. ~/.config/stock-analyst/credentials.json  ({"finnhub_api_key": "sk_your_finnhub_key_here"}, chmod 600)
 """
 from __future__ import annotations
 

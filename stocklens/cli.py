@@ -627,6 +627,185 @@ def cmd_report(args) -> int:
     return 0
 
 
+def _fmt_scalar(v) -> str:
+    """Best-effort scalar formatting for the human report (never raises)."""
+    if v is None:
+        return "n/a"
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if isinstance(v, float):
+        return f"{v:,.4f}".rstrip("0").rstrip(".")
+    return str(v)
+
+
+def _print_block(title: str, block) -> None:
+    """Print one package section defensively: scalars directly, small dicts
+    inline, anything else skipped (the --json escape hatch carries detail)."""
+    print(f"-- {title} --")
+    if not isinstance(block, dict):
+        print(f"  {_fmt_scalar(block)}")
+        return
+    printed = False
+    for key, val in block.items():
+        if val is None or isinstance(val, (str, int, float, bool)):
+            print(f"  {key}: {_fmt_scalar(val)}")
+            printed = True
+        elif isinstance(val, dict) and len(val) <= 10:
+            inner = ", ".join(f"{ik}={_fmt_scalar(iv)}"
+                              for ik, iv in list(val.items())[:10]
+                              if iv is None or isinstance(iv, (str, int, float, bool)))
+            if inner:
+                print(f"  {key}: {inner}")
+                printed = True
+    if not printed:
+        print("  (see --json for nested detail)")
+
+
+def _print_company(pkg: dict) -> None:
+    name = pkg.get("name") or pkg.get("symbol")
+    print(f"=== {pkg.get('symbol')} — {name} "
+          f"({pkg.get('quote_type') or 'unknown type'}) ===")
+    print(f"as_of: {pkg.get('as_of')} | generated: {pkg.get('generated_at_utc')}")
+    src = pkg.get("source")
+    if isinstance(src, dict):
+        print("sources: " + ", ".join(f"{k}={v}" for k, v in src.items()))
+    elif src:
+        print(f"source: {src}")
+    for section in ("profile", "statements", "health", "valuation", "dcf",
+                    "scenarios", "sec", "earnings", "dividends", "score"):
+        if section in pkg:
+            _print_block(section, pkg[section])
+    errs = pkg.get("errors") or []
+    if errs:
+        print("-- errors --")
+        for e in errs:
+            print(f"  {e}")
+    notes = pkg.get("notes") or []
+    if notes:
+        print(f"-- notes ({len(notes)}; full list via --json) --")
+        for n in notes[:5]:
+            print(f"  {n}")
+
+
+def _print_compare(out: dict) -> None:
+    syms = out.get("symbols") or []
+    print(f"=== comparison: {', '.join(syms) or 'n/a'} ===")
+    rows = out.get("rows")
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, dict):
+                sym = row.get("symbol", "?")
+                print(f"-- {sym} --")
+                for key, val in row.items():
+                    if key == "symbol":
+                        continue
+                    if val is None or isinstance(val, (str, int, float, bool)):
+                        print(f"  {key}: {_fmt_scalar(val)}")
+                    elif isinstance(val, dict) and len(val) <= 10:
+                        inner = ", ".join(f"{ik}={_fmt_scalar(iv)}"
+                                          for ik, iv in list(val.items())[:10]
+                                          if iv is None or isinstance(iv, (str, int, float, bool)))
+                        if inner:
+                            print(f"  {key}: {inner}")
+            else:
+                print(f"  {_fmt_scalar(row)}")
+    else:
+        print(f"  rows: {_fmt_scalar(rows)}")
+    errs = out.get("errors") or []
+    if errs:
+        print("-- errors --")
+        for e in errs:
+            print(f"  {e}")
+
+
+def cmd_company(args) -> int:
+    """v0.5 company research package / comparison (frozen v0.5 contract §5).
+
+    Forms:
+      stocklens company SYMBOL [--sections csv] [--dcf-growth X]
+          [--dcf-discount X] [--dcf-terminal X] [--dcf-years N] [--json]
+      stocklens company compare SYM1 SYM2 [SYM3] [SYM4] [--json]
+
+    Read-only research — no trade execution anywhere (contract §0).
+    Exit 0 success, 2 invalid input/symbol, 1 unexpected failure.
+    """
+    from . import company as C
+
+    toks = list(args.company_args)
+    as_json = "--json" in toks
+    toks = [t for t in toks if t != "--json"]
+
+    if toks and toks[0] == "compare":
+        try:
+            out = C.compare_symbols(toks[1:])
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:  # noqa: BLE001
+            print(f"compare failed: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return 1
+        if as_json:
+            _out(out)
+        else:
+            _print_compare(out)
+        return 0
+
+    if not toks:
+        print("error: SYMBOL required (or 'compare SYM1 SYM2 ...')",
+              file=sys.stderr)
+        return 2
+    symbol = toks[0]
+    sections = None
+    dcf: dict = {}
+    try:
+        i = 1
+        while i < len(toks):
+            t = toks[i]
+            if t == "--sections" and i + 1 < len(toks):
+                sections = tuple(s.strip() for s in toks[i + 1].split(",")
+                                 if s.strip())
+                i += 2
+                continue
+            if t == "--dcf-growth" and i + 1 < len(toks):
+                dcf["growth_rate"] = float(toks[i + 1])
+                i += 2
+                continue
+            if t == "--dcf-discount" and i + 1 < len(toks):
+                dcf["discount_rate"] = float(toks[i + 1])
+                i += 2
+                continue
+            if t == "--dcf-terminal" and i + 1 < len(toks):
+                dcf["terminal_growth"] = float(toks[i + 1])
+                i += 2
+                continue
+            if t == "--dcf-years" and i + 1 < len(toks):
+                dcf["years"] = int(toks[i + 1])
+                i += 2
+                continue
+            print(f"error: unknown argument {t!r}", file=sys.stderr)
+            return 2
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        pkg = C.company_package(symbol, sections=sections,
+                                dcf_assumptions=dcf or None)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        print(f"company package failed: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 1
+    if as_json:
+        _out(pkg)
+    else:
+        _print_company(pkg)
+    return 0
+
+
 def cmd_verify(args) -> int:
     """Installation verification: deps, modules, DBs, optional live fetch."""
     checks: list[dict] = []
@@ -661,7 +840,8 @@ def cmd_verify(args) -> int:
     for mod in ("config", "data", "sec", "indicators", "patterns", "analysis",
                 "charts", "portfolio", "screener", "backtest", "alerts", "report",
                 "volume", "vwap", "fibonacci", "relative", "regime", "scenarios",
-                "ta", "options", "options_intel"):
+                "ta", "options", "options_intel", "fundamentals", "valuation",
+                "sec_intel", "earnings_div", "fundamental_score", "company"):
         check(f"module stocklens.{mod}", lambda m=mod: __import__(f"stocklens.{m}", fromlist=["x"]).__name__)
     from .config import CREDENTIALS_FILE, finnhub_available
 
@@ -672,6 +852,31 @@ def cmd_verify(args) -> int:
     from . import alerts as A
 
     check("alerts db init", lambda: (A.init_db(), "ok")[1])
+
+    def _company_composition():
+        """Offline composition check (contract §5): the composer wires all
+        five v0.5 research modules; stub them and verify the package shape."""
+        from unittest import mock
+
+        from . import company as C
+
+        class _Stub:
+            """Permissive stand-in: every attribute call returns {}."""
+
+            def __getattr__(self, _name):
+                return lambda *a, **k: {}
+
+        with mock.patch.object(C, "fundamentals", _Stub()), \
+                mock.patch.object(C, "valuation", _Stub()), \
+                mock.patch.object(C, "sec_intel", _Stub()), \
+                mock.patch.object(C, "earnings_div", _Stub()), \
+                mock.patch.object(C, "fundamental_score", _Stub()):
+            pkg = C.company_package("VERIFY")
+        if not isinstance(pkg, dict) or pkg.get("symbol") != "VERIFY":
+            raise AssertionError("company_package did not compose")
+        return f"{len(pkg)}-key package composed offline"
+
+    check("company_package composition (offline)", _company_composition)
     if not args.offline:
         from . import data as D
 
@@ -801,6 +1006,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--news", type=int, default=3)
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(fn=cmd_report)
+
+    # v0.5: `company` doubles as a namespace — REMAINDER keeps the direct
+    # form working while `compare` acts as a subcommand word (same manual
+    # convention as `options`).
+    sp = sub.add_parser("company", help="v0.5 company research package (company | compare)")
+    sp.add_argument("company_args", nargs=argparse.REMAINDER,
+                    help="SYMBOL [--sections csv] [--dcf-*] [--json] | compare SYM1 SYM2 [SYM3] [SYM4] [--json]")
+    sp.set_defaults(fn=cmd_company)
 
     sp = sub.add_parser("verify", help="installation verification")
     sp.add_argument("--offline", action="store_true", help="skip the live-quote check")

@@ -1,4 +1,4 @@
-# StockLens Dashboard (v0.2)
+# StockLens Dashboard (v0.5)
 
 A local, authenticated web dashboard over the StockLens engine. All numbers are
 computed deterministically by the Python engine; the local LLM only interprets
@@ -70,7 +70,7 @@ Symbol path parameters are validated strictly (1–12 chars, letters/digits/`.`/
 rewritten. AI-analyst upstream errors are logged server-side and returned to
 clients as a generic 503, never echoed.
 
-## Sections (11 views)
+## Sections (13 views)
 
 | Route | Contents |
 |---|---|
@@ -82,9 +82,26 @@ clients as a generic 503, never echoed.
 | `#/screen` | Rule-based screener over the watchlist |
 | `#/options` | Chain analytics: greeks, IV, PCR, expected move, ITM probabilities, liquidity warnings |
 | `#/fundamentals` | Key metrics + income/balance/cash-flow statements (period-keyed) |
+| `#/company` | v0.5 company research: score rubric, statements, health, valuation + interactive DCF, SEC intelligence, earnings, dividends |
+| `#/compare` | v0.5 side-by-side comparison of 2–4 symbols (core sections only) |
 | `#/sec` | EDGAR filings + news |
 | `#/alerts` | Alert CRUD + on-demand check |
 | `#/ai` | Local LLM chat — interprets engine-computed figures only |
+
+### v0.5 company research API
+
+All routes are session-authenticated (`Depends(require_session)`) and covered
+by the provider rate-limit middleware. Symbols are validated against
+`^[A-Za-z0-9][A-Za-z0-9.\-]{0,11}$` before any provider call.
+
+| Endpoint | Notes |
+|---|---|
+| `GET /api/company/{symbol}` | Full 18-key package. Optional query: `sections` (csv), `dcf_growth`, `dcf_discount`, `dcf_terminal`, `dcf_years`. Degraded sections still return HTTP 200 with per-section `errors`/`notes`; invalid assumptions → 422. |
+| `GET /api/company/{symbol}/dcf` | DCF alone with the same assumption query params. |
+| `GET /api/compare?symbols=A,B[,C,D]` | 2–4 symbols, core sections only (`valuation`, `statements`, `health`, `dividends`, `score`). |
+
+ETFs (e.g. SCHD, YMAX, VTI) skip statement/earnings sections per contract
+§1.1 — the payload says so explicitly instead of fabricating fundamentals.
 
 ## Data classification & provenance
 

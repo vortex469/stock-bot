@@ -25,9 +25,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from stocklens import (alerts, analysis, charts, config, data, monitor,
-                       options_intel, scenarios, screener, sec, ta,
-                       __version__)
+from stocklens import (alerts, analysis, charts, company, config, data,
+                       monitor, options_intel, scenarios, screener, sec, ta,
+                       valuation, __version__)
 from stocklens.portfolio import PortfolioDB
 from stocklens.web import analyst, auth
 from stocklens.web.auth import require_session
@@ -830,6 +830,130 @@ def create_app() -> FastAPI:
             "errors": errors,
             "as_of_utc": _now_utc(),
         })
+
+    # ------------------------- company / compare -------------------------- #
+    @app.get("/api/company/{symbol}")
+    def company_view(symbol: str,
+                     sections: str = Query("",
+                                           description="CSV subset"),
+                     dcf_growth: float | None = Query(None),
+                     dcf_discount: float | None = Query(None),
+                     dcf_terminal: float | None = Query(None),
+                     dcf_years: int | None = Query(None),
+                     _: str = Depends(require_session)):
+        """v0.5 company research package (contract §5).
+
+        ValueError (bad symbol/sections) -> 422; unexpected provider/data
+        failures -> 502 with a structured message (never a bare stack
+        trace). Section-level degradations ride inside the package itself
+        (R3/R4), so a partially degraded package is still a 200.
+        """
+        sym = _symbol(symbol)
+        secs = tuple(s.strip() for s in sections.split(",") if s.strip())
+        assumptions: dict = {}
+        if dcf_growth is not None:
+            assumptions["growth_rate"] = dcf_growth
+        if dcf_discount is not None:
+            assumptions["discount_rate"] = dcf_discount
+        if dcf_terminal is not None:
+            assumptions["terminal_growth"] = dcf_terminal
+        if dcf_years is not None:
+            assumptions["years"] = dcf_years
+        try:
+            pkg = company.company_package(
+                sym, sections=secs or None,
+                dcf_assumptions=assumptions or None)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        except Exception as exc:  # noqa: BLE001 - provider failure -> 502
+            return _err(f"company package failed for {sym}: "
+                        f"{type(exc).__name__}: {exc}", status=502)
+        return _json(pkg)
+
+    @app.get("/api/company/{symbol}/dcf")
+    def company_dcf(symbol: str,
+                    growth: float | None = Query(None),
+                    discount: float | None = Query(None),
+                    terminal: float | None = Query(None),
+                    years: int | None = Query(None),
+                    _: str = Depends(require_session)):
+        """DCF calculator with live recompute (contract §5 frontend).
+
+        Custom assumptions ride the frozen §3.2 scenario deltas; here the
+        r <= g_t guard is a 422 input error (assumption sensitivity is the
+        endpoint's purpose), while a scenario-level guard violation degrades
+        only that scenario. One data bundle feeds all four DCFs.
+        """
+        sym = _symbol(symbol)
+        overrides: dict = {}
+        if growth is not None:
+            overrides["growth_rate"] = growth
+        if discount is not None:
+            overrides["discount_rate"] = discount
+        if terminal is not None:
+            overrides["terminal_growth"] = terminal
+        if years is not None:
+            overrides["years"] = years
+        base = {**valuation.DCF_DEFAULTS, **overrides}
+        if base["discount_rate"] <= base["terminal_growth"]:
+            return _err(valuation._GUARD_MSG, status=422)
+        try:
+            bundle, fetch_errors = valuation._get_bundle(
+                None, sym, ("info", "statements"))
+        except Exception as exc:  # noqa: BLE001 - provider failure -> 502
+            return _err(f"DCF data unavailable for {sym}: "
+                        f"{type(exc).__name__}: {exc}", status=502)
+        errors: list[str] = list(fetch_errors)
+        notes: list[str] = []
+        scenarios_out: dict = {}
+        for name in ("bullish", "neutral", "bearish"):
+            deltas = valuation.SCENARIO_DELTAS[name]
+            scen_overrides = {k: base[k] + d for k, d in deltas.items()}
+            derivations = {k: f"assumption {k!r} {d:+} ({name})"
+                           for k, d in deltas.items()}
+            try:
+                scenarios_out[name] = valuation._dcf_core(
+                    sym, bundle, scen_overrides, derivations)
+            except ValueError as exc:  # scenario-level guard -> degrade
+                scenarios_out[name] = None
+                notes.append(f"{name}: {exc}")
+            except Exception as exc:  # noqa: BLE001 - degrade, never fatal
+                scenarios_out[name] = None
+                errors.append(f"{name}: {type(exc).__name__}: {exc}")
+        try:
+            base_payload = valuation._dcf_core(sym, bundle, overrides, {})
+        except Exception as exc:  # noqa: BLE001 - unexpected -> 502
+            return _err(f"DCF computation failed for {sym}: "
+                        f"{type(exc).__name__}: {exc}", status=502)
+        return _json({
+            "symbol": sym,
+            "assumptions": base,
+            "dcf": base_payload,
+            "scenarios": scenarios_out,
+            "errors": errors,
+            "notes": notes,
+            "generated_at_utc": _now_utc(),
+        })
+
+    @app.get("/api/compare")
+    def compare_view(symbols: str = Query(...),
+                     _: str = Depends(require_session)):
+        """Side-by-side core comparison of 2-4 symbols (contract §5).
+
+        Malformed tickers -> 400 (dashboard _symbol policy); wrong symbol
+        count -> 422 via the composer's strict validation.
+        """
+        tokens = [t for t in re.split(r"[,\s]+", symbols) if t.strip()]
+        for t in tokens:
+            _symbol(t)  # 400 on malformed before any provider work
+        try:
+            out = company.compare_symbols(tokens)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        except Exception as exc:  # noqa: BLE001 - provider failure -> 502
+            return _err(f"comparison failed: {type(exc).__name__}: {exc}",
+                        status=502)
+        return _json(out)
 
     # -------------------------------- alerts ------------------------------ #
     @app.get("/api/alerts")

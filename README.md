@@ -33,10 +33,19 @@ Strata/Qwen4 backend) drives it conversationally.
 │   ├── indicators.py       # RSI/MACD/Stoch/VWAP/SMA/EMA/ATR/BB/RelVol
 │   ├── patterns.py         # candlestick pattern detection
 │   ├── analysis.py         # support/resistance, divergences, summaries
+│   ├── ta.py               # v0.3 indicator engine (RSI/MACD/StochRSI/VWAP/BB)
 │   ├── charts.py           # interactive plotly candlestick charts -> HTML
 │   ├── portfolio.py        # SQLite portfolio (fractional shares, dividends, RoC)
 │   ├── screener.py         # rule-based screening
 │   ├── backtest.py         # sma_cross / rsi_reversion backtests
+│   ├── options.py          # v0.4 options chain analytics (greeks, IV, PCR)
+│   ├── options_intel.py    # v0.4 options intelligence layer
+│   ├── fundamentals.py     # v0.5 instrument classification + research bundle
+│   ├── valuation.py        # v0.5 multiples, DCF, scenarios
+│   ├── fundamental_score.py# v0.5 deterministic scoring rubric (equity + ETF)
+│   ├── earnings_div.py     # v0.5 earnings history/estimates + dividend analysis
+│   ├── sec_intel.py        # v0.5 filing intelligence, insiders, offerings, risk diffs
+│   ├── company.py          # v0.5 company package composer (18-key payload)
 │   ├── alerts.py           # SQLite price/indicator alerts + cooldown dedupe
 │   ├── report.py           # markdown market report generator
 │   └── cli.py              # command-line interface
@@ -80,6 +89,15 @@ $VENV -m stocklens screen --symbols AAPL,MSFT,LUNR --rule rsi_below:35 --rule re
 $VENV -m stocklens backtest AAPL --strategy sma_cross --fast 50 --slow 200 --period 5y
 ```
 
+Company research (v0.5 — fundamentals, valuation, score, SEC intelligence):
+
+```bash
+$VENV -m stocklens company LUNR                      # full 18-section package (JSON)
+$VENV -m stocklens company AAPL --sections score,valuation,dcf
+$VENV -m stocklens company MSFT --dcf-growth 0.10 --dcf-discount 0.09 --dcf-terminal 0.03
+$VENV -m stocklens company compare SCHD YMAX VTI AAPL --json   # side-by-side core metrics
+```
+
 Timeframes: `1m 2m 5m 15m 30m 1h 60m 1d 1wk 1mo` (provider limits apply:
 1m ≤ 7 days, 5m/15m ≤ 60 days, 1h ≤ 730 days — enforced and reported).
 
@@ -100,9 +118,9 @@ See `docs/cron-reports.md`. Short version: a Hermes cron job runs
 Free key at https://finnhub.io → then either:
 
 ```bash
-echo '{"finnhub_api_key": "***"}' > ~/.config/stock-analyst/credentials.json
+echo '{"finnhub_api_key": "sk_your_finnhub_key_here"}' > ~/.config/stock-analyst/credentials.json
 chmod 600 ~/.config/stock-analyst/credentials.json
 ```
 
-or `export STOCKLENS_FINNHUB_KEY=*** Free-tier realtime is limited; the
+or `export STOCKLENS_FINNHUB_KEY=sk_your_finnhub_key_here Free-tier realtime is limited; the
 skill labels every Finnhub payload with its source and timestamp.
