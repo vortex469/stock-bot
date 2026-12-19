@@ -147,6 +147,45 @@ def cmd_facts(args) -> int:
     return 0
 
 
+def _portfolio_change(db, args) -> int:
+    """edit / delete / undo / history. Every change is audited (source
+    "cli"); errors print {"error": ...} and exit 1; usage errors exit 2."""
+    from .portfolio import LedgerConflict, TransactionNotFound
+
+    def need(flag, value):
+        if value is None:
+            print(f"error: portfolio {args.portfolio_cmd} needs {flag}", file=sys.stderr)
+            return True
+        return False
+
+    try:
+        if args.portfolio_cmd == "history":
+            _out({"audit": db.audit_log(limit=args.limit or 50, tx_id=args.id)})
+            return 0
+        if args.portfolio_cmd == "undo":
+            if need("--audit-id N", args.audit_id):
+                return 2
+            _out(dict(ok=True, **db.undo(args.audit_id, source="cli")))
+            return 0
+        if need("--id N", args.id):
+            return 2
+        if args.portfolio_cmd == "delete":
+            if not args.yes:
+                # no prompt (non-interactive callers): show the row and stop
+                _out({"ok": False, "would_delete": db.get_transaction(args.id),
+                      "hint": "re-run with --yes to delete (undo via 'portfolio undo')"})
+                return 2
+            _out(dict(ok=True, **db.delete_transaction(args.id, source="cli")))
+            return 0
+        changes = {k: getattr(args, k) for k in
+                   ("date", "symbol", "tx_type", "quantity", "price", "fees", "note")}
+        _out(dict(ok=True, **db.update_transaction(args.id, changes, source="cli")))
+        return 0
+    except (TransactionNotFound, LedgerConflict, ValueError) as exc:
+        _out({"ok": False, "error": str(exc)})
+        return 1
+
+
 def cmd_portfolio(args) -> int:
     from .portfolio import PortfolioDB
 
@@ -172,8 +211,11 @@ def cmd_portfolio(args) -> int:
         _out({"ok": True, "distribution_id": dist_id, "duplicate": dist_id is None})
         return 0
     if args.portfolio_cmd == "list":
-        _out({"transactions": db.trades(args.symbol)})
+        # newest first, with ids for edit / delete
+        _out({"transactions": db.list_transactions(args.symbol)})
         return 0
+    if args.portfolio_cmd in ("edit", "delete", "undo", "history"):
+        return _portfolio_change(db, args)
     if args.portfolio_cmd == "positions":
         price_map = None
         if args.prices:
@@ -1028,7 +1070,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_facts)
 
     sp = sub.add_parser("portfolio", help="portfolio database management")
-    sp.add_argument("portfolio_cmd", choices=["add", "dividend", "list", "positions", "dividends", "import"])
+    sp.add_argument("portfolio_cmd", choices=["add", "dividend", "list", "positions", "dividends", "import",
+                                              "edit", "delete", "undo", "history"])
+    sp.add_argument("--id", type=int, default=None, help="transaction id for edit / delete / history")
+    sp.add_argument("--audit-id", dest="audit_id", type=int, default=None, help="audit entry for undo")
+    sp.add_argument("--yes", action="store_true", help="confirm 'delete'")
+    sp.add_argument("--limit", type=int, default=None, help="entries for 'history' (default 50)")
     sp.add_argument("--db", default=None)
     sp.add_argument("--file", default=None, help="CSV path for 'import'")
     sp.add_argument("--symbol", default=None)

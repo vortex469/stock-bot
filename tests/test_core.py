@@ -137,11 +137,16 @@ def test_cli_parser_subcommands():
 def test_cli_verify_offline(tmp_path, monkeypatch):
     """verify --offline must pass without any network."""
     monkeypatch.chdir(tmp_path)
+    from stocklens import config
     from stocklens.cli import cmd_verify
+
+    # never touch the real portfolio/alerts databases (verify opens both)
+    monkeypatch.setattr(config, "PORTFOLIO_DB", tmp_path / "portfolio.db")
+    monkeypatch.setattr(config, "ALERTS_DB", tmp_path / "alerts.db")
 
     class A:
         offline = True
 
-    # run in-process; it writes DBs into the real data dir which is fine
+    # run in-process against tmp_path databases
     rc = cmd_verify(A())
     assert rc == 0

@@ -157,3 +157,54 @@ def test_dividend_edit_date_and_note_only(db):
     db.undo(out["audit_id"])
     assert db.distributions("SCHD")[0]["ex_date"] == "2026-03-20"
     assert db.positions()["SCHD"]["dividends_received"] == pytest.approx(2.5)
+
+
+# --------------------------------------------------------------------------- #
+# CLI: portfolio list / edit / delete / history / undo
+# --------------------------------------------------------------------------- #
+def _cli(capsys, *argv):
+    import json
+
+    from stocklens.cli import main
+    rc = main(["portfolio", *argv])
+    return rc, json.loads(capsys.readouterr().out)
+
+
+def test_cli_list_edit_delete_undo(tmp_path, capsys):
+    path = str(tmp_path / "pf.db")
+    db = PortfolioDB(path)
+    a = db.add_transaction("XYZ", "BUY", quantity=10, price=100, date="2026-01-15")
+    b = db.add_transaction("XYZ", "BUY", quantity=5, price=110, date="2026-02-15")
+
+    rc, out = _cli(capsys, "list", "--db", path)
+    assert rc == 0 and [t["id"] for t in out["transactions"]] == [b, a]
+
+    rc, out = _cli(capsys, "edit", "--db", path, "--id", str(a), "--price", "95", "--note", "fix")
+    assert rc == 0 and out["transaction"]["price"] == 95 and out["audit_id"] >= 1
+
+    rc, out = _cli(capsys, "delete", "--db", path, "--id", str(b))      # no --yes
+    assert rc == 2 and out["would_delete"]["id"] == b
+    assert db.get_transaction(b)["id"] == b                            # still there
+
+    rc, out = _cli(capsys, "delete", "--db", path, "--id", str(b), "--yes")
+    assert rc == 0 and out["deleted"]["id"] == b
+
+    rc, out = _cli(capsys, "history", "--db", path)
+    assert [x["action"] for x in out["audit"]] == ["DELETE", "UPDATE"]
+    assert all(x["source"] == "cli" for x in out["audit"])
+
+    rc, out = _cli(capsys, "undo", "--db", path, "--audit-id", str(out["audit"][0]["audit_id"]))
+    assert rc == 0 and out["transaction"]["id"] == b
+
+
+def test_cli_errors(tmp_path, capsys):
+    path = str(tmp_path / "pf.db")
+    db = PortfolioDB(path)
+    a = db.add_transaction("XYZ", "BUY", quantity=10, price=100, date="2026-01-15")
+    db.add_transaction("XYZ", "SELL", quantity=8, price=120, date="2026-02-15")
+    rc, out = _cli(capsys, "edit", "--db", path, "--id", str(a), "--quantity", "5")
+    assert rc == 1 and "SELL" in out["error"]
+    rc, out = _cli(capsys, "delete", "--db", path, "--id", "999", "--yes")
+    assert rc == 1 and "999" in out["error"]
+    from stocklens.cli import main
+    assert main(["portfolio", "edit", "--db", path, "--price", "1"]) == 2   # no --id
