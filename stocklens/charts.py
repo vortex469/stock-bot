@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .config import CHART_DIR
+from . import config
 
 
 def build_chart(
@@ -137,8 +137,8 @@ def build_chart(
 
 def save_chart(fig, symbol: str, timeframe: str = "chart") -> str:
     """Write figure to an HTML file; returns the absolute path."""
-    CHART_DIR.mkdir(parents=True, exist_ok=True)
+    config.CHART_DIR.mkdir(parents=True, exist_ok=True)
     safe = "".join(ch for ch in f"{symbol}_{timeframe}" if ch.isalnum() or ch in "-_")
-    path = CHART_DIR / f"{safe}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}.html"
+    path = config.CHART_DIR / f"{safe}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}.html"
     fig.write_html(str(path), include_plotlyjs="cdn", full_html=True)
     return str(path)

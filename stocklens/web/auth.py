@@ -34,7 +34,6 @@ from stocklens import config
 
 SESSION_COOKIE = "stocklens_session"
 _PBKDF2_ITERATIONS = 240_000
-_SESSIONS_FILE = config.DATA_DIR / "sessions.json"
 _sessions_lock = threading.Lock()
 
 
@@ -109,9 +108,10 @@ def _verify_login_password(password: str) -> bool:
 # Session store (persisted, TTL-expiring)
 # --------------------------------------------------------------------------- #
 class SessionStore:
-    def __init__(self, path: Path = _SESSIONS_FILE,
+    def __init__(self, path: Path | None = None,
                  ttl_hours: float | None = None):
-        self._path = Path(path)
+        # resolved at call time so a redirected config.DATA_DIR is honoured
+        self._path = Path(path) if path else config.DATA_DIR / "sessions.json"
         self._ttl = timedelta(hours=ttl_hours or config.SESSION_TTL_HOURS)
         self._lock = threading.Lock()
         self._sessions: dict[str, dict] = {}
