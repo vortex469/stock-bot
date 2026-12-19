@@ -920,6 +920,7 @@ def create_app() -> FastAPI:
             except Exception as exc:  # noqa: BLE001 - degrade, never fatal
                 scenarios_out[name] = None
                 errors.append(f"{name}: {type(exc).__name__}: {exc}")
+        errors.extend(valuation.enforce_scenario_order(scenarios_out))
         try:
             base_payload = valuation._dcf_core(sym, bundle, overrides, {})
         except Exception as exc:  # noqa: BLE001 - unexpected -> 502

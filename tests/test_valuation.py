@@ -227,6 +227,46 @@ class TestDcf:
         assert any("discount rate must exceed terminal growth" in e
                    for e in out["errors"])
 
+    @pytest.mark.parametrize("fcf", [-1.35e8, 0.0])
+    def test_non_positive_fcf_not_meaningful(self, fcf):
+        # regression: LUNR (negative FCF) got -$18.57/share and bull < bear
+        out = V.dcf("TEST", assumptions={"base_fcf": fcf, "net_debt": 0.0,
+                                         "shares": 1.0e8},
+                    fetch=_fetch({"info": {}, "statements": {}}))
+        for key in ("per_share", "equity_value", "enterprise_value"):
+            assert out[key] is None, key
+        assert any(n.startswith("DCF not meaningful: negative free cash flow")
+                   for n in out["notes"])
+
+    def test_scenarios_none_for_negative_trailing_fcf(self):
+        qends = _recent_quarter_ends(4)
+        cashflow = _po({q.isoformat(): {"Free Cash Flow": -3.0e7} for q in qends})
+        bundle = {"info": {"sharesOutstanding": 1.0e8, "totalDebt": 0.0,
+                           "totalCash": 0.0}, "statements": {"cashflow": cashflow}}
+        out = V.scenarios("TEST", fetch=_fetch(bundle))
+        assert out["bullish"] is None and out["neutral"] is None and out["bearish"] is None
+        assert any("negative free cash flow" in n for n in out["notes"])
+
+    @pytest.mark.parametrize("fcf", [1.0, 5.0e7, 1.36e11])
+    def test_scenarios_bull_ge_base_ge_bear(self, fcf):
+        qends = _recent_quarter_ends(4)
+        cashflow = _po({q.isoformat(): {"Free Cash Flow": fcf / 4} for q in qends})
+        bundle = {"info": {"sharesOutstanding": 1.0e9, "totalDebt": 5.0e9,
+                           "totalCash": 1.0e9}, "statements": {"cashflow": cashflow}}
+        out = V.scenarios("TEST", fetch=_fetch(bundle))
+        b, n, br = (out[k]["per_share"] for k in ("bullish", "neutral", "bearish"))
+        assert b >= n >= br
+
+    def test_enforce_scenario_order_withholds_inverted_set(self):
+        entries = {"bullish": {"per_share": -38.0}, "neutral": {"per_share": -18.0},
+                   "bearish": {"per_share": -10.0}}
+        errs = V.enforce_scenario_order(entries)
+        assert errs and "ordering violated" in errs[0]
+        assert entries == {"bullish": None, "neutral": None, "bearish": None}
+        ok = {"bullish": {"per_share": 3.0}, "neutral": {"per_share": 2.0},
+              "bearish": {"per_share": 1.0}}
+        assert V.enforce_scenario_order(ok) == [] and ok["neutral"] is not None
+
     def test_missing_base_fcf_none_not_zero(self):
         out = V.dcf("TEST", fetch=_fetch({"info": {}, "statements": {}}))
         assert out["per_share"] is None

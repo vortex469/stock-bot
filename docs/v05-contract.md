@@ -265,6 +265,9 @@ dcf(symbol, assumptions=None, fetch=None) -> dict
 # Validation: r <= g_t → {"per_share": None, "errors": ["discount rate must
 #   exceed terminal growth"]}; base_fcf missing → None + note (R3); shares
 #   missing → per_share None but equity value still returned.
+#   base_fcf <= 0 → all values None + note "DCF not meaningful: negative free
+#   cash flow" (growing a negative FCF inverts bull/bear).
+#   *Amended 2026-12-19 (owner blocker #2).*
 # {"symbol", "assumptions_used": {...}, "present_value_fcfs": float,
 #  "terminal_value": float, "enterprise_value": float, "equity_value": float|None,
 #  "per_share": float|None, "source": "calculated", "errors": [...], "notes": [...]}
@@ -273,6 +276,9 @@ scenarios(symbol, fetch=None) -> dict
 # {"bullish": <dcf with g+0.05, r−0.02>, "neutral": <dcf defaults>,
 #  "bearish": <dcf with g−0.05, r+0.02>}  — deltas frozen; each entry carries
 #  its own assumptions_used; any entry may be None-with-note.
+# Invariant: bullish >= neutral >= bearish (per_share, else enterprise_value)
+#  whenever all three exist; a violation withholds all three + error
+#  (scenarios() and /api/company/{symbol}/dcf). *Amended 2026-12-19 (blocker #2).*
 
 historical_valuation(symbol, years=5, as_of=None, fetch=None) -> dict
 # Monthly price history × point-in-time financials (R5): for each month-end,

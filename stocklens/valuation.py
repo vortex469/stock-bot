@@ -609,7 +609,12 @@ def _dcf_core(sym: str, bundle: dict, overrides: dict, derivations: dict) -> dic
         "shares": used["shares"],
         "derivations": deriv,
     }
-    if used["base_fcf"] is None:
+    if used["base_fcf"] is not None and used["base_fcf"] <= 0:
+        notes.append(
+            "DCF not meaningful: negative free cash flow (base_fcf "
+            f"{used['base_fcf']:,.0f} <= 0) — growing a negative cash flow "
+            "yields a negative value that inverts bull/bear; None, not computed")
+    if used["base_fcf"] is None or used["base_fcf"] <= 0:
         return {
             "symbol": sym,
             "assumptions_used": assumptions_used,
@@ -944,14 +949,42 @@ def scenarios(symbol: str, fetch=None) -> dict:
         except Exception as exc:  # noqa: BLE001 - guard or unexpected failure
             errors.append(f"{name}: {type(exc).__name__}: {exc}")
             continue
-        if entry["assumptions_used"].get("base_fcf") is None:
+        base_fcf = entry["assumptions_used"].get("base_fcf")
+        if base_fcf is None:
             payload[name] = None
             notes.append(f"{name}: base_fcf unavailable — scenario not computed (R3)")
+            continue
+        if base_fcf <= 0:
+            payload[name] = None
+            notes.append(f"{name}: DCF not meaningful: negative free cash flow — "
+                         "scenario not computed")
             continue
         payload[name] = entry
         errors.extend(entry["errors"])
         notes.extend(entry["notes"])
+    errors.extend(enforce_scenario_order(payload))
     return payload
+
+
+def enforce_scenario_order(entries: dict) -> list:
+    """Invariant: bullish >= neutral >= bearish whenever all three exist.
+
+    Compared on ``per_share`` (or ``enterprise_value`` when per-share is
+    unavailable for any). On violation all three are set to None and an
+    error is returned — an inverted scenario set is never shown.
+    """
+    trio = [entries.get(k) for k in ("bullish", "neutral", "bearish")]
+    if not all(isinstance(e, dict) for e in trio):
+        return []
+    key = "per_share" if all(e.get("per_share") is not None for e in trio) \
+        else "enterprise_value"
+    vals = [e.get(key) for e in trio]
+    if any(v is None for v in vals) or vals[0] >= vals[1] >= vals[2]:
+        return []
+    for k in ("bullish", "neutral", "bearish"):
+        entries[k] = None
+    return [f"scenario ordering violated on {key} (bullish {vals[0]:.4g}, "
+            f"neutral {vals[1]:.4g}, bearish {vals[2]:.4g}) — scenarios withheld"]
 
 
 def historical_valuation(symbol: str, years: int = 5, as_of=None, fetch=None) -> dict:
