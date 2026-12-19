@@ -78,7 +78,20 @@ $VENV -m stocklens portfolio add --symbol SCHD --tx-type BUY --quantity 2.5 --pr
 $VENV -m stocklens portfolio dividend --symbol SCHD --date 2026-12-15 --amount 12.30 --dist-type dividend
 $VENV -m stocklens portfolio positions --prices SCHD,YMAX
 $VENV -m stocklens portfolio dividends --symbol SCHD
+$VENV -m stocklens portfolio list                              # newest first, with ids
+$VENV -m stocklens portfolio edit --id 7 --price 34.01 --note "broker fix"
+$VENV -m stocklens portfolio delete --id 7 --yes              # without --yes: shows the row, exit 2
+$VENV -m stocklens portfolio history                           # audit log (newest first)
+$VENV -m stocklens portfolio undo --audit-id 3
 ```
+
+Every edit/delete keeps the previous row in the `transaction_audit` table
+(schema v1, `PRAGMA user_version = 1`) and can be undone once. A change that
+would leave a later SELL selling more than is held is refused and nothing is
+written. Deleting a DIVIDEND transaction also removes its distribution record
+(both restored by undo); a dividend's date and note are its only editable
+fields. Edits, deletes and undos are owner-only: the Hermes skill may list and
+add, not change history.
 
 Alerts, screening, backtesting:
 

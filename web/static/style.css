@@ -1037,3 +1037,8 @@ details.collapse[open] > summary { color: var(--text); }
 .co-headline { margin: 4px 0 14px; }
 .co-na-line { margin: 14px 2px 4px; }
 .co-flag-good { border-color: var(--green); color: var(--green); }
+
+/* Portfolio transactions: inline edit inputs, row actions, toast Undo. */
+.input-sm { padding: 4px 6px; font-size: 12px; }
+.tx-actions { display: inline-flex; gap: 6px; white-space: nowrap; }
+.toast-action { margin-left: 10px; }

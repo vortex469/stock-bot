@@ -954,3 +954,43 @@ def test_portfolio_transaction_routes(client, monkeypatch):
     assert client.post("/api/portfolio/audit/9999/undo").status_code == 404
     # positions follow the ledger
     assert client.get("/api/portfolio").json()["positions"]["XYZ"]["shares"] == pytest.approx(6)
+
+
+def test_portfolio_transactions_ui_wiring():
+    """Transactions table under Positions: edit (PUT), delete (confirm, then
+    DELETE), Undo in the toast and in Recent changes. Rendering and the
+    click paths were exercised in V8 against a fake API (2026-12-19); the
+    quickjs shim cannot parse this view, so this guards the wiring."""
+    js = _app_js()
+    i = js.index("VIEWS.portfolio = {")
+    view = js[i:js.index("\n};\n", i)]
+    assert view.index("'Positions (") < view.index("'Transactions (") < view.index("'Add transaction'")
+    assert "api('/portfolio/transactions')" in view and "api('/portfolio/audit?limit=10')" in view
+    assert "method: 'PUT'" in view and "method: 'DELETE'" in view
+    assert "'/portfolio/audit/' + auditId + '/undo'" in view
+    assert "if (!confirm('Delete transaction #'" in view
+    assert view.count("toastAction(") == 2          # after edit and after delete
+    # a dividend edit sends date + note only
+    assert "const body = { date: dateIn.value, note: noteIn.value };\n          if (!isDiv)" in view
+
+
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_toast_action_button_runs_and_closes(tmp_path):
+    import subprocess
+    js = _app_js()
+    stub = r"""
+function mk(tag){ const n={nodeType:1,tag,children:[],attrs:{},_l:{},removed:false,
+  appendChild(c){this.children.push(c);return c;}, setAttribute(k,v){this.attrs[k]=v;},
+  addEventListener(e,f){this._l[e]=f;}, remove(){this.removed=true;}}; return n; }
+var document={createElement:mk, createTextNode:(t)=>({nodeType:3,text:t})};
+var host=mk('div'); function $(){ return host; } function setTimeout(){}
+"""
+    script = tmp_path / "t.js"
+    script.write_text(stub + _pick_js(js, "el") + _pick_js(js, "toastAction") + r"""
+let ran = 0; toastAction('Transaction #2 deleted', 'success', 'Undo', () => { ran++; });
+const t = host.children[0]; const btn = t.children[1];
+btn._l.click();
+console.log(JSON.stringify([t.className, btn.children[0].text, ran, t.removed]));
+""")
+    out = subprocess.run([_node(), str(script)], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == '["toast success","Undo",1,true]'

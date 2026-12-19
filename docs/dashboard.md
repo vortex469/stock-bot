@@ -77,7 +77,7 @@ clients as a generic 503, never echoed.
 | `#/market` | Watchlist quotes with staleness badges, monitor status, Quick Quote (per-feed) |
 | `#/chart` | Plotly candlesticks + SMA/EMA/BB/VWAP overlays, RSI/MACD/stochastic/volume panes |
 | `#/analyze` | Indicators, support/resistance, divergences, patterns, scenario outlook |
-| `#/portfolio` | Positions, totals, transactions, CSV import |
+| `#/portfolio` | Positions, totals, transactions (newest first; inline Edit, Delete with confirm, Undo in the toast and under "Recent changes"), CSV import |
 | `#/dividends` | Distribution history + projected income (an estimate, never a forecast) |
 | `#/screen` | Rule-based screener over the watchlist |
 | `#/options` | Chain analytics: greeks, IV, PCR, expected move, ITM probabilities, liquidity warnings |
@@ -126,6 +126,12 @@ wide spreads / zero activity / stale quotes per contract.
 3. Portfolio is empty by default — never seeded with estimated holdings.
 4. Projected dividend income is labelled an estimate, not a forecast.
 5. Provider rate limits are enforced process-wide (`monitor.RateLimiter`).
+6. Portfolio history is never changed silently: every edit/delete (web or
+   CLI) is audited in `transaction_audit` with the previous row and can be
+   undone; changes that would break a later transaction are refused (HTTP 409).
+   Routes: `GET /api/portfolio/transactions`, `PUT|DELETE
+   /api/portfolio/transactions/{id}`, `GET /api/portfolio/audit`,
+   `POST /api/portfolio/audit/{audit_id}/undo`.
 
 ## Tests
 

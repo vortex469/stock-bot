@@ -121,6 +121,15 @@ function toast(msg, kind = 'info', ms = 4200) {
   setTimeout(() => t.remove(), ms);
 }
 
+/* Toast with one action button (e.g. Undo); stays 10 s. */
+function toastAction(msg, kind, label, fn) {
+  const btn = el('button', { class: 'btn btn-sm toast-action', type: 'button' }, label);
+  const t = el('div', { class: 'toast ' + kind }, el('span', {}, String(msg)), btn);
+  btn.addEventListener('click', () => { t.remove(); fn(); });
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), 10000);
+}
+
 function spinner(label = 'Loading…') {
   return el('div', { class: 'loading-box' }, el('div', { class: 'spinner' }), el('div', {}, label));
 }
@@ -1727,8 +1736,14 @@ VIEWS.portfolio = {
     async function load() {
       host.innerHTML = '';
       host.appendChild(spinner('Loading portfolio…'));
-      let p;
-      try { p = await api('/portfolio'); }
+      let p, txs = [], audit = [];
+      try {
+        [p, txs, audit] = await Promise.all([
+          api('/portfolio'),
+          api('/portfolio/transactions').then((r) => r.transactions || []),
+          api('/portfolio/audit?limit=10').then((r) => r.audit || []),
+        ]);
+      }
       catch (e) {
         host.innerHTML = '';
         if (e.auth) { host.appendChild(el('div', { class: 'loading-box dim' }, 'Sign in to load portfolio.')); return; }
@@ -1775,6 +1790,11 @@ VIEWS.portfolio = {
             ];
           })));
       }
+
+      /* transactions: newest first, inline edit, delete with confirm */
+      host.appendChild(el('div', { class: 'section-title' }, 'Transactions (' + txs.length + ')'));
+      host.appendChild(txTable(txs, load));
+      if (audit.length) host.appendChild(auditList(audit, load));
 
       /* add transaction */
       host.appendChild(el('div', { class: 'section-title' }, 'Add transaction'));
@@ -1832,6 +1852,125 @@ VIEWS.portfolio = {
             el('div', { class: 'form-field' }, el('label', {}, 'Note'), noteIn),
             el('button', { class: 'btn btn-primary', type: 'submit' }, 'Add')),
           out));
+    }
+
+    /* Undo one audited change, then reload positions/totals. */
+    async function undoChange(auditId, onDone) {
+      try {
+        await api('/portfolio/audit/' + auditId + '/undo', { method: 'POST' });
+        toast('Change undone', 'success');
+        onDone();
+      } catch (err) {
+        if (!err.auth) toast('Undo failed: ' + err.message, 'error');
+      }
+    }
+
+    function txSummary(t) {
+      const q = t.quantity != null ? fmtNum(t.quantity, 4).replace(/\.?0+$/, '') : '';
+      if (t.tx_type === 'DIVIDEND') return 'DIVIDEND ' + t.symbol + ' ' + fmtUsd(t.amount) + ' on ' + t.date;
+      if (t.tx_type === 'SPLIT') return 'SPLIT ' + t.symbol + ' ' + q + ':1 on ' + t.date;
+      return t.tx_type + ' ' + q + ' ' + t.symbol + ' @ ' + fmtUsd(t.price) + ' on ' + t.date;
+    }
+
+    function txTable(txs, onDone) {
+      if (!txs.length) return emptyTable('No transactions yet.');
+      const wrap = el('div');
+      let editing = null;
+      const headers = [{ label: 'Date' }, { label: 'Symbol' }, { label: 'Type' }, { label: 'Qty', num: true },
+        { label: 'Price', num: true }, { label: 'Fees', num: true }, { label: 'Note' }, { label: '' }];
+
+      function viewRow(t) {
+        const isDiv = t.tx_type === 'DIVIDEND';
+        return [
+          String(t.date), el('span', { class: 'sym' }, t.symbol), t.tx_type,
+          isDiv ? null : t.tx_type === 'SPLIT' ? fmtNum(t.quantity, 4).replace(/\.?0+$/, '') + ':1' : fmtNum(t.quantity, 4).replace(/\.?0+$/, ''),
+          isDiv ? fmtUsd(t.amount) + ' cash' : t.tx_type === 'SPLIT' ? null : fmtUsd(t.price),
+          t.fees ? fmtUsd(t.fees) : null,
+          t.note || null,
+          el('span', { class: 'tx-actions' },
+            el('button', { class: 'btn btn-sm', type: 'button', onclick: () => { editing = t.id; paint(); } }, 'Edit'),
+            el('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: () => del(t) }, 'Delete')),
+        ];
+      }
+
+      function editRow(t) {
+        const isDiv = t.tx_type === 'DIVIDEND';
+        const inp = (type, value, w, extra) => el('input', Object.assign(
+          { class: 'input input-sm', type, value: value == null ? '' : String(value), style: 'width:' + w }, extra || {}));
+        const dateIn = inp('date', t.date, '140px');
+        const noteIn = inp('text', t.note || '', '140px');
+        const symIn = isDiv ? null : inp('text', t.symbol, '80px', { style: 'width:80px;text-transform:uppercase' });
+        const typeSel = isDiv ? null : selectEl(['BUY', 'SELL', 'SPLIT'], t.tx_type);
+        const qtyIn = isDiv ? null : inp('number', t.quantity, '90px', { step: 'any', min: '0' });
+        const pxIn = isDiv ? null : inp('number', t.price, '100px', { step: 'any', min: '0' });
+        const feesIn = isDiv ? null : inp('number', t.fees || 0, '80px', { step: 'any', min: '0' });
+        const save = async () => {
+          const body = { date: dateIn.value, note: noteIn.value };
+          if (!isDiv) {
+            Object.assign(body, { symbol: symIn.value.trim().toUpperCase(), tx_type: typeSel.value,
+              quantity: Number(qtyIn.value), fees: Number(feesIn.value || 0) });
+            if (typeSel.value !== 'SPLIT') body.price = Number(pxIn.value);
+          }
+          try {
+            const r = await api('/portfolio/transactions/' + t.id, { method: 'PUT', body });
+            toastAction('Transaction #' + t.id + ' updated', 'success', 'Undo', () => undoChange(r.audit_id, onDone));
+            onDone();
+          } catch (err) {
+            if (!err.auth) toast('Edit failed: ' + err.message, 'error');
+          }
+        };
+        return [
+          dateIn, isDiv ? el('span', { class: 'sym' }, t.symbol) : symIn, isDiv ? 'DIVIDEND' : typeSel,
+          qtyIn, isDiv ? fmtUsd(t.amount) + ' cash' : pxIn, feesIn, noteIn,
+          el('span', { class: 'tx-actions' },
+            el('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: save }, 'Save'),
+            el('button', { class: 'btn btn-sm', type: 'button', onclick: () => { editing = null; paint(); } }, 'Cancel')),
+        ];
+      }
+
+      async function del(t) {
+        const extra = t.tx_type === 'DIVIDEND' ? '\nIts dividend record is removed with it.' : '';
+        if (!confirm('Delete transaction #' + t.id + '?\n' + txSummary(t) + extra + '\n\nYou can undo this afterwards.')) return;
+        try {
+          const r = await api('/portfolio/transactions/' + t.id, { method: 'DELETE' });
+          toastAction('Transaction #' + t.id + ' deleted', 'success', 'Undo', () => undoChange(r.audit_id, onDone));
+          onDone();
+        } catch (err) {
+          if (!err.auth) toast('Delete failed: ' + err.message, 'error');
+        }
+      }
+
+      function paint() {
+        wrap.innerHTML = '';
+        wrap.appendChild(table(headers, txs.map((t) => (t.id === editing ? editRow(t) : viewRow(t)))));
+        if (editing != null && (txs.find((t) => t.id === editing) || {}).tx_type === 'DIVIDEND') {
+          wrap.appendChild(el('div', { class: 'co-note faint' },
+            'A dividend allows date and note only; to change the amount, delete it and record it again.'));
+        }
+      }
+      paint();
+      return wrap;
+    }
+
+    /* Recent audited changes with Undo (each change can be undone once). */
+    function auditList(audit, onDone) {
+      const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Recent changes (' + audit.length + ')'));
+      const rows = audit.map((a) => {
+        const row = a.after || a.before || {};
+        const what = a.action === 'DELETE' ? 'deleted ' + txSummary(a.before)
+          : a.action === 'UPDATE' ? 'edited → ' + txSummary(a.after)
+            : 'undo → ' + (a.after ? txSummary(a.after) : '#' + a.tx_id);
+        const canUndo = a.action !== 'UNDO' && a.undone_by == null;
+        return [
+          String(a.changed_at || '').replace('T', ' ').replace(/\+00:00$/, ' UTC'),
+          '#' + a.tx_id + ' ' + (row.symbol || ''), what, a.source || null,
+          canUndo ? el('button', { class: 'btn btn-sm', type: 'button', onclick: () => undoChange(a.audit_id, onDone) }, 'Undo')
+            : (a.undone_by != null ? el('span', { class: 'dim' }, 'undone') : null),
+        ];
+      });
+      box.appendChild(el('div', { class: 'co-disclosure-body' },
+        table(['When', 'Transaction', 'Change', 'By', ''], rows)));
+      return box;
     }
 
     function importCard(onDone) {
