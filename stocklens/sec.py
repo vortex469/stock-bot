@@ -141,7 +141,7 @@ def company_facts(symbol: str) -> dict | None:
     data = _get_json(f"{BASE}/submissions/CIK{cik}.json")
     if not isinstance(data, dict):
         return None
-    facts = _get_json(f"{BASE}/api/xbrl/companyfacts/CIK{cik}.json")
+    facts = _company_facts_json(cik)
     if not isinstance(facts, dict):
         return None
     us_gaap = (facts.get("facts") or {}).get("us-gaap") or {}
@@ -255,6 +255,63 @@ _SHARE_CONCEPTS = (
 )
 
 
+_FACTS_MEMO: dict = {}
+_FACTS_MEMO_TTL_S = 600
+
+
+def _company_facts_json(cik: str):
+    """companyfacts JSON for *cik*, memoized in-process for 10 minutes.
+
+    Several helpers read the same (large) companyfacts document; the memo
+    keeps that to one SEC request per symbol per package build.
+    """
+    hit = _FACTS_MEMO.get(cik)
+    if hit is not None and time.monotonic() - hit[0] < _FACTS_MEMO_TTL_S:
+        return hit[1]
+    facts = _get_json(f"{BASE}/api/xbrl/companyfacts/CIK{cik}.json")
+    if isinstance(facts, dict):
+        _FACTS_MEMO[cik] = (time.monotonic(), facts)
+    return facts
+
+
+_DILUTED_WEIGHTED = ("us-gaap", "WeightedAverageNumberOfDilutedSharesOutstanding")
+
+
+def diluted_weighted_shares(symbol: str) -> list[dict] | None:
+    """Income-statement diluted weighted-average shares (3-month periods).
+
+    From XBRL ``us-gaap:WeightedAverageNumberOfDilutedSharesOutstanding``,
+    keeping only quarter-length durations (80–100 days; YTD and annual facts
+    are excluded so steps are comparable). EVERY filing of a period is
+    returned (later filings restate for splits); callers pick the latest one
+    filed on/before their as_of. Each point: {"period_start", "period_end",
+    "filed_date", "shares", "concept", "form"}. None when not disclosed.
+    """
+    cik = get_cik(symbol)
+    if not cik:
+        return None
+    facts = _company_facts_json(cik)
+    if not isinstance(facts, dict):
+        return None
+    ns, concept = _DILUTED_WEIGHTED
+    node = ((facts.get("facts") or {}).get(ns) or {}).get(concept) or {}
+    out = []
+    for e in (node.get("units") or {}).get("shares") or []:
+        start, end, val = e.get("start"), e.get("end"), e.get("val")
+        if not start or not end or val is None:
+            continue
+        try:
+            days = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).days
+        except ValueError:
+            continue
+        if not 80 <= days <= 100:
+            continue
+        out.append({"period_start": start, "period_end": end,
+                    "filed_date": e.get("filed"), "shares": float(val),
+                    "concept": f"{ns}:{concept}", "form": e.get("form")})
+    return sorted(out, key=lambda p: (p["period_end"], p["filed_date"] or "")) or None
+
+
 def share_count_history(symbol: str) -> list[dict] | None:
     """Outstanding/issued share counts from XBRL facts, oldest first.
 
@@ -264,7 +321,7 @@ def share_count_history(symbol: str) -> list[dict] | None:
     cik = get_cik(symbol)
     if not cik:
         return None
-    facts = _get_json(f"{BASE}/api/xbrl/companyfacts/CIK{cik}.json")
+    facts = _company_facts_json(cik)
     if not isinstance(facts, dict):
         return None
     all_facts = facts.get("facts") or {}

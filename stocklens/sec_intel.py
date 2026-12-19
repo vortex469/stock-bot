@@ -9,8 +9,12 @@ Public API (contract §3.3):
 - :func:`insider_transactions`   — Form 4 filings (links always) + best-effort
   XML transaction parse + ``net_insider_shares_90d``.
 - :func:`institutional_ownership` — Yahoo institutional/major holders block.
-- :func:`offerings_and_dilution` — offering filings + share-count steps with
-  ``|Δ| > 2%`` dilution events.
+- :func:`offerings_and_dilution` — offering filings + share-count steps:
+  ``+Δ > 2%`` → ``dilution_events``, ``−Δ > 2%`` → ``buyback_events``.
+  Share series: income-statement diluted weighted-average shares (XBRL,
+  3-month periods) as the primary source, SEC shares-outstanding facts as
+  fallback; spikes > 50% vs BOTH neighbours with no matching split are
+  rejected; steps matching a stock split are reported as ``split_steps``.
 - :func:`risk_factor_diff`       — paragraph- AND sentence-set diff of the
   Item 1A section between the latest two 10-Ks.
 - :func:`guidance_candidates`    — keyword scan of recent 8-K text: links and
@@ -329,42 +333,183 @@ def _filter_share_history(hist: list, as_of_d: date, notes: list) -> list[dict]:
     return kept
 
 
-def _dilution_events(share_points: list):
-    """Consecutive share-count steps with ``|Δ| > 2%`` (strictly).
+_SPIKE_THRESHOLD = 0.50      # |Δ| vs BOTH neighbours → rejected as bad data
+_ENDPOINT_UNIT_FACTOR = 10.0  # endpoints (one neighbour): reject only ≥10x jumps
+_SPLIT_MATCH_TOL = 0.15       # step ratio within 15% of a split ratio = split
 
-    Exactly 2% is EXCLUDED. Returns ``(events, notes)``; ``pct_change`` is
-    signed percent rounded to 6 decimals (deterministic).
+
+def _valid_points(points: list) -> list:
+    out = []
+    for p in points or []:
+        v = p.get("shares") if isinstance(p, dict) else None
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            out.append(p)
+    return sorted(out, key=lambda p: str(p.get("period_end") or ""))
+
+
+def _split_ratio(splits, after: str, upto: str) -> float:
+    """Product of split ratios with after < split_date <= upto (ISO dates)."""
+    r = 1.0
+    for d, ratio in splits or ():
+        if after < str(d)[:10] <= upto and ratio and ratio > 0:
+            r *= ratio
+    return r
+
+
+def _matches_split(step: float, split: float) -> bool:
+    return split != 1.0 and abs(step / split - 1.0) <= _SPLIT_MATCH_TOL
+
+
+def _clean_share_points(points: list, splits, notes: list) -> list:
+    """Reject bad share-count points (data errors), keep real moves.
+
+    Interior point: rejected when it differs > 50% from BOTH neighbours and
+    neither step matches a stock split (a one-quarter spike is a data error;
+    a genuine issuance persists into the next point). Endpoint (one
+    neighbour): rejected only on a ≥10x jump with no matching split (unit
+    errors), since a real > 50% issuance can be the latest point.
+    """
+    pts = _valid_points(points)
+    if len(pts) < 2:
+        return pts
+    end = lambda p: str(p.get("period_end") or "")[:10]  # noqa: E731
+    # pass 1: interior spikes (judged against the raw neighbours)
+    keep = [True] * len(pts)
+    for i in range(1, len(pts) - 1):
+        prev, p, nxt = pts[i - 1], pts[i], pts[i + 1]
+        r_in, r_out = p["shares"] / prev["shares"], nxt["shares"] / p["shares"]
+        if (abs(r_in - 1) > _SPIKE_THRESHOLD and abs(1 / r_out - 1) > _SPIKE_THRESHOLD
+                and not _matches_split(r_in, _split_ratio(splits, end(prev), end(p)))
+                and not _matches_split(r_out, _split_ratio(splits, end(p), end(nxt)))):
+            keep[i] = False
+    # pass 2: endpoints vs their nearest SURVIVING neighbour (unit errors only)
+    alive = [i for i, k in enumerate(keep) if k]
+    if len(alive) >= 2:
+        for i, j in ((alive[0], alive[1]), (alive[-1], alive[-2])):
+            a, b = (pts[i], pts[j]) if i < j else (pts[j], pts[i])
+            r = b["shares"] / a["shares"]
+            if (max(r, 1 / r) >= _ENDPOINT_UNIT_FACTOR
+                    and not _matches_split(r, _split_ratio(splits, end(a), end(b)))):
+                keep[i] = False
+    rejected = [p for p, k in zip(pts, keep) if not k]
+    for p in rejected:
+        notes.append(f"share-count point {end(p)} ({p['shares']:,.0f}) rejected: "
+                     "jump > 50% vs neighbours with no matching split (data error)")
+    return [p for p, k in zip(pts, keep) if k]
+
+
+def _dilution_events(share_points: list, splits=()):
+    """Consecutive share-count steps with ``|Δ| > 2%`` (strictly), split-aware.
+
+    Exactly 2% is EXCLUDED. Increases → ``dilution``; decreases →
+    ``buybacks``; a step whose ratio matches a stock split in that interval
+    → ``split_steps`` (neither). Returns ``(dilution, buybacks, split_steps,
+    notes)``; ``pct_change`` is signed percent rounded to 6 decimals.
     """
     notes: list[str] = []
-    events = []
-    chrono = sorted(share_points, key=lambda p: str(p.get("period_end") or ""))
+    dilution, buybacks, split_steps = [], [], []
+    chrono = _valid_points(share_points)
     for a, b in zip(chrono, chrono[1:]):
-        shares_from, shares_to = a.get("shares"), b.get("shares")
-        if isinstance(shares_from, bool) or isinstance(shares_to, bool):
+        shares_from, shares_to = a["shares"], b["shares"]
+        step = shares_to / shares_from
+        split = _split_ratio(splits, str(a.get("period_end") or "")[:10],
+                             str(b.get("period_end") or "")[:10])
+        ev = {"from_period": a.get("period_end"), "to_period": b.get("period_end"),
+              "shares_from": shares_from, "shares_to": shares_to,
+              "pct_change": round((shares_to - shares_from) / shares_from * 100.0, 6)}
+        if _matches_split(step, split):
+            split_steps.append({**ev, "split_ratio": split})
             continue
-        if not isinstance(shares_from, (int, float)) or not isinstance(
-            shares_to, (int, float)
-        ):
+        if abs(shares_to - shares_from) / shares_from <= _DILUTION_THRESHOLD:  # strictly > 2%
             continue
-        if shares_from <= 0:
-            continue  # division guard — never guess
-        frac = abs(shares_to - shares_from) / abs(shares_from)
-        if frac <= _DILUTION_THRESHOLD:  # strictly greater than 2% required
-            continue
-        events.append(
-            {
-                "from_period": a.get("period_end"),
-                "to_period": b.get("period_end"),
-                "shares_from": shares_from,
-                "shares_to": shares_to,
-                "pct_change": round(
-                    (shares_to - shares_from) / shares_from * 100.0, 6
-                ),
-            }
-        )
+        (dilution if step > 1.0 else buybacks).append(ev)
     if not share_points:
         notes.append("no share-count history — no dilution events computable")
-    return events, notes
+    return dilution, buybacks, split_steps, notes
+
+
+def _latest_per_period(points: list) -> list:
+    """One point per period_end: the latest filing (restated for splits)."""
+    best: dict = {}
+    for p in points:
+        k = str(p.get("period_end") or "")
+        if k not in best or str(p.get("filed_date") or "") >= str(best[k].get("filed_date") or ""):
+            best[k] = p
+    return [best[k] for k in sorted(best)]
+
+
+def _load_splits(symbol: str, fetch=None) -> list:
+    """[(iso_date, ratio)] stock splits — injected bundle 'splits' or Yahoo."""
+    if fetch is not None:
+        try:
+            raw = (fetch(symbol) or {}).get("splits")
+        except Exception:  # noqa: BLE001
+            raw = None
+    else:
+        try:
+            import yfinance as yf
+            raw = yf.Ticker(symbol).splits
+        except Exception:  # noqa: BLE001
+            raw = None
+    out = []
+    items = raw.items() if hasattr(raw, "items") else (raw or [])
+    for d, r in items:
+        try:
+            out.append((str(getattr(d, "date", lambda: d)())[:10], float(r)))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _split_adjust(points: list, splits, as_of_d: date, notes: list) -> list:
+    """Put every point on the as_of split-adjusted basis.
+
+    A value is as reported at its filing date (later filings restate for
+    splits). Multiply by every split dated after that filing (or after the
+    period end when the filing date is unknown) and on/before ``as_of``.
+    Keeps ``shares_reported`` and ``split_factor`` for transparency.
+    """
+    as_iso = as_of_d.isoformat()
+    applicable = [(d, r) for d, r in (splits or ()) if str(d)[:10] <= as_iso]
+    out, adjusted = [], 0
+    for p in points:
+        basis = str(p.get("filed_date") or p.get("period_end") or "")[:10]
+        factor = 1.0
+        for d, r in applicable:
+            if str(d)[:10] > basis and r and r > 0:
+                factor *= r
+        q = dict(p)
+        if factor != 1.0:
+            q["shares_reported"] = p["shares"]
+            q["shares"] = p["shares"] * factor
+            q["split_factor"] = factor
+            adjusted += 1
+        out.append(q)
+    if adjusted:
+        notes.append(f"share series: {adjusted} point(s) split-adjusted to the "
+                     f"{as_iso} basis (splits: "
+                     + ", ".join(f"{d} {r:g}:1" for d, r in applicable) + ")")
+    return out
+
+
+def _share_series(sym: str, as_of_d: date, notes: list, splits) -> tuple:
+    """(cleaned points | None, source label). Primary: income-statement
+    diluted weighted shares; fallback: SEC shares-outstanding facts."""
+    dil = sec.diluted_weighted_shares(sym)
+    if dil:
+        pts = _latest_per_period(_filter_share_history(dil, as_of_d, notes))
+        if len(pts) >= 2:
+            pts = _split_adjust(pts, splits, as_of_d, notes)
+            return (_clean_share_points(pts, splits, notes),
+                    "sec_xbrl:us-gaap:WeightedAverageNumberOfDilutedSharesOutstanding "
+                    "(income statement, 3-month periods)")
+    hist = sec.share_count_history(sym)
+    if hist is None:
+        return None, None
+    notes.append("share series: diluted weighted shares unavailable (< 2 "
+                 "quarterly points) — fell back to SEC shares-outstanding facts")
+    pts = _split_adjust(_filter_share_history(hist, as_of_d, notes), splits, as_of_d, notes)
+    return _clean_share_points(pts, splits, notes), "sec_xbrl:shares_outstanding (fallback)"
 
 
 # --------------------------------------------------------------------------- #
@@ -1078,7 +1223,7 @@ def insider_transactions(symbol: str, count=25, as_of=None) -> dict:
 # --------------------------------------------------------------------------- #
 # offerings + dilution (standalone)
 # --------------------------------------------------------------------------- #
-def offerings_and_dilution(symbol: str, as_of=None) -> dict:
+def offerings_and_dilution(symbol: str, as_of=None, fetch=None) -> dict:
     """Offering filings (S-1/S-3/424B families) + dilution events (§3.3).
 
     SEC calls: 1 (submissions) + 1 (XBRL companyfacts via
@@ -1094,7 +1239,10 @@ def offerings_and_dilution(symbol: str, as_of=None) -> dict:
         "source": "sec_edgar:submissions+xbrl_companyfacts",
         "offerings": [],
         "share_count_history": [],
+        "share_series_source": None,
         "dilution_events": [],
+        "buyback_events": [],
+        "split_steps": [],
         "errors": errors,
         "notes": notes,
     }
@@ -1116,19 +1264,18 @@ def offerings_and_dilution(symbol: str, as_of=None) -> dict:
             if _eligible(e["filing_date"], as_of_d)
             and _family(e["form"]) in offering_fams
         ]
-    hist = sec.share_count_history(sym)  # SEC call 2 (XBRL facts ×1)
-    if hist is None:
+    splits = _load_splits(sym, fetch)
+    points, src = _share_series(sym, as_of_d, notes, splits)  # XBRL facts ×1 (memoized)
+    if points is None:
         errors.append("share_count_history failed")
         notes.append(
             "share-count history unavailable — dilution events cannot be computed"
         )
     else:
-        points = _filter_share_history(hist, as_of_d, notes)
-        out["share_count_history"] = sorted(
-            points, key=lambda p: str(p.get("period_end") or "")
-        )
-        events, event_notes = _dilution_events(points)
-        out["dilution_events"] = events
+        out["share_count_history"] = points
+        out["share_series_source"] = src
+        dil, buy, spl, event_notes = _dilution_events(points, splits)
+        out["dilution_events"], out["buyback_events"], out["split_steps"] = dil, buy, spl
         notes.extend(event_notes)
     return out
 
@@ -1222,29 +1369,31 @@ def filing_intelligence(symbol: str, count=25, as_of=None, fetch=None) -> dict:
             "SEC filing groups unavailable — symbol not in the EDGAR ticker map"
         )
 
-    # --- SEC call 2: XBRL companyfacts (share-count history) ---------------
-    hist = sec.share_count_history(sym)
-    if hist is None:
+    # --- SEC call 2: XBRL companyfacts (share series, memoized) -----------
+    splits = _load_splits(sym, fetch)
+    points, src = _share_series(sym, as_of_d, notes, splits)
+    if points is None:
         errors.append("share_count_history failed")
         notes.append(
             "share-count history unavailable — dilution events cannot be computed"
         )
     else:
-        points = _filter_share_history(hist, as_of_d, notes)
-        out["share_count_history"] = sorted(
-            points, key=lambda p: str(p.get("period_end") or "")
-        )
+        out["share_count_history"] = points
+        out["share_series_source"] = src
 
     # --- Yahoo (institutional ownership — not part of the SEC budget) ------
     out["institutional_ownership"] = institutional_ownership(sym, fetch=fetch)
 
     # --- offerings + dilution (reuses the data already fetched) ------------
     history = out["share_count_history"] or []
-    events, event_notes = _dilution_events(history)
+    dil, buy, spl, event_notes = _dilution_events(history, splits)
     out["offerings_dilution_events"] = {
         "offerings": out["offerings"],
         "share_count_history": history,
-        "dilution_events": events,
+        "share_series_source": out.get("share_series_source"),
+        "dilution_events": dil,
+        "buyback_events": buy,
+        "split_steps": spl,
         "errors": [],
         "notes": event_notes,
     }

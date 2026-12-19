@@ -206,7 +206,8 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
             ("institutional",
              lambda: sec_intel.institutional_ownership(sym, fetch=fetch)),
             ("offerings",
-             lambda: sec_intel.offerings_and_dilution(sym, as_of=as_of)),
+             lambda: sec_intel.offerings_and_dilution(sym, as_of=as_of,
+                                                      fetch=fetch)),
         ]
         if deep:
             parts.append(("risk_factor_diff",

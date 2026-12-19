@@ -4227,12 +4227,38 @@ function coSecCard(pkg) {
         String((h || {}).date_reported || '—'),
       ])));
   }
-  if (s.offerings != null) {
+  const od = s.offerings;
+  if (od && typeof od === 'object' && !Array.isArray(od)) {
+    /* Dilution vs buybacks are reported separately (blocker #4). */
+    const dil = Array.isArray(od.dilution_events) ? od.dilution_events : [];
+    const buy = Array.isArray(od.buyback_events) ? od.buyback_events : [];
+    body.push(el('div', { class: 'co-sub' }, 'Share count: dilution vs buybacks'));
+    body.push(coStats([
+      stat('Dilution steps (>2%)', String(dil.length)),
+      stat('Buyback steps (>2%)', String(buy.length)),
+      stat('Series points', String((od.share_count_history || []).length)),
+    ]));
+    if (od.share_series_source) body.push(el('div', { class: 'co-note faint' }, 'source: ' + od.share_series_source));
+    const evRows = (list, kind) => list.slice(-6).reverse().map((e) => [
+      kind, String(e.from_period || '—') + ' → ' + String(e.to_period || '—'),
+      e.shares_to != null ? fmtCompact(Number(e.shares_to)) : '—',
+      e.pct_change != null ? (Number(e.pct_change) > 0 ? '+' : '') + fmtNum(Number(e.pct_change), 1) + '%' : '—',
+    ]);
+    const rows = evRows(dil, 'dilution').concat(evRows(buy, 'buyback'));
+    if (rows.length) body.push(table(['Type', 'Periods', 'Shares after', 'Change'], rows));
+    const offs = Array.isArray(od.offerings) ? od.offerings : [];
+    if (offs.length) {
+      const box = el('details', { class: 'co-disclosure' },
+        el('summary', {}, 'Offerings / S-1 / S-3 / 424B activity (' + offs.length + ')'));
+      const list = el('div', { class: 'co-disclosure-body' });
+      for (const o of offs.slice(0, 10)) list.appendChild(genericItem(o));
+      box.appendChild(list);
+      body.push(box);
+    }
+  } else if (od != null) {
     const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Offerings / S-1 activity'));
     const list = el('div', { class: 'co-disclosure-body' });
-    if (Array.isArray(s.offerings)) {
-      for (const o of s.offerings.slice(0, 10)) list.appendChild(genericItem(o));
-    } else list.appendChild(genericItem(s.offerings));
+    for (const o of (Array.isArray(od) ? od : [od]).slice(0, 10)) list.appendChild(genericItem(o));
     box.appendChild(list);
     body.push(box);
   }

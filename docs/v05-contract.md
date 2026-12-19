@@ -321,12 +321,24 @@ institutional_ownership(symbol) -> dict
 #  "institutions_float_pct", "source": "yahoo", "errors", "notes"}
 # ETFs typically empty → None + note ("where available").
 
-offerings_and_dilution(symbol, as_of=None) -> dict
+offerings_and_dilution(symbol, as_of=None, fetch=None) -> dict
 # Offering filings (from filing_intelligence grouping) + share-count steps
-# from sec.share_count_history where |Δ| > 2% between consecutive periods:
-# {"offerings": [entries], "share_count_history": [...],
+# where |Δ| > 2% between consecutive periods.
+# *Amended 2026-12-19 (owner blocker #4):*
+#  - share series: income-statement diluted weighted-average shares (XBRL
+#    us-gaap:WeightedAverageNumberOfDilutedSharesOutstanding, 3-month
+#    durations, latest filing per period on/before as_of) — yfinance 1.8 does
+#    not expose "Diluted Average Shares"; fallback = sec.share_count_history
+#    (shares outstanding) + note. Every point is split-adjusted to the as_of
+#    basis by splits dated after its filing date.
+#  - an interior point > 50% off BOTH neighbours with no matching split is
+#    rejected (data error, noted); endpoints only on a ≥10x jump.
+#  - increases → dilution_events; decreases → buyback_events (separate);
+#    residual steps matching a split → split_steps.
+# {"offerings": [entries], "share_count_history": [...], "share_series_source",
 #  "dilution_events": [{"from_period", "to_period", "shares_from",
-#    "shares_to", "pct_change"}], "errors", "notes"}
+#    "shares_to", "pct_change"}], "buyback_events": [...same...],
+#  "split_steps": [...+ "split_ratio"], "errors", "notes"}
 
 risk_factor_diff(symbol) -> dict
 # Fetch the two most recent 10-K primary documents (size cap 5 MB each),

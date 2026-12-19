@@ -50,11 +50,13 @@ class SecFakes:
     """Routes sec helper calls to fixture data; records every call."""
 
     def __init__(self, submissions=None, texts=None, index=None,
-                 share_history=None, recent_filings=None, cik=CIK):
+                 share_history=None, recent_filings=None, cik=CIK,
+                 diluted_history=None):
         self.submissions = submissions
         self.texts = texts or {}       # URL substring -> text
         self.index = index or {}       # URL substring -> index.json payload
         self.share_history = share_history
+        self.diluted_history = diluted_history
         self.recent_filings = recent_filings
         self.cik = cik
         self.calls = []                # (helper, arg)
@@ -64,6 +66,7 @@ class SecFakes:
         monkeypatch.setattr(sec, "get_json", self._get_json)
         monkeypatch.setattr(sec, "get_text", self._get_text)
         monkeypatch.setattr(sec, "share_count_history", self._share_count_history)
+        monkeypatch.setattr(sec, "diluted_weighted_shares", self._diluted)
         monkeypatch.setattr(sec, "recent_filings", self._recent_filings)
 
     def _get_cik(self, symbol):
@@ -86,6 +89,10 @@ class SecFakes:
                 return text
         return None
 
+    def _diluted(self, symbol):
+        self.calls.append(("diluted_weighted_shares", symbol))
+        return self.diluted_history
+
     def _share_count_history(self, symbol):
         self.calls.append(("share_count_history", symbol))
         return self.share_history
@@ -99,6 +106,15 @@ class SecFakes:
 def _no_yahoo(monkeypatch):
     """Default: Yahoo returns nothing (offline). Tests re-patch as needed."""
     monkeypatch.setattr(SI, "_load_yahoo_holders", lambda symbol: None)
+    monkeypatch.setattr(SI, "_load_splits", lambda symbol, fetch=None: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    """Hard guard: any un-stubbed SEC HTTP call fails the test."""
+    def boom(*a, **k):
+        raise AssertionError(f"network call in offline test: {a[:1]}")
+    monkeypatch.setattr(sec, "_get_json", boom)
 
 
 def _sec_call_count(fakes):
@@ -454,8 +470,119 @@ def test_dilution_decrease_boundary(monkeypatch):
     fakes2 = SecFakes(submissions=_submissions(BASE_FILINGS), share_history=hist2)
     fakes2.install(monkeypatch)
     out2 = SI.offerings_and_dilution("TEST", as_of="2026-06-30")
-    assert len(out2["dilution_events"]) == 1
-    assert out2["dilution_events"][0]["pct_change"] == -2.1
+    # decreases are buybacks, reported separately from dilution
+    assert out2["dilution_events"] == []
+    assert len(out2["buyback_events"]) == 1
+    assert out2["buyback_events"][0]["pct_change"] == -2.1
+
+
+def _dil_points(*rows):
+    """(start, end, filed, shares) -> diluted weighted-share points."""
+    return [{"period_start": s, "period_end": e, "filed_date": f, "shares": v,
+             "concept": "us-gaap:WeightedAverageNumberOfDilutedSharesOutstanding",
+             "form": "10-Q"} for s, e, f, v in rows]
+
+
+def test_diluted_weighted_shares_primary_lunr_like(monkeypatch):
+    # regression: LUNR showed 0 dilution events (SEC outstanding had 1 point)
+    dil = _dil_points(("2024-04-01", "2024-06-30", "2024-08-10", 62.3e6),
+                      ("2024-07-01", "2024-09-30", "2024-11-10", 67.1e6),
+                      ("2025-01-01", "2025-03-31", "2025-05-10", 107.1e6),
+                      ("2025-04-01", "2025-06-30", "2025-08-10", 117.4e6))
+    fakes = SecFakes(submissions=_submissions(BASE_FILINGS), diluted_history=dil,
+                     share_history=_share_points(("2023-03-29", "2023-03-31", 84.2e6)))
+    fakes.install(monkeypatch)
+    out = SI.offerings_and_dilution("TEST", as_of="2026-06-30")
+    assert "WeightedAverageNumberOfDilutedSharesOutstanding" in out["share_series_source"]
+    assert [round(e["pct_change"], 1) for e in out["dilution_events"]] == [7.7, 59.6, 9.6]
+    assert out["buyback_events"] == []
+    assert ("share_count_history", "TEST") not in fakes.calls  # fallback unused
+
+
+def test_latest_filing_per_period_and_as_of(monkeypatch):
+    dil = _dil_points(("2025-01-01", "2025-03-31", "2025-05-01", 100.0),
+                      ("2025-01-01", "2025-03-31", "2026-05-01", 400.0),  # restated (split)
+                      ("2025-04-01", "2025-06-30", "2025-08-01", 101.0))
+    fakes = SecFakes(submissions=_submissions(BASE_FILINGS), diluted_history=dil)
+    fakes.install(monkeypatch)
+    pts = SI.offerings_and_dilution("TEST", as_of="2025-12-31")["share_count_history"]
+    assert [p["shares"] for p in pts] == [100.0, 101.0]   # restatement filed after as_of
+    pts2 = SI.offerings_and_dilution("TEST", as_of="2026-06-30")["share_count_history"]
+    assert [p["shares"] for p in pts2] == [400.0, 101.0]  # latest filing wins
+
+
+def test_fallback_to_outstanding_with_note(monkeypatch):
+    fakes = SecFakes(submissions=_submissions(BASE_FILINGS), diluted_history=None,
+                     share_history=_share_points(("2025-03-31", "2025-04-15", 1000.0),
+                                                 ("2025-06-30", "2025-07-15", 1100.0)))
+    fakes.install(monkeypatch)
+    out = SI.offerings_and_dilution("TEST", as_of="2026-06-30")
+    assert out["share_series_source"].endswith("(fallback)")
+    assert any("fell back" in n for n in out["notes"])
+    assert len(out["dilution_events"]) == 1
+
+
+def test_spike_rejected_aapl_glitch(monkeypatch):
+    # regression: AAPL XBRL point 861,745 (vs ~861M) produced -99.9% / +99,857%
+    hist = _share_points(("2013-12-28", "2014-01-30", 891_989_000.0),
+                         ("2014-01-10", "2014-01-30", 861_745.0),
+                         ("2014-03-29", "2014-04-25", 861_381_000.0))
+    fakes = SecFakes(submissions=_submissions(BASE_FILINGS), share_history=hist)
+    fakes.install(monkeypatch)
+    out = SI.offerings_and_dilution("TEST", as_of="2026-06-30")
+    assert [p["shares"] for p in out["share_count_history"]] == [891_989_000.0, 861_381_000.0]
+    assert any("rejected" in n and "861,745" in n for n in out["notes"])
+    assert out["dilution_events"] == []
+    assert [round(e["pct_change"], 2) for e in out["buyback_events"]] == [-3.43]
+
+
+def test_split_step_not_dilution(monkeypatch):
+    monkeypatch.setattr(SI, "_load_splits", lambda symbol, fetch=None: [("2020-08-31", 4.0)])
+    hist = _share_points(("2020-06-27", "2020-07-31", 4.3e9),
+                         ("2020-09-26", "2020-10-30", 17.0e9),
+                         ("2020-12-26", "2021-01-29", 16.8e9))
+    fakes = SecFakes(submissions=_submissions(BASE_FILINGS), share_history=hist)
+    fakes.install(monkeypatch)
+    out = SI.offerings_and_dilution("TEST", as_of="2026-06-30")
+    assert out["dilution_events"] == []
+    pts = out["share_count_history"]
+    assert len(pts) == 3                                     # nothing rejected
+    assert pts[0]["shares"] == 17.2e9 and pts[0]["split_factor"] == 4.0
+    # residual matcher (unadjustable data): a 4x step across the split is a split
+    dil, buy, spl, _ = SI._dilution_events(
+        _share_points(("2020-06-27", None, 4.3e9), ("2020-09-26", None, 17.0e9)),
+        [("2020-08-31", 4.0)])
+    assert dil == [] and buy == [] and spl[0]["split_ratio"] == 4.0
+
+
+def test_split_adjusted_by_filing_date_aapl_like(monkeypatch):
+    # regression: AAPL showed +583.9% (2013) / +287% (2019) "dilution" — a
+    # pre-split as-reported value next to a later split-restated value
+    monkeypatch.setattr(SI, "_load_splits",
+                        lambda symbol, fetch=None: [("2014-06-09", 7.0), ("2020-08-31", 4.0)])
+    dil = _dil_points(("2013-01-01", "2013-03-30", "2013-04-24", 939.0e6),   # pre-split
+                      ("2013-03-31", "2013-06-29", "2014-07-23", 6.42e9),    # restated ×7
+                      ("2019-06-30", "2019-09-28", "2019-10-31", 4.6e9),     # pre 4:1
+                      ("2019-09-29", "2019-12-28", "2021-01-28", 17.8e9))    # restated ×4
+    fakes = SecFakes(submissions=_submissions(BASE_FILINGS), diluted_history=dil)
+    fakes.install(monkeypatch)
+    out = SI.offerings_and_dilution("TEST", as_of="2026-06-30")
+    assert out["dilution_events"] == []          # no split masquerading as dilution
+    first = out["share_count_history"][0]
+    assert first["shares_reported"] == 939.0e6 and first["split_factor"] == 28.0
+    assert any("split-adjusted" in n for n in out["notes"])
+
+
+def test_large_real_issuance_at_end_kept_unit_error_rejected():
+    notes = []
+    pts = _share_points(("2025-03-31", "2025-04-15", 100.0),
+                        ("2025-06-30", "2025-07-15", 105.0),
+                        ("2025-09-30", "2025-10-15", 170.0))   # +62% at the end
+    assert len(SI._clean_share_points(pts, [], notes)) == 3
+    bad = _share_points(("2025-03-31", "2025-04-15", 100.0e6),
+                        ("2025-06-30", "2025-07-15", 105.0e6),
+                        ("2025-09-30", "2025-10-15", 105.0e3))  # 1000x unit error
+    assert [p["shares"] for p in SI._clean_share_points(bad, [], notes)] == [100.0e6, 105.0e6]
 
 
 def test_offerings_families_and_as_of(monkeypatch):
