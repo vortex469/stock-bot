@@ -555,8 +555,10 @@ def create_app() -> FastAPI:
         divs = totals.get("dividends_total", 0.0)
         roc = totals.get("roc_total", 0.0)
         total_return = None
+        total_pnl = None  # dollars; total_return is the same over invested
         if priced and pos and invested:
-            total_return = (market_value + realized + divs + roc - invested) / invested
+            total_pnl = market_value + realized + divs + roc - invested
+            total_return = total_pnl / invested
         return _json({
             "totals": {
                 "invested": invested,
@@ -565,6 +567,7 @@ def create_app() -> FastAPI:
                 "realized_pnl": realized,
                 "dividends_total": divs,
                 "roc_total": roc,
+                "total_pnl": total_pnl,
                 "total_return": total_return,
                 "total_return_pct": total_return * 100.0 if total_return is not None else None,
                 "first_date": first_date,

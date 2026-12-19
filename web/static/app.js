@@ -67,6 +67,11 @@ function fmtUsd(v, d = 2) {
   const n = Number(v);
   return (n < 0 ? '−$' : '$') + fmtNum(Math.abs(n), d);
 }
+/* Signed dollar amount for P&L: 2240.05 -> "+$2,240.05", -5 -> "−$5.00". */
+function fmtUsdSigned(v, d = 2) {
+  if (v == null || !isFinite(Number(v))) return '—';
+  return (Number(v) > 0 ? '+' : '') + fmtUsd(v, d);
+}
 /* Compact dollar amount: 90665024 -> "$90.7M", -135352000 -> "−$135.4M". */
 function fmtUsdCompact(v) {
   if (v == null || !isFinite(Number(v))) return '—';
@@ -1735,13 +1740,14 @@ VIEWS.portfolio = {
       const t = p.totals || {};
       host.appendChild(el('div', { class: 'section-title' }, 'Totals'));
       host.appendChild(el('div', { class: 'grid grid-4' },
-        stat('Invested', fmtNum(t.invested)),
-        stat('Market value', fmtNum(t.market_value)),
-        stat('Unrealized P&L', fmtNum(t.unrealized_pnl), null, clsPnl(t.unrealized_pnl)),
-        stat('Realized P&L', fmtNum(t.realized_pnl), null, clsPnl(t.realized_pnl)),
-        stat('Dividends', fmtNum(t.dividends_total)),
-        stat('ROC returned', fmtNum(t.roc_total)),
-        stat('Total return', fmtNum(t.total_return), null, clsPnl(t.total_return)),
+        stat('Invested', fmtUsd(t.invested)),
+        stat('Market value', fmtUsd(t.market_value)),
+        stat('Unrealized P&L', fmtUsdSigned(t.unrealized_pnl), null, clsPnl(t.unrealized_pnl)),
+        stat('Realized P&L', fmtUsdSigned(t.realized_pnl), null, clsPnl(t.realized_pnl)),
+        stat('Dividends', fmtUsd(t.dividends_total)),
+        stat('ROC returned', fmtUsd(t.roc_total)),
+        /* total_pnl is dollars; total_return is the fraction (was shown here) */
+        stat('Total return', fmtUsdSigned(t.total_pnl), null, clsPnl(t.total_pnl)),
         stat('Total return %', t.total_return_pct == null ? '—' : fmtPct(t.total_return_pct), t.first_date ? 'since ' + fmtDate(t.first_date) : null, clsPnl(t.total_return_pct))));
       if (p.as_of_utc) host.appendChild(sourceLabel({ as_of_utc: p.as_of_utc }));
 
@@ -1759,13 +1765,13 @@ VIEWS.portfolio = {
             const x = pos[sym] || {};
             return [
               el('span', { class: 'sym', style: 'cursor:pointer', onclick: () => { location.hash = '#/analyze/' + encodeURIComponent(sym); } }, sym),
-              fmtNum(x.shares, 2), fmtNum(x.avg_cost), fmtNum(x.market_value),
-              el('span', { class: clsPnl(x.unrealized_pnl) }, fmtNum(x.unrealized_pnl)),
-              el('span', { class: clsPnl(x.total_pnl) }, fmtNum(x.total_pnl)),
+              fmtNum(x.shares, 2), fmtUsd(x.avg_cost), fmtUsd(x.market_value),
+              el('span', { class: clsPnl(x.unrealized_pnl) }, fmtUsdSigned(x.unrealized_pnl)),
+              el('span', { class: clsPnl(x.total_pnl) }, fmtUsdSigned(x.total_pnl)),
               el('span', { class: clsPnl(x.total_return_pct) }, x.total_return_pct == null ? '—' : fmtNum(x.total_return_pct) + '%'),
-              fmtNum(x.dividends_received),
+              fmtUsd(x.dividends_received),
               x.income_yield_pct == null ? '—' : fmtNum(x.income_yield_pct) + '%',
-              el('span', { class: clsPnl(x.realized_pnl) }, fmtNum(x.realized_pnl)),
+              el('span', { class: clsPnl(x.realized_pnl) }, fmtUsdSigned(x.realized_pnl)),
             ];
           })));
       }

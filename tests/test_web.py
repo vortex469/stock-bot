@@ -866,3 +866,47 @@ def test_money_tiles_use_dollar_format():
         assert f"fmtUsdCompact(Number({k}))" in hc
     assert "'balance sheet ' + h.as_of_period" in hc
     assert "fmtUsdCompact(Number(v))" in _pick_js(js, "coFrameTable")
+
+
+# --------------------------------------------------------------------------- #
+# Portfolio: Total Return tile showed the fraction (0.22) not dollars
+# --------------------------------------------------------------------------- #
+def test_portfolio_total_pnl_in_dollars(client, monkeypatch):
+    from stocklens.portfolio import PortfolioDB
+    PortfolioDB().add_transaction("XYZ", "BUY", quantity=10, price=1000.0, fees=1.05,
+                                  date="2026-01-15")
+    monkeypatch.setattr(data, "get_quote",
+                        lambda sym: {"symbol": sym, "source": "yahoo", "last_price": 1224.11,
+                                     "previous_close": 1220.0,
+                                     "fetched_at_utc": datetime.now(timezone.utc).isoformat()})
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    t = client.get("/api/portfolio").json()["totals"]
+    assert t["invested"] == pytest.approx(10001.05)
+    assert t["market_value"] == pytest.approx(12241.10)
+    assert t["total_pnl"] == pytest.approx(2240.05)
+    assert t["total_return"] == pytest.approx(2240.05 / 10001.05)
+
+
+def test_portfolio_tiles_dollar_formatted():
+    js = _app_js()
+    i = js.index("VIEWS.portfolio = {")
+    view = js[i:js.index("\nVIEWS.", i + 10)] if "\nVIEWS." in js[i + 10:] else js[i:]
+    assert "stat('Total return', fmtUsdSigned(t.total_pnl)" in view
+    assert "fmtNum(t.total_return)" not in view
+    for k in ("t.invested", "t.market_value", "t.dividends_total"):
+        assert f"fmtUsd({k})" in view
+
+
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_fmt_usd_signed(tmp_path):
+    import json
+    import subprocess
+    js = _app_js()
+    script = tmp_path / "t.js"
+    script.write_text("function fmtNum(v,d){return Number(v).toFixed(d).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ',');}\n"
+                      + _pick_js(js, "fmtUsd") + _pick_js(js, "fmtUsdSigned")
+                      + "console.log(JSON.stringify([fmtUsdSigned(2240.05), fmtUsdSigned(-5), fmtUsdSigned(null), fmtUsd(10001.05)]));\n")
+    out = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
+                                    check=True).stdout)
+    assert out == ["+$2,240.05", "−$5.00", "—", "$10,001.05"]
