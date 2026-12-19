@@ -355,7 +355,7 @@ def test_ai_chat_endpoint(client, monkeypatch):
 def test_strata_key_resolution(tmp_path, monkeypatch):
     """Key resolution: env var wins; .env fallback parses; never logged."""
     monkeypatch.setattr(config, "DASHBOARD_CONFIG_FILE", tmp_path / "dash.json")
-    env_name = analyst._default_key_env()
+    env_name = analyst.DEFAULT_KEY_ENV
     monkeypatch.setenv(env_name, "env-key-value")
     scfg = analyst.strata_config()
     assert analyst._api_key(scfg) == "env-key-value"

@@ -118,9 +118,9 @@ See `docs/cron-reports.md`. Short version: a Hermes cron job runs
 Free key at https://finnhub.io → then either:
 
 ```bash
-echo '{"finnhub_api_key": "sk_your_finnhub_key_here"}' > ~/.config/stock-analyst/credentials.json
+echo '{"finnhub_api_key": "YOUR_FINNHUB_API_KEY"}' > ~/.config/stock-analyst/credentials.json
 chmod 600 ~/.config/stock-analyst/credentials.json
 ```
 
-or `export STOCKLENS_FINNHUB_KEY=sk_your_finnhub_key_here Free-tier realtime is limited; the
+or `export STOCKLENS_FINNHUB_KEY=YOUR_FINNHUB_API_KEY`. Free-tier realtime is limited; the
 skill labels every Finnhub payload with its source and timestamp.
