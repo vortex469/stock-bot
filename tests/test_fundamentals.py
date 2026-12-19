@@ -325,6 +325,18 @@ class TestHealth:
         assert out["distress"]["burning_cash"] is None
         assert any("not zero" in n for n in out["notes"])
 
+    def test_missing_inventory_quick_ratio_none_with_note(self):
+        frames = _frames(Q_PERIODS)
+        for cells in frames["balance_sheet"].values():
+            cells.pop("Inventory", None)
+        bundle = {"statements_quarterly": frames, "statements_annual": frames,
+                  "info": {"quoteType": "EQUITY"}}
+        out = F.financial_health("TEST", fetch=_fetch(bundle))
+        assert out["current_ratio"] == pytest.approx(300.0 / 150.0, abs=1e-3)
+        assert out["quick_ratio"] is None
+        assert any(n.startswith("quick_ratio: inventory not reported")
+                   for n in out["notes"])
+
     def test_missing_interest_explained(self):
         frames = _frames(Q_PERIODS)
         for cells in frames["income"].values():

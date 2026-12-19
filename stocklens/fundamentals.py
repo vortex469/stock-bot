@@ -742,7 +742,12 @@ def financial_health(symbol, frequency="quarterly", fetch=None) -> dict:
     current_ratio = _ratio(ca_val, cl_val)
     quick_ratio = None
     if ca_val is not None and cl_val is not None and cl_val != 0:
-        quick_ratio = _ratio((ca_val - (inv_val or 0.0)), cl_val)
+        if inv_val is None:
+            notes.append(
+                "quick_ratio: inventory not reported by provider; None (not "
+                "treated as zero — would silently equal current_ratio)")
+        else:
+            quick_ratio = _ratio(ca_val - inv_val, cl_val)
     debt_to_equity = None
     if debt_val is not None and equity_val is not None:
         if equity_val <= 0:
