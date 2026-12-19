@@ -1033,3 +1033,6 @@ details.collapse[open] > summary { color: var(--text); }
   .co-score-total { font-size: 28px; min-width: 70px; }
   .co-comp { grid-template-columns: 96px minmax(0, 1fr) 40px; }
 }
+/* Company headline tiles (price, yields) and the not-applicable line. */
+.co-headline { margin: 4px 0 14px; }
+.co-na-line { margin: 14px 2px 4px; }

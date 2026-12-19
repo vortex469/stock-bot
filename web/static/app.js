@@ -2340,12 +2340,20 @@ function opBarsSvg(items, opts) {
     .map((it) => (it.value != null && isFinite(Number(it.value)) ? Number(it.value) : null))
     .filter((v) => v != null);
   if (!vals.length) return null;
-  const W = (opts && opts.w) || 560, H = (opts && opts.h) || 230;
+  const W = (opts && opts.w) || 560;
   const barFmt = (opts && opts.barFmt) || ((v) => fmtNum(v, 4));
   const yFmt = (opts && opts.yFmt) || ((v) => fmtNum(v, 3));
-  const padL = 52, padR = 12, padT = 20, padB = 44;
-  let vMin = Math.min.apply(null, vals), vMax = Math.max.apply(null, vals);
-  if (vMin === vMax) { vMin = Math.max(0, vMin - 0.05); vMax = vMax + 0.05; }
+  const padL = 52, padR = 12, padT = 20;
+  /* x labels that do not fit their slot (~6.2px per char at the chart's
+     font size) are rotated -40° and the bottom padding grows to fit them. */
+  const slot = (W - padL - padR) / Math.max(1, items.length);
+  const longest = Math.max(0, ...items.map((it) => String(it.label == null ? '' : it.label).length));
+  const rotate = longest * 6.2 > slot - 4;
+  const padB = rotate ? Math.min(110, 30 + longest * 4.2) : 44;
+  const H = ((opts && opts.h) || 230) + (padB - 44);
+  /* Bars always start at zero: the axis spans 0 and every value. */
+  let vMin = Math.min(0, ...vals), vMax = Math.max(0, ...vals);
+  if (vMin === vMax) vMax = 1;
   const iw = W - padL - padR, ih = H - padT - padB;
   const py = (v) => padT + ih - ((v - vMin) / (vMax - vMin)) * ih;
   const svg = opSvg('svg', {
@@ -2356,20 +2364,23 @@ function opBarsSvg(items, opts) {
     svg.appendChild(opSvg('line', { x1: padL, y1: py(v), x2: W - padR, y2: py(v), 'class': 'op-grid-line' }));
     svg.appendChild(opSvgText(padL - 6, py(v) + 3, yFmt(v), { 'text-anchor': 'end' }));
   }
-  const slot = iw / Math.max(1, items.length);
   const bw = Math.min(64, slot * 0.58);
+  const y0 = (v) => Math.min(py(v), py(0));
   items.forEach((it, i) => {
     const cx = padL + slot * (i + 0.5);
     const v = it.value != null && isFinite(Number(it.value)) ? Number(it.value) : null;
     if (v != null) {
       svg.appendChild(opSvg('rect', {
-        x: cx - bw / 2, y: py(v), width: bw, height: Math.max(1, padT + ih - py(v)), rx: 2, 'class': 'op-bar',
+        x: cx - bw / 2, y: y0(v), width: bw, height: Math.max(1, Math.abs(py(0) - py(v))), rx: 2, 'class': 'op-bar',
       }));
-      svg.appendChild(opSvgText(cx, py(v) - 5, barFmt(v), { 'text-anchor': 'middle', 'class': 'op-bar-label' }));
+      svg.appendChild(opSvgText(cx, v >= 0 ? py(v) - 5 : py(v) + 12, barFmt(v), { 'text-anchor': 'middle', 'class': 'op-bar-label' }));
     } else {
       svg.appendChild(opSvgText(cx, padT + ih - 6, 'n/a', { 'text-anchor': 'middle', 'class': 'op-bar-na' }));
     }
-    svg.appendChild(opSvgText(cx, H - padB + 15, it.label, { 'text-anchor': 'middle', 'class': 'op-bar-x' }));
+    const lx = H - padB + 15;
+    svg.appendChild(opSvgText(cx, lx, it.label, rotate
+      ? { 'text-anchor': 'end', 'class': 'op-bar-x', transform: 'rotate(-40 ' + cx + ' ' + lx + ')' }
+      : { 'text-anchor': 'middle', 'class': 'op-bar-x' }));
     if (it.n != null) svg.appendChild(opSvgText(cx, H - padB + 28, 'n=' + it.n, { 'text-anchor': 'middle' }));
   });
   return svg;
@@ -3063,7 +3074,7 @@ function opRenderPayoffs(host, p, ctx) {
     onchange: (ev) => { ctx.state.strategy = ev.target.value; fill(); },
   });
   card.appendChild(el('div', { class: 'form-field', style: 'max-width:360px' },
-    el('label', {}, 'Strategy (8 standard — contract §3.8)'), sel));
+    el('label', {}, 'Strategy (8 standard)'), sel));
   const body = el('div', { style: 'margin-top:10px' });
   card.appendChild(body);
   host.appendChild(card);
@@ -3125,7 +3136,7 @@ function opRenderPayoffs(host, p, ctx) {
     if (po.premium_missing) {
       body.appendChild(el('div', { class: 'warn-banner' },
         el('b', {}, 'premium_missing — '),
-        'the engine could not use a market premium for one or more legs; the line reflects intrinsic value only (flagged by the engine, per contract §3.8).'));
+        'the engine could not use a market premium for one or more legs; the line reflects intrinsic value only (flagged by the engine).'));
     }
     body.appendChild(el('div', { class: 'grid grid-4', style: 'margin-bottom:10px' },
       stat('Net premium',
@@ -4295,6 +4306,15 @@ function coDcfReason(d) {
 /* Valuation stats + interactive DCF calculator + scenarios. */
 function coValuationCard(pkg, sym) {
   const v = pkg.valuation || {};
+  if (pkg.quote_type === 'etf') {
+    /* Company multiples and the DCF do not apply to a fund. */
+    return coCard('Valuation',
+      coStats([
+        stat('Price', v.spot != null ? fmtUsd(Number(v.spot), 2) : null),
+        stat('Holdings P/E', v.pe != null ? fmtNum(Number(v.pe), 1) : null, 'P/E of the fund\'s holdings'),
+      ]),
+      el('div', { class: 'co-note faint' }, 'Forward P/E, P/S, P/B, EV multiples, FCF yield, PEG and the DCF are company measures — not applicable to ETFs.'));
+  }
   const grid = coStats([
     stat('Spot', v.spot != null ? '$' + fmtNum(Number(v.spot), 2) : null),
     stat('P/E (TTM)', v.pe != null ? fmtNum(Number(v.pe), 1) : null),
@@ -4666,7 +4686,9 @@ function coDividendsCard(pkg) {
   const at = d.annual_totals;
   if (at && typeof at === 'object' && Object.keys(at).length) {
     const years = Object.keys(at).sort();
-    const bars = years.map((y) => ({ label: y, value: at[y] != null ? Number(at[y]) : null }));
+    const partialYrs = new Set((d.partial_years || []).map(String));
+    const bars = years.map((y) => ({ label: partialYrs.has(String(y)) ? y + '*' : y,
+      value: at[y] != null ? Number(at[y]) : null }));
     const chart = opBarsSvg(bars, {
       w: 560, h: 200, aria: 'distributions per year',
       barFmt: (v) => fmtNum(v, 2), yFmt: (v) => fmtNum(v, 2),
@@ -4674,19 +4696,20 @@ function coDividendsCard(pkg) {
     if (chart) {
       body.push(el('div', { class: 'co-sub' }, 'Distributions per year'));
       body.push(el('div', { class: 'op-wrap' }, chart));
+      if (partialYrs.size) body.push(el('div', { class: 'co-note faint' }, '* partial year (not wholly inside the data window)'));
     }
   }
   body.push(coStats([
     stat('Frequency', d.frequency || null),
     stat('Variable', d.variable_distributions != null ? (d.variable_distributions ? 'yes' : 'no') : null),
-    stat('Payout ratio', d.payout_ratio != null ? fmtNum(Number(d.payout_ratio), 3) : null,
+    /* payout ratio / FCF coverage are company measures: hidden for funds */
+    isEtf ? null : stat('Payout ratio', d.payout_ratio != null ? fmtNum(Number(d.payout_ratio), 3) : null,
       d.payout_ratio == null ? 'not scoreable' : null),
-    stat('Coverage', d.coverage != null ? fmtNum(Number(d.coverage), 2) : null),
-    stat('YoY growth', d.yoy_growth && typeof d.yoy_growth === 'object'
-      ? Object.entries(d.yoy_growth).map(([y, v]) => y + ': ' + fmtNum(Number(v), 1) + '%').join(' · ')
-      : (d.yoy_growth != null ? fmtNum(Number(d.yoy_growth), 1) + '%' : null)),
-    stat('CAGR', d.cagr != null ? fmtNum(Number(d.cagr), 1) + '%' : null),
+    isEtf ? null : stat('Coverage', d.coverage != null ? fmtNum(Number(d.coverage), 2) : null),
+    stat('CAGR', d.cagr != null ? fmtNum(Number(d.cagr), 1) + '%' : null,
+      d.cagr != null ? 'full calendar years only' : null),
   ]));
+  body.push(coDividendYearTable(d));
   if (d.upcoming && typeof d.upcoming === 'object') {
     const u = d.upcoming;
     if (u.ex_dividend_date || u.dividend_date || u.amount != null) {
@@ -4700,18 +4723,18 @@ function coDividendsCard(pkg) {
   if (d.pay_date_source_note) body.push(el('div', { class: 'co-note faint' }, d.pay_date_source_note));
   const ex = d.etf_extras;
   if (ex && typeof ex === 'object') {
-    body.push(el('div', { class: 'co-sub' }, 'Fund profile'));
+    /* category / family / legal type / assets live in the Fund overview card */
+    body.push(el('div', { class: 'co-sub' }, 'Fund return'));
     body.push(coStats([
-      stat('Category', ex.category || null),
-      stat('Family', ex.family || null),
-      stat('Legal type', ex.legal_type || null),
-      stat('Total assets', ex.total_assets != null ? fmtCompact(Number(ex.total_assets)) : null),
-      stat('Total return proxy', ex.total_return_proxy != null
-        ? fmtNum(Number(ex.total_return_proxy) * 100, 1) + '%' : null,
-        ex.total_return_proxy != null ? 'fraction × 100 — proxy, not NAV' : null),
+      (() => {
+        const w = ex.total_return_proxy_window;
+        return stat('Total return (proxy)', ex.total_return_proxy != null
+          ? fmtNum(Number(ex.total_return_proxy) * 100, 1) + '%' : null,
+          w ? w.start + ' → ' + w.end + ': ' + fmtUsd(Number(w.start_close), 2) + ' → ' + fmtUsd(Number(w.end_close), 2)
+            + ' + ' + fmtUsd(Number(w.distributions), 2) + ' distributions; price-based, not NAV' : null);
+      })(),
     ]));
     if (ex.nav_note) body.push(el('div', { class: 'co-note faint' }, 'NAV: ' + ex.nav_note));
-    if (ex.proxy_note) body.push(el('div', { class: 'co-note faint' }, ex.proxy_note));
     const th = Array.isArray(ex.top_holdings) ? ex.top_holdings : [];
     if (th.length) {
       body.push(el('div', { class: 'co-sub' }, 'Top holdings'));
@@ -4746,7 +4769,27 @@ function coDividendsCard(pkg) {
   return coCard(isEtf ? 'Dividends & fund profile' : 'Dividends & distributions', ...body);
 }
 
-/* Fundamental score card: total + per-component bars (contract §3.5). */
+/* Distributions per calendar year: total and YoY growth. Years not wholly
+   inside the data window (server: partial_years) show "partial year" and
+   are never used for growth. */
+function coDividendYearTable(d) {
+  const at = d.annual_totals;
+  if (!at || typeof at !== 'object' || !Object.keys(at).length) return null;
+  const partial = new Set((d.partial_years || []).map(String));
+  const yoy = d.yoy_growth && typeof d.yoy_growth === 'object' ? d.yoy_growth : {};
+  const rows = Object.keys(at).sort().reverse().map((y) => {
+    const g = yoy[y];
+    let growth = null;
+    if (g != null) growth = el('span', { class: clsPnl(g) }, fmtSigned(Number(g), 1) + '%');
+    else if (partial.has(String(y))) growth = el('span', { class: 'dim' }, 'partial year');
+    return [String(y), at[y] != null ? fmtUsd(Number(at[y]), 4) : null, growth];
+  });
+  return el('div', {},
+    el('div', { class: 'co-sub' }, 'Distributions by year'),
+    table(['Year', { label: 'Total', num: true }, { label: 'YoY growth', num: true }], rows));
+}
+
+/* Fundamental score card: total + per-component bars. */
 function coScoreCard(pkg) {
   const s = pkg.score;
   if (!s || typeof s !== 'object') return coCard('Fundamental score', emptyTable('score unavailable'));
@@ -4850,26 +4893,72 @@ VIEWS.company = {
           }, 'Compare…'))),
       pkg.source ? el('div', { class: 'source-label' }, 'source: ' + pkg.source) : null);
     content.appendChild(header);
+    content.appendChild(coHeadline(pkg));
     const grid = el('div', { class: 'co-grid' });
+    /* Sections the server marks not applicable (ETFs: statements, health,
+       DCF, historical, SEC, earnings) collapse into one line — never cards
+       full of "—" or 0 counts. */
+    const na = new Set(Array.isArray(pkg.not_applicable) ? pkg.not_applicable : []);
     grid.appendChild(coScoreCard(pkg));
     grid.appendChild(coOverviewCard(pkg));
-    grid.appendChild(coStatementsCard(pkg));
-    grid.appendChild(coHealthCard(pkg));
+    if (!na.has('statements')) grid.appendChild(coStatementsCard(pkg));
+    if (!na.has('health')) grid.appendChild(coHealthCard(pkg));
     grid.appendChild(coValuationCard(pkg, sym));
-    grid.appendChild(coHistoricalCard(pkg));
-    grid.appendChild(coSecCard(pkg));
-    grid.appendChild(coEarningsCard(pkg));
+    if (!na.has('historical')) grid.appendChild(coHistoricalCard(pkg));
+    if (!na.has('sec')) grid.appendChild(coSecCard(pkg));
+    if (!na.has('earnings')) grid.appendChild(coEarningsCard(pkg));
     grid.appendChild(coDividendsCard(pkg));
     content.appendChild(grid);
+    if (na.size) {
+      const names = { statements: 'financial statements', health: 'financial health',
+        dcf: 'DCF calculator', historical: 'historical valuation',
+        sec: 'SEC filings, insiders & dilution', earnings: 'earnings' };
+      content.appendChild(el('div', { class: 'co-note faint co-na-line' },
+        'Not applicable to ' + (pkg.quote_type === 'etf' ? 'ETFs' : 'this instrument') + ': '
+        + [...na].map((k) => names[k] || k).join(', ') + '.'));
+    }
     content.appendChild(coPackageIssues(pkg));
   },
 };
 
+/* Headline tiles under the page title: price and, for ETFs and dividend
+   payers, trailing yield (last year of distributions / price) and forward
+   yield when the provider gives a forward rate. */
+function coHeadline(pkg) {
+  const v = pkg.valuation || {};
+  const d = pkg.dividends || {};
+  const tiles = [stat('Price', v.spot != null ? fmtUsd(Number(v.spot), 2) : null)];
+  const pays = Array.isArray(d.distributions) && d.distributions.length > 0;
+  if (pkg.quote_type === 'etf' || pays) {
+    const b = d.trailing_yield_basis;
+    tiles.push(stat('Trailing yield', d.trailing_yield != null ? fmtNum(Number(d.trailing_yield), 2) + '%' : null,
+      b ? 'last ' + b.payments + ' distributions ' + fmtUsd(Number(b.amount), 2) + ' (' + b.from + ' – ' + b.to + ') / price'
+        : (pays ? null : 'no distributions')));
+    if (d.forward_yield != null) {
+      tiles.push(stat('Forward yield', fmtNum(Number(d.forward_yield), 2) + '%', 'forward annual rate / price'));
+    }
+  }
+  if (pkg.quote_type === 'etf') {
+    const ex = d.etf_extras || {};
+    tiles.push(stat('Category', ex.category || (pkg.profile || {}).category || null));
+    tiles.push(stat('Holdings P/E', v.pe != null ? fmtNum(Number(v.pe), 1) : null, 'P/E of the fund\'s holdings'));
+  }
+  return el('div', { class: 'co-headline' }, coStats(tiles));
+}
+
 /* Overview/research card — profile + business summary. */
 function coOverviewCard(pkg) {
   const p = pkg.profile || {};
+  const isEtf = pkg.quote_type === 'etf';
+  const ex = ((pkg.dividends || {}).etf_extras) || {};
   const body = [];
-  body.push(coStats([
+  body.push(coStats(isEtf ? [
+    /* Funds have no sector/industry/employees: show the fund's category. */
+    stat('Category', ex.category || p.category || null),
+    stat('Fund family', ex.family || p.fund_family || null),
+    stat('Legal type', ex.legal_type || null),
+    stat('Total assets', ex.total_assets != null ? fmtUsdCompact(Number(ex.total_assets)) : null),
+  ] : [
     stat('Sector', p.sector || null),
     stat('Industry', p.industry || null),
     stat('Employees', p.employees != null || p.fullTimeEmployees != null
@@ -4887,7 +4976,12 @@ function coOverviewCard(pkg) {
     }
   }
   for (const key of ['segments', 'customer_concentration', 'competitive_positioning', 'research_signals']) {
-    if (p[key] != null) {
+    /* skip empty containers (e.g. research_signals {backlog: [], …}) */
+    const val = p[key];
+    const empty = val == null || (Array.isArray(val) && !val.length)
+      || (typeof val === 'object' && !Array.isArray(val)
+        && Object.values(val).every((x) => x == null || (Array.isArray(x) && !x.length)));
+    if (!empty) {
       const box = el('details', { class: 'co-disclosure' }, el('summary', {}, key.replace(/_/g, ' ')));
       const list = el('div', { class: 'co-disclosure-body' });
       if (Array.isArray(p[key])) {
@@ -4903,9 +4997,9 @@ function coOverviewCard(pkg) {
   }
   if (pkg.quote_type !== 'etf') {
     body.push(el('div', { class: 'co-note' },
-      'Revenue segments, customer concentration and competitive positioning: deferred to v0.6.'));
+      'Revenue segments, customer concentration and competitive positioning: not yet available.'));
   }
-  return coCard('Company overview', ...body);
+  return coCard(isEtf ? 'Fund overview' : 'Company overview', ...body);
 }
 
 /* ============================================================================
@@ -4992,7 +5086,7 @@ VIEWS.compare = {
         ];
       });
       content.appendChild(el('div', { class: 'co-sub' },
-        'Core metrics — FCF yield shown as % of price; growth/margin/yield fields are percent (contract §3.5 units)'));
+        'Core metrics — FCF yield shown as % of price; growth, margin and yield fields are percent'));
       content.appendChild(table(headers, body));
     }
     const notes = coDisclosure('Compare errors & notes', data.errors, data.notes);

@@ -764,3 +764,61 @@ def test_dcf_assumption_rows_value_and_source(tmp_path):
         ["Shares outstanding", "177.39M", None],
         ["extra_key", "3", None],
     ]
+
+
+# --------------------------------------------------------------------------- #
+# SCHD (ETF) round
+# --------------------------------------------------------------------------- #
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_bar_chart_zero_baseline_and_rotated_labels(tmp_path):
+    import json
+    import subprocess
+    js = _app_js()
+    stub = ("function mk(t){return {tag:t, children:[], attrs:{}, appendChild(c){this.children.push(c);return c;},"
+            " setAttribute(k,v){this.attrs[k]=v;}};}\n"
+            "globalThis.document={createElementNS:(ns,t)=>mk(t), createTextNode:(s)=>({text:s})};\n"
+            "const OP_NS='svg';\nfunction fmtNum(v,d){return Number(v).toFixed(d);}\n")
+    script = tmp_path / "t.js"
+    script.write_text(stub + _pick_js(js, "opSvg") + _pick_js(js, "opSvgText") + _pick_js(js, "opBarsSvg") + """
+function walk(n, out){ if(n.tag==='text') out.push([n.children[0].text, n.attrs.transform||'']);
+  if(n.tag==='rect') out.push(['rect', n.attrs.y, n.attrs.height]); (n.children||[]).forEach(c=>c.tag&&walk(c,out)); return out; }
+const a = walk(opBarsSvg([{label:'2022',value:0.85},{label:'2026*',value:1.06}], {yFmt:(v)=>v.toFixed(2)}), []);
+const b = walk(opBarsSvg([{label:'consumer defensive',value:20.7},{label:'healthcare',value:18.1},
+  {label:'technology',value:16.4},{label:'energy',value:14.7},{label:'financial services',value:9},
+  {label:'industrials',value:7.7},{label:'consumer cyclical',value:7.4},{label:'communication services',value:6}], {}), []);
+console.log(JSON.stringify({ticksA: a.slice(0,3).map(t=>t[0]), rotA: a.filter(t=>String(t[1]).startsWith('rotate')).length,
+  rotB: b.filter(t=>t[1]&&String(t[1]).startsWith('rotate')).length}));
+""")
+    out = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
+                                    check=True).stdout)
+    assert out["ticksA"][0] == "0.00"          # axis starts at zero
+    assert out["rotA"] == 0 and out["rotB"] == 8
+
+
+def test_etf_sections_collapse_to_one_line():
+    js = _app_js()
+    assert "na.has('health')" in js and "na.has('sec')" in js and "na.has('earnings')" in js
+    assert "'Not applicable to '" in js
+    vc = _pick_js(js, "coValuationCard")
+    assert "pkg.quote_type === 'etf'" in vc and "Holdings P/E" in vc
+
+
+def test_headline_yields_and_dividend_year_table():
+    js = _app_js()
+    head = _pick_js(js, "coHeadline")
+    assert "'Trailing yield'" in head and "d.forward_yield != null" in head
+    tbl = _pick_js(js, "coDividendYearTable")
+    assert "'partial year'" in tbl and "'YoY growth'" in tbl
+    dc = _pick_js(js, "coDividendsCard")
+    assert "stat('YoY growth'" not in dc and "total_return_proxy_window" in dc
+
+
+def test_no_developer_text_in_user_strings():
+    import re
+    js = _app_js()
+    # drop comments, then look only at string literals
+    code = re.sub(r"/\*.*?\*/", "", js, flags=re.S)
+    code = re.sub(r"(?m)^\s*//.*$", "", code)
+    strings = re.findall(r"'(?:[^'\\\n]|\\.)*'", code)
+    bad = [s for s in strings if re.search(r"contract §|fraction × 100|\(R\d\)|in v0\.5|from caller|portfolio\.py", s)]
+    assert bad == []
