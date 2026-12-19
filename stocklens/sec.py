@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -47,17 +48,29 @@ def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_pace_lock = threading.Lock()
+
+
+def _pace() -> None:
+    """Hold every SEC request to >= 0.25 s after the previous one, across
+    threads (the wait and the timestamp update happen under one lock)."""
+    global _last_request
+    with _pace_lock:
+        wait = 0.25 - (time.monotonic() - _last_request)
+        if wait > 0:
+            time.sleep(wait)
+        _last_request = time.monotonic()
+
+
 def _get_json(url: str) -> dict | list | None:
-    global _last_request, LAST_ERROR
-    # Be polite: SEC asks for <= 10 requests/second.
-    wait = 0.25 - (time.monotonic() - _last_request)
-    if wait > 0:
-        time.sleep(wait)
+    global LAST_ERROR
+    # Be polite: SEC asks for <= 10 requests/second (we space them 0.25 s,
+    # across threads: compare builds packages in parallel).
+    _pace()
     # NOTE: do NOT send Accept-Encoding — SEC's edge 403s "gzip, deflate".
     # The declared User-Agent is required (generic Python UAs are blocked).
     req = urllib.request.Request(url, headers={"User-Agent": SEC_USER_AGENT, "Accept": "application/json"})
     try:
-        _last_request = time.monotonic()
         with urllib.request.urlopen(req, timeout=30) as resp:
             raw = resp.read()
             if resp.headers.get("Content-Encoding") == "gzip":
@@ -224,13 +237,10 @@ def get_json(url: str) -> dict | list | None:
 
 def get_text(url: str, max_bytes: int = 5_000_000) -> str | None:
     """Public rate-limited text fetch with a hard size cap (None on failure)."""
-    global _last_request, LAST_ERROR
-    wait = 0.25 - (time.monotonic() - _last_request)
-    if wait > 0:
-        time.sleep(wait)
+    global LAST_ERROR
+    _pace()
     req = urllib.request.Request(url, headers={"User-Agent": SEC_USER_AGENT})
     try:
-        _last_request = time.monotonic()
         with urllib.request.urlopen(req, timeout=30) as resp:
             raw = resp.read(max_bytes + 1)
             if len(raw) > max_bytes:

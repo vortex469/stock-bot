@@ -185,3 +185,24 @@ def test_compare_route(api):
 @pytest.mark.parametrize("bad", ["TOOLONGSYMBOL123", "..%2Fetc"])
 def test_bad_symbols_rejected(api, bad):
     assert api["auth"].get(f"/api/company/{bad}").status_code in (400, 404, 422)
+
+
+def test_compare_matches_company_packages(packages):
+    """Compare reads every value from the same package the company page
+    shows. Live data can tick between the two builds, so price-based values
+    get a small tolerance; statement-based values must be identical."""
+    from stocklens import company as _company
+    out = _company.compare_symbols(list(packages))
+    for row in out["rows"]:
+        ref = _company.compare_row(packages[row["symbol"]])
+        for k in ("revenue_growth", "revenue_growth_period", "net_margin", "net_margin_period",
+                  "distribution_stability", "not_applicable", "quote_type"):
+            assert row[k] == ref[k], (row["symbol"], k)
+        for k in ("score_total", "pe", "ps", "pb", "fcf_yield", "dividend_yield"):
+            if ref[k] is None:
+                assert row[k] is None, (row["symbol"], k)
+            else:
+                assert row[k] == pytest.approx(ref[k], rel=0.02), (row["symbol"], k)
+    lunr = next(r for r in out["rows"] if r["symbol"] == "LUNR")
+    assert lunr["net_margin"] < -20 and lunr["net_margin_period"].startswith("FY")
+    assert lunr["distribution_stability"] is None

@@ -332,14 +332,23 @@ def test_compare_validation():
         company.compare_symbols(["AAPL", "AAPL"])     # dedup -> 1
 
 
+def _annual(rev, ni, growth=None, nm=None):
+    return {"income": {"Operating Revenue": rev, "Net Income": ni},
+            "derived": {"revenue_growth": growth or {}},
+            "growth_not_meaningful": {"revenue_growth": nm or []}}
+
+
 def test_compare_row_math(stubs, monkeypatch):
     def fake_package(sym, sections=None, fetch=None):
         if sym == "BAD":
             raise ValueError("no data for BAD")
         return {"symbol": sym, "quote_type": "equity",
                 "score": _score_block(71.5), "valuation": _val_block(100.0),
-                "statements": {"annual": _stmt_block()},
-                "health": _health_block(), "dividends": _div_block(),
+                "statements": {"annual": _annual({"2025-12-31": 200.0}, {"2025-12-31": 44.0},
+                                                 {"2025-12-31": 5.0})},
+                "health": _health_block(),
+                "dividends": dict(_div_block(), trailing_yield=4.0,
+                                  trailing_yield_basis="last 4 distributions / price"),
                 "errors": [], "notes": []}
 
     monkeypatch.setattr(company, "company_package", fake_package)
@@ -347,33 +356,65 @@ def test_compare_row_math(stubs, monkeypatch):
     assert out["symbols"] == ["AAPL", "BAD"]
     good, bad = out["rows"]
     assert good["pe"] == 25.0 and good["score_total"] == 71.5
-    assert good["revenue_growth"] == 5.0
-    assert good["net_margin"] == 22.0
-    assert good["dividend_yield"] == 4.0        # 4.0 / 100.0 * 100
+    assert good["revenue_growth"] == 5.0 and good["revenue_growth_period"] == "FY2025"
+    assert good["net_margin"] == 22.0 and good["net_margin_period"] == "FY2025"
+    assert good["dividend_yield"] == 4.0          # the package's trailing yield
     assert good["distribution_stability"] is True
-    # one bad symbol -> all-None row, prefixed error, no fabrication
-    assert all(bad[k] is None for k in ("pe", "ps", "pb", "fcf_yield",
-                                        "revenue_growth", "net_margin",
-                                        "dividend_yield", "score_total"))
-    assert any(e.startswith("BAD:") for e in out["errors"])
+    # one bad symbol -> all-None row, error grouped under it, no fabrication
+    assert all(bad[k] is None for k in company.COMPARE_METRICS)
+    assert out["issues"]["BAD"]["errors"] and any(e.startswith("BAD:") for e in out["errors"])
 
 
-def test_compare_dividend_yield_trailing4_fallback(stubs, monkeypatch):
-    def fake_package(sym, sections=None, fetch=None):
-        div = {"variable_distributions": True,
-               "distributions": [{"amount": 1.0}] * 5,
-               "errors": [], "notes": []}
-        return {"symbol": sym, "quote_type": "etf", "score": None,
-                "valuation": _val_block(50.0), "statements": None,
-                "health": None, "dividends": div, "errors": [], "notes": []}
+def test_compare_net_margin_is_annual_with_period(monkeypatch):
+    """LUNR regression: compare showed the latest QUARTER (-1.5%) from the
+    health section; it must be the latest fiscal year, as the statements."""
+    ann = _annual({"2024-12-31": 228.0e6, "2025-12-31": 207.13e6},
+                  {"2024-12-31": -283.41e6, "2025-12-31": -83.29e6})
+    monkeypatch.setattr(company, "company_package", lambda sym, sections=None, fetch=None: {
+        "symbol": sym, "quote_type": "equity", "statements": {"annual": ann},
+        "health": {"profitability_trends": {"net_margin": {"2026-09-30": -1.49}}},
+        "score": {}, "valuation": {}, "dividends": {}, "errors": [], "notes": []})
+    row = company.compare_symbols(["LUNR", "AAPL"])["rows"][0]
+    assert row["net_margin"] == pytest.approx(-40.21, abs=0.01)
+    assert row["net_margin_period"] == "FY2025"
+
+
+def test_compare_no_distributions_is_na_not_stable(monkeypatch):
+    monkeypatch.setattr(company, "company_package", lambda sym, sections=None, fetch=None: {
+        "symbol": sym, "quote_type": "equity", "statements": {}, "health": {}, "score": {},
+        "valuation": {"pb": None, "not_meaningful": ["pb"]},
+        "dividends": {"distributions": [], "variable_distributions": False,
+                      "trailing_yield": None}, "errors": [], "notes": []})
+    row = company.compare_symbols(["LUNR", "AAPL"])["rows"][0]
+    assert row["distribution_stability"] is None and row["dividend_yield"] is None
+    assert row["pb"] is None and "pb" in row["not_meaningful"]       # same n/m as company page
+
+
+def test_compare_values_equal_company_package_values(stubs):
+    """Same symbol -> same numbers: compare builds packages with the exact
+    company-page call and every value matches that package."""
+    for sym in ("AAA", "BBB"):
+        pkg = company.company_package(sym)
+        row = next(r for r in company.compare_symbols([sym, "ZZZ"])["rows"] if r["symbol"] == sym)
+        assert row["score_total"] == pkg["score"]["total"]
+        for k in ("pe", "ps", "pb", "fcf_yield"):
+            assert row[k] == pkg["valuation"][k], k
+        rg = pkg["statements"]["annual"]["derived"]["revenue_growth"]
+        assert row["revenue_growth"] == rg[max(rg)]
+        assert row["dividend_yield"] == pkg["dividends"].get("trailing_yield")
+        assert row == company.compare_row(pkg)
+
+
+def test_compare_builds_packages_like_the_company_page(monkeypatch):
+    calls = []
+
+    def fake_package(sym, sections=None, dcf_assumptions=None, as_of=None, fetch=None):
+        calls.append((sym, sections, dcf_assumptions, as_of))
+        return {"symbol": sym, "errors": [], "notes": []}
 
     monkeypatch.setattr(company, "company_package", fake_package)
-    out = company.compare_symbols(["A1", "A2"])
-    row = out["rows"][0]
-    # trailing-4 sum = 4.0; 4.0 / 50.0 * 100 = 8.0
-    assert row["dividend_yield"] == 8.0
-    assert row["distribution_stability"] is False   # variable -> unstable
-    assert any("trailing_4_distributions" in n for n in out["notes"])
+    company.compare_symbols(["AAA", "BBB"])
+    assert sorted(calls) == [("AAA", None, None, None), ("BBB", None, None, None)]
 
 
 # -- _latest helper ---------------------------------------------------------------- #

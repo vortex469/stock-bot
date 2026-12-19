@@ -119,8 +119,10 @@ Frontend (single owner): `web/static/app.js`, `web/static/style.css` —
   [risk-factor diff 2 + guidance scan ≤ 3], full-text search ≤ 2 searches of
   ≤ 3 pages each). ETF packages skip statement/earnings fetches after
   `classify_instrument` returns `etf` (provider returns empty anyway — but
-  the budget rule still applies). `compare_symbols` uses core-only sections
-  (≤ 6 Yahoo calls per symbol, max 4 symbols).
+  the budget rule still applies). `compare_symbols` builds each symbol's
+  full package with the company page's own call (amended 2026-12-19: was
+  core-only sections), in parallel, so the per-symbol budget above applies
+  to each of at most 4 symbols; SEC pacing is shared across threads.
 - Yahoo unit traps (probed 2026-12-18, must be normalized and documented):
   `info["yield"]` is a **fraction** (0.0298); `info["dividendYield"]` is a
   **percent** (2.98). `earnings_dates` index is tz-aware datetimes. ETFs
@@ -571,9 +573,16 @@ company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
 compare_symbols(symbols, fetch=None) -> dict
 # 2–4 symbols (strict validation, reuse _symbol pattern):
 # {"symbols": [...], "rows": [{symbol, quote_type, score_total, pe, ps, pb,
-#    fcf_yield, revenue_growth, net_margin, dividend_yield, distribution_
-#    stability, not_meaningful: [key, ...]}], "errors": [...], "notes": [...]}
-# Core-only sections per symbol (budget §1.1).
+#    fcf_yield, revenue_growth, revenue_growth_period, net_margin,
+#    net_margin_period, dividend_yield, dividend_yield_basis, distribution_
+#    stability, not_meaningful: [key, ...], not_applicable: [key, ...]}],
+#  "issues": {SYM: {"errors": [...], "notes": [...]}},
+#  "errors": [...], "notes": [...]}
+# Amended 2026-12-19: rows come from compare_row(company_package(sym)) — the
+# company page's package — so the same symbol shows the same values on both
+# pages. revenue_growth / net_margin are the latest fiscal year of the annual
+# statements (period given as "FY2025"); dividend_yield is the package's
+# trailing yield; distribution_stability is null without distributions.
 ```
 
 ---

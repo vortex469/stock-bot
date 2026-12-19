@@ -49,8 +49,6 @@ SECTIONS = ("statements", "health", "valuation", "dcf", "sec", "earnings",
 
 # Core sections used per symbol inside compare_symbols (budget §1.1: ≤6 Yahoo
 # calls per symbol; statement/health frames are shared between the two).
-_COMPARE_SECTIONS = ("valuation", "statements", "health", "dividends", "score")
-
 
 def _today_utc() -> str:
     """Current UTC date as ISO label (metadata only — never inside math)."""
@@ -351,12 +349,103 @@ def _latest(mapping):
     return out
 
 
-def compare_symbols(symbols, fetch=None) -> dict:
-    """Side-by-side core comparison of 2–4 symbols (contract §4).
+COMPARE_METRICS = ("score_total", "pe", "ps", "pb", "fcf_yield", "revenue_growth",
+                   "net_margin", "dividend_yield", "distribution_stability")
 
-    Per-symbol failures degrade to an all-None row plus prefixed errors —
-    one bad symbol never kills the comparison (R3: never fabricated fills).
+
+def _num_or_none(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v \
+            and v not in (float("inf"), float("-inf")):
+        return float(v)
+    return None
+
+
+def _fy(period) -> str | None:
+    return f"FY{str(period)[:4]}" if period else None
+
+
+def compare_row(pkg: dict) -> dict:
+    """One compare row read straight from a company package (the same
+    package the company page shows), so the same symbol always shows the
+    same values on both pages. Nothing is recomputed from other data.
+
+    - score_total, pe/ps/pb/fcf_yield: as in the package (valuation
+      n/m and not-applicable flags carried over).
+    - revenue_growth: latest fiscal year of the annual statements (n/m when
+      that year is n/m, never an older year), with its period.
+    - net_margin: latest fiscal year with both net income and revenue in
+      the annual statements, net income / revenue x 100, with its period
+      (n/m when revenue <= 0).
+    - dividend_yield: the package's trailing yield (last 4 distributions /
+      price), the same figure as the company page tile.
+    - distribution_stability: None (n/a) without distributions.
     """
+    from .fundamentals import EARNINGS_ALIASES, REVENUE_ALIASES
+
+    row = {"symbol": pkg.get("symbol"), "quote_type": pkg.get("quote_type"),
+           **{k: None for k in COMPARE_METRICS},
+           "revenue_growth_period": None, "net_margin_period": None,
+           "dividend_yield_basis": None, "not_meaningful": [], "not_applicable": []}
+    row["score_total"] = _num_or_none((pkg.get("score") or {}).get("total"))
+
+    val = pkg.get("valuation") or {}
+    for k in ("pe", "ps", "pb", "fcf_yield"):
+        row[k] = _num_or_none(val.get(k))
+    row["not_meaningful"] += [k for k in ("pe", "ps", "pb", "fcf_yield")
+                              if k in (val.get("not_meaningful") or ())]
+    row["not_applicable"] += [k for k in ("pe", "ps", "pb", "fcf_yield")
+                              if k in (val.get("not_applicable") or ())]
+
+    annual = ((pkg.get("statements") or {}).get("annual")) or {}
+    rg = (annual.get("derived") or {}).get("revenue_growth")
+    if isinstance(rg, dict) and rg:
+        latest = max(rg)
+        row["revenue_growth_period"] = _fy(latest)
+        if latest in set(((annual.get("growth_not_meaningful") or {}).get("revenue_growth")) or ()):
+            row["not_meaningful"].append("revenue_growth")
+        else:
+            row["revenue_growth"] = _num_or_none(rg[latest])
+
+    income = annual.get("income") or {}
+    rev = next((income[k] for k in REVENUE_ALIASES if isinstance(income.get(k), dict)), None)
+    ni = next((income[k] for k in EARNINGS_ALIASES if isinstance(income.get(k), dict)), None)
+    if rev and ni:
+        both = [p for p in sorted(rev) if _num_or_none(rev.get(p)) is not None
+                and _num_or_none(ni.get(p)) is not None]
+        if both:
+            p = both[-1]
+            row["net_margin_period"] = _fy(p)
+            if rev[p] <= 0:
+                row["not_meaningful"].append("net_margin")
+            else:
+                row["net_margin"] = round(ni[p] / rev[p] * 100.0, 4)
+
+    div = pkg.get("dividends") or {}
+    has_dists = bool(div.get("distributions"))
+    row["dividend_yield"] = _num_or_none(div.get("trailing_yield")) if has_dists else None
+    row["dividend_yield_basis"] = div.get("trailing_yield_basis") if has_dists else None
+    var = div.get("variable_distributions")
+    row["distribution_stability"] = (None if not has_dists or var is None else (not var))
+    if row["quote_type"] == "etf":
+        row["not_applicable"] += [k for k in ("revenue_growth", "net_margin")
+                                  if k not in row["not_applicable"]]
+    return row
+
+
+def compare_symbols(symbols, fetch=None) -> dict:
+    """Side-by-side comparison of 2-4 symbols.
+
+    Each symbol's package is built with the SAME call the company page makes
+    (``company_package(sym)``: all sections, default DCF), and every value is
+    read from it by ``compare_row`` — so compare and the company page agree
+    by construction. Packages build in parallel. A failing symbol gives an
+    all-None row and an error; it never stops the others.
+
+    ``issues`` groups each symbol's package errors and notes for display;
+    ``errors``/``notes`` are the same, flattened with a "SYM: " prefix.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
     if not isinstance(symbols, (list, tuple)):
         raise ValueError("symbols must be a list of 2-4 tickers")
     syms: list[str] = []
@@ -367,72 +456,29 @@ def compare_symbols(symbols, fetch=None) -> dict:
     if len(syms) < 2 or len(syms) > 4:
         raise ValueError(f"compare needs 2-4 distinct symbols, got {len(syms)}")
 
+    def build(sym):
+        try:
+            return company_package(sym, fetch=fetch), None
+        except Exception as exc:  # noqa: BLE001
+            return None, f"{type(exc).__name__}: {exc}"
+
+    with ThreadPoolExecutor(max_workers=len(syms)) as pool:
+        built = list(pool.map(build, syms))
+
     errors: list[str] = []
     notes: list[str] = []
+    issues: dict = {}
     rows: list[dict] = []
-    for sym in syms:
-        row = {"symbol": sym, "quote_type": None, "score_total": None,
-               "pe": None, "ps": None, "pb": None, "fcf_yield": None,
-               "revenue_growth": None, "net_margin": None,
-               "dividend_yield": None, "distribution_stability": None,
-               "not_meaningful": []}
-        try:
-            pkg = company_package(sym, sections=_COMPARE_SECTIONS,
-                                  fetch=fetch)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{sym}: {type(exc).__name__}: {exc}")
+    for sym, (pkg, err) in zip(syms, built):
+        if pkg is None:
+            row = compare_row({"symbol": sym})
             rows.append(row)
+            issues[sym] = {"errors": [err], "notes": []}
+            errors.append(f"{sym}: {err}")
             continue
-        for e in pkg.get("errors") or []:
-            errors.append(f"{sym}: {e}")
-        for n in pkg.get("notes") or []:
-            notes.append(f"{sym}: {n}")
-
-        row["quote_type"] = pkg.get("quote_type")
-        score = pkg.get("score") or {}
-        row["score_total"] = score.get("total")
-
-        val = pkg.get("valuation") or {}
-        for k in ("pe", "ps", "pb", "fcf_yield"):
-            v = val.get(k)
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
-                row[k] = float(v)
-
-        annual = ((pkg.get("statements") or {}).get("annual")) or {}
-        rg = (annual.get("derived") or {}).get("revenue_growth")
-        rg_nm = set(((annual.get("growth_not_meaningful") or {}).get("revenue_growth")) or ())
-        # latest period n/m -> None, never an older period's growth
-        if isinstance(rg, dict) and rg and max(rg) in rg_nm:
-            row["not_meaningful"].append("revenue_growth")
-        row["revenue_growth"] = (None if "revenue_growth" in row["not_meaningful"]
-                                 else _latest(rg))
-        if "pb" in ((pkg.get("valuation") or {}).get("not_meaningful") or ()):
-            row["not_meaningful"].append("pb")
-
-        health = pkg.get("health") or {}
-        row["net_margin"] = _latest(
-            (health.get("profitability_trends") or {}).get("net_margin"))
-
-        div = pkg.get("dividends") or {}
-        var = div.get("variable_distributions")
-        row["distribution_stability"] = None if var is None else (not var)
-
-        # dividend_yield (PERCENT, documented above): latest annual total /
-        # spot × 100; falls back to a trailing-4-distribution sum (labelled
-        # approximation via the package note, never a fabricated value).
-        spot = val.get("spot")
-        total = _latest(div.get("annual_totals"))
-        basis = "annual_totals"
-        if total is None:
-            amounts = [d.get("amount") for d in (div.get("distributions") or [])
-                       if isinstance(d.get("amount"), (int, float))]
-            if len(amounts) >= 4:
-                total = float(sum(amounts[-4:]))
-                basis = "trailing_4_distributions"
-        if total is not None and isinstance(spot, (int, float)) and spot > 0:
-            row["dividend_yield"] = round(total / float(spot) * 100, 4)
-            notes.append(f"{sym}: dividend_yield basis={basis} "
-                         f"(latest annual total may be partial-year)")
-        rows.append(row)
-
-    return {"symbols": syms, "rows": rows, "errors": errors, "notes": notes}
+        rows.append(compare_row(pkg))
+        issues[sym] = {"errors": list(pkg.get("errors") or []),
+                       "notes": list(pkg.get("notes") or [])}
+        errors += [f"{sym}: {e}" for e in issues[sym]["errors"]]
+        notes += [f"{sym}: {n}" for n in issues[sym]["notes"]]
+    return {"symbols": syms, "rows": rows, "issues": issues, "errors": errors, "notes": notes}
