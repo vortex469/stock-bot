@@ -632,3 +632,14 @@ def test_dcf_net_debt_falls_back_to_info():
     used = out["assumptions_used"]
     assert used["net_debt"] == pytest.approx(3.8e10)
     assert "balance sheet unavailable" in used["derivations"]["net_debt"]
+
+
+def test_historical_prices_not_dividend_adjusted(monkeypatch):
+    seen = {}
+
+    def fake(symbol, tf, period=None, auto_adjust=True):
+        seen.update(tf=tf, period=period, auto_adjust=auto_adjust)
+        return {"df": None}
+    monkeypatch.setattr(V._data, "fetch_history", fake)
+    V._fetch_history("AAPL", 5)
+    assert seen == {"tf": "1mo", "period": "5y", "auto_adjust": False}

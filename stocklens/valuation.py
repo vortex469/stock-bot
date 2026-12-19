@@ -106,7 +106,8 @@ _GUARD_MSG = "discount rate must exceed terminal growth"
 _METHOD = "period-end approximation; actual filing availability lags"
 _METHOD_SEC = ("filed-date point-in-time: SEC XBRL values count from their filing "
                "date; TTM = 4 consecutive first-disclosed quarters (fiscal Q4 = FY "
-               "- Q1..Q3); shares split-adjusted to the price basis")
+               "- Q1..Q3); shares split-adjusted to the price basis; prices are "
+               "monthly closes adjusted for splits, not dividends")
 #: Below this share of months with any ratio, the payload carries a note.
 HIST_COVERAGE_NOTE_BELOW = 50.0
 
@@ -308,7 +309,11 @@ def _fetch_statements(symbol: str) -> dict:
 
 
 def _fetch_history(symbol: str, years: int) -> dict:
-    return _data.fetch_history(symbol, "1mo", period=f"{years}y")
+    # Split-adjusted, NOT dividend-adjusted: a historical multiple divides
+    # the price actually paid that month. Dividend-adjusted closes shrink
+    # past prices by every later distribution and understate past P/E, P/S
+    # and P/B (more for high yielders and the further back the month).
+    return _data.fetch_history(symbol, "1mo", period=f"{years}y", auto_adjust=False)
 
 
 def _get_bundle(fetch, symbol: str, parts: tuple, years: int = 5):
