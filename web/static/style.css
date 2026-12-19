@@ -25,6 +25,15 @@
   --tabbar-h: 58px;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  /* notch / camera cutout / gesture bar (viewport-fit=cover); 0 elsewhere */
+  --sa-top: env(safe-area-inset-top, 0px);
+  --sa-right: env(safe-area-inset-right, 0px);
+  --sa-bottom: env(safe-area-inset-bottom, 0px);
+  --sa-left: env(safe-area-inset-left, 0px);
+  /* The UI is dark by design. Declaring it (with <meta name="color-scheme">)
+     tells Chrome's auto-dark and Samsung Internet's dark mode not to
+     recolour it, and gives native controls/scrollbars dark styling. */
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -49,7 +58,7 @@ a:hover { text-decoration: underline; }
 
 #main-col {
   min-width: 0;
-  padding-bottom: calc(var(--tabbar-h) + 16px);
+  padding-bottom: calc(var(--tabbar-h) + var(--sa-bottom) + 16px);
 }
 
 #topbar {
@@ -59,11 +68,12 @@ a:hover { text-decoration: underline; }
   background: rgba(11, 14, 20, 0.92);
   backdrop-filter: blur(6px);
   border-bottom: 1px solid var(--border-soft);
-  padding: 10px 14px;
+  /* clear the status bar / camera cutout (portrait: top; landscape: side) */
+  padding: calc(10px + var(--sa-top)) calc(14px + var(--sa-right)) 10px calc(14px + var(--sa-left));
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 52px;
+  min-height: calc(52px + var(--sa-top));
 }
 
 #view-title {
@@ -87,7 +97,7 @@ a:hover { text-decoration: underline; }
 }
 
 #view {
-  padding: 14px;
+  padding: 14px calc(14px + var(--sa-right)) 14px calc(14px + var(--sa-left));
   max-width: 1280px;
   margin: 0 auto;
   width: 100%;
@@ -147,8 +157,8 @@ a:hover { text-decoration: underline; }
   position: fixed;
   bottom: 0; left: 0; right: 0;
   z-index: 50;
-  height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  height: calc(var(--tabbar-h) + var(--sa-bottom));
+  padding: 0 var(--sa-right) var(--sa-bottom) var(--sa-left);
   background: var(--bg-elev);
   border-top: 1px solid var(--border);
   display: flex;
@@ -195,7 +205,10 @@ a:hover { text-decoration: underline; }
 
 /* ---------- desktop ---------- */
 
-@media (min-width: 900px) {
+/* Desktop layout needs width AND height: a phone in landscape (915×412)
+   keeps the mobile layout, so tables get the full width instead of
+   losing 220px to the sidebar. */
+@media (min-width: 900px) and (min-height: 501px) {
   #app { display: flex; }
   #sidebar {
     display: flex;
@@ -570,7 +583,7 @@ label.inline-check {
 
 #toasts {
   position: fixed;
-  bottom: calc(var(--tabbar-h) + 14px);
+  bottom: calc(var(--tabbar-h) + var(--sa-bottom) + 14px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 200;
@@ -580,7 +593,7 @@ label.inline-check {
   width: min(92vw, 420px);
   pointer-events: none;
 }
-@media (min-width: 900px) {
+@media (min-width: 900px) and (min-height: 501px) {
   #toasts { bottom: 18px; left: auto; right: 18px; transform: none; }
 }
 
@@ -616,7 +629,7 @@ label.inline-check {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px;
+  padding: calc(18px + var(--sa-top)) calc(18px + var(--sa-right)) calc(18px + var(--sa-bottom)) calc(18px + var(--sa-left));
 }
 #login-overlay.hidden { display: none; }
 
@@ -1042,3 +1055,35 @@ details.collapse[open] > summary { color: var(--text); }
 .input-sm { padding: 4px 6px; font-size: 12px; }
 .tx-actions { display: inline-flex; gap: 6px; white-space: nowrap; }
 .toast-action { margin-left: 10px; }
+
+
+/* ============================================================
+   Touch devices (phones/tablets): 44px tap targets, 16px inputs
+   (inputs under 16px make mobile browsers zoom on focus).
+   Desktop (fine pointer) keeps the denser sizes.
+   ============================================================ */
+@media (pointer: coarse) {
+  .btn, .btn-sm, .chip, select.input, .nav-item, summary,
+  .co-disclosure > summary {
+    min-height: 44px;
+  }
+  .btn, .btn-sm { display: inline-flex; align-items: center; justify-content: center; }
+  .btn-sm { min-width: 44px; padding: 6px 12px; font-size: 13px; }
+  .chip { padding-top: 8px; padding-bottom: 8px; }
+  summary, .co-disclosure > summary { display: flex; align-items: center; }
+  input, select, textarea, .input, .input-sm, .login-card input {
+    font-size: 16px;
+  }
+  .input, .input-sm, select.input { min-height: 44px; }
+  input[type="checkbox"], input[type="radio"] { width: 22px; height: 22px; }
+}
+
+/* Phone landscape (e.g. 915×412): use the width, save the height. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .table-wrap { max-height: none; }          /* no nested scroll box */
+  table.data td { padding: 6px 10px; }
+  #topbar { min-height: calc(44px + var(--sa-top)); padding-top: calc(6px + var(--sa-top)); padding-bottom: 6px; }
+  .co-row-label { max-width: 240px; }
+  .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

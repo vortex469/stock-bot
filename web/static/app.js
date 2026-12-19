@@ -5396,7 +5396,16 @@ VIEWS.compare = {
 
 /* ============================== Boot ===================================== */
 
+/* Shell-only service worker (see /sw.js: never caches /api/). Browsers allow
+   it only in a secure context (HTTPS or localhost); over plain HTTP this is
+   a no-op and the site still works as a normal page. */
+function registerShellWorker() {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
 function boot() {
+  registerShellWorker();
   buildNav();
   initLogin();
   window.addEventListener('hashchange', renderRoute);
