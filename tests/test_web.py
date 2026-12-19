@@ -286,10 +286,15 @@ def test_portfolio_transaction_and_import_endpoints(client):
     assert r2.status_code == 400
 
     csv = b"date,symbol,tx_type,quantity,price,fees,note\n2026-01-15,SCHD,BUY,2.5,33.17,,core\n"
-    r3 = client.post("/api/portfolio/import",
-                     files={"file": ("p.csv", csv, "text/csv")})
+    files = {"file": ("p.csv", csv, "text/csv")}
+    # writing needs a preview first
+    assert client.post("/api/portfolio/import", files=files).status_code == 400
+    pv = client.post("/api/portfolio/import/preview", files=files)
+    assert pv.status_code == 200, pv.text
+    assert pv.json()["added"] == 1 and pv.json()["batch_id"] is None
+    r3 = client.post("/api/portfolio/import", files=files, data={"digest": pv.json()["digest"]})
     assert r3.status_code == 200, r3.text
-    assert r3.json()["imported"] == 1 and r3.json()["errors"] == []
+    assert r3.json()["added"] == 1 and r3.json()["errors"] == 0 and r3.json()["batch_id"]
 
 
 def test_alerts_crud(client):
@@ -994,3 +999,33 @@ console.log(JSON.stringify([t.className, btn.children[0].text, ran, t.removed]))
 """)
     out = subprocess.run([_node(), str(script)], capture_output=True, text=True, check=True).stdout
     assert out.strip() == '["toast success","Undo",1,true]'
+
+
+
+def test_schwab_import_preview_confirm_undo_routes(client):
+    """Fake Schwab Positions file (made-up tickers and numbers)."""
+    from tests.test_schwab_import import FAKE_POSITIONS
+    auth.set_password("testpass123")
+    client.post("/api/login", json={"password": "testpass123"})
+    files = {"file": ("export.csv", FAKE_POSITIONS, "text/csv")}
+    first = client.post("/api/portfolio/import/preview", files=files).json()
+    assert first["needs_opening_date"] is True and first["as_of"] == "2026-12-19"
+    assert "999" not in json.dumps(first)
+    pv = client.post("/api/portfolio/import/preview", files=files,
+                     data={"opening_date": "2026-01-02"}).json()
+    assert pv["format"] == "schwab_positions" and pv["added"] == 2
+    assert {r["reason"] for r in pv["rows"] if r["status"] == "skip"} >= {"cash / money market", "totals row"}
+    assert client.get("/api/portfolio/transactions").json()["transactions"] == []   # preview only
+    # a stale digest is refused and writes nothing
+    bad = client.post("/api/portfolio/import", files=files,
+                      data={"opening_date": "2026-01-02", "digest": "0" * 32})
+    assert bad.status_code == 409
+    ok = client.post("/api/portfolio/import", files=files,
+                     data={"opening_date": "2026-01-02", "digest": pv["digest"]}).json()
+    assert ok["added"] == 2 and ok["batch_id"]
+    batches = client.get("/api/portfolio/import/batches").json()["batches"]
+    assert batches[0]["batch_id"] == ok["batch_id"] and "account" not in json.dumps(batches).lower()
+    u = client.post(f"/api/portfolio/import/batches/{ok['batch_id']}/undo")
+    assert u.status_code == 200 and u.json()["removed"] == 2
+    assert client.post(f"/api/portfolio/import/batches/{ok['batch_id']}/undo").status_code == 409
+    assert client.get("/api/portfolio/transactions").json()["transactions"] == []

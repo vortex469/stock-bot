@@ -14,13 +14,12 @@ from __future__ import annotations
 import logging
 import math
 import re
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, UploadFile
+from fastapi import Body, Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -659,29 +658,66 @@ def create_app() -> FastAPI:
                           "detail": "identical distribution already recorded"})
         return _json({"ok": True, "duplicate": False, "distribution_id": row_id})
 
-    @app.post("/api/portfolio/import")
-    async def portfolio_import(file: UploadFile,
-                               _: str = Depends(require_session)):
-        if not file.filename:
-            return _err("missing file")
-        # Read at most limit+1 bytes so an oversized upload is rejected before
-        # the rest is buffered into memory.
+    # -- import: preview (dry run) -> confirm (one audited batch) -> undo -- #
+    async def _read_upload(file: UploadFile):
+        if not file or not file.filename:
+            raise ValueError("missing file")
+        # read at most limit+1 bytes: an oversized upload is rejected before
+        # the rest is buffered. Parsed in memory; never written to disk.
         raw = await file.read(5_000_001)
         if len(raw) > 5_000_000:
-            return _err("file too large (max 5 MB)")
-        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
-            tmp.write(raw)
-            tmp_path = Path(tmp.name)
+            raise ValueError("file too large (max 5 MB)")
+        return raw
+
+    def _import_run(raw, opening_date, commit, digest=None):
+        from stocklens import portfolio_import as pim
+        from stocklens.portfolio import LedgerConflict
         try:
-            result = PortfolioDB().import_csv(tmp_path)
+            planned = pim.plan(raw, opening_date=opening_date or None)
         except ValueError as exc:
             return _err(str(exc), status=400)
-        finally:
-            tmp_path.unlink(missing_ok=True)
-        errors = [f"row {e.get('row')}: {e.get('error')}"
-                  for e in result.get("errors", [])]
-        return _json({"ok": result.get("ok"), "imported": result.get("imported", 0),
-                      "skipped": result.get("skipped", 0), "errors": errors})
+        head = {"format": planned["format"], "format_label": planned["format_label"],
+                "as_of": planned["as_of"], "unmapped": planned["unmapped"],
+                "columns_hint": pim.COLUMNS_HINT}
+        if planned["needs_opening_date"]:
+            return _json({**head, "needs_opening_date": True, "rows": [],
+                          "added": 0, "skipped": 0, "errors": 0})
+        try:
+            res = PortfolioDB().run_import(planned["ops"], commit=commit, fmt=planned["format"],
+                                           source="web", expect_digest=digest)
+        except LedgerConflict as exc:
+            return _err(str(exc), status=409)
+        return _json({**head, "needs_opening_date": False, "ok": True, **res})
+
+    @app.post("/api/portfolio/import/preview")
+    async def portfolio_import_preview(file: UploadFile, opening_date: str = Form(""),
+                                       _: str = Depends(require_session)):
+        try:
+            raw = await _read_upload(file)
+        except ValueError as exc:
+            return _err(str(exc))
+        return _import_run(raw, opening_date, commit=False)
+
+    @app.post("/api/portfolio/import")
+    async def portfolio_import(file: UploadFile, opening_date: str = Form(""),
+                               digest: str = Form(""), _: str = Depends(require_session)):
+        """Writes only a previewed import: ``digest`` from the preview is
+        required, and the import is refused (409) if the outcome changed."""
+        try:
+            raw = await _read_upload(file)
+        except ValueError as exc:
+            return _err(str(exc))
+        if not digest:
+            return _err("preview the import first, then confirm it (missing preview digest)")
+        return _import_run(raw, opening_date, commit=True, digest=digest)
+
+    @app.get("/api/portfolio/import/batches")
+    def portfolio_import_batches(_: str = Depends(require_session)):
+        return _json({"batches": PortfolioDB().import_batches()})
+
+    @app.post("/api/portfolio/import/batches/{batch_id}/undo")
+    def portfolio_import_undo(batch_id: str, _: str = Depends(require_session)):
+        return _tx_call(lambda: dict(ok=True, **PortfolioDB().undo_import(batch_id, source="web")))
 
     # ------------------------------ dividends ----------------------------- #
     @app.get("/api/dividends")

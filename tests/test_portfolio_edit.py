@@ -208,3 +208,22 @@ def test_cli_errors(tmp_path, capsys):
     assert rc == 1 and "999" in out["error"]
     from stocklens.cli import main
     assert main(["portfolio", "edit", "--db", path, "--price", "1"]) == 2   # no --id
+
+
+
+def test_cli_import_dry_run_then_import_and_undo(tmp_path, capsys):
+    from tests.test_schwab_import import FAKE_POSITIONS
+    path, csv = str(tmp_path / "pf.db"), tmp_path / "fake.csv"
+    csv.write_bytes(FAKE_POSITIONS)
+    rc, out = _cli(capsys, "import", "--db", path, "--file", str(csv))
+    assert rc == 2 and "opening-date" in out["error"]
+    rc, out = _cli(capsys, "import", "--db", path, "--file", str(csv), "--opening-date",
+                   "2026-01-02", "--dry-run")
+    assert rc == 0 and out["added"] == 2 and out["batch_id"] is None
+    assert PortfolioDB(path).list_transactions() == []
+    rc, out = _cli(capsys, "import", "--db", path, "--file", str(csv), "--opening-date", "2026-01-02")
+    assert rc == 0 and out["batch_id"]
+    rc, lst = _cli(capsys, "imports", "--db", path)
+    assert lst["batches"][0]["batch_id"] == out["batch_id"]
+    rc, und = _cli(capsys, "undo-import", "--db", path, "--batch-id", out["batch_id"])
+    assert rc == 0 and und["removed"] == 2

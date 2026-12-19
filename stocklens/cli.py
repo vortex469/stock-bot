@@ -237,9 +237,40 @@ def cmd_portfolio(args) -> int:
         if not args.file:
             print("error: portfolio import needs --file CSV_PATH", file=sys.stderr)
             return 2
-        result = db.import_csv(args.file)
-        _out(result)
-        return 0 if result.get("ok") else 1
+        from pathlib import Path
+
+        from . import portfolio_import as pim
+        try:
+            planned = pim.plan(Path(args.file).read_bytes(), opening_date=args.opening_date)
+        except (OSError, ValueError) as exc:
+            _out({"ok": False, "error": str(exc)})
+            return 1
+        if planned["needs_opening_date"]:
+            _out({"ok": False, "format": planned["format_label"], "as_of": planned["as_of"],
+                  "error": "a Schwab Positions export needs --opening-date YYYY-MM-DD "
+                           f"(the export is as of {planned['as_of'] or 'unknown'})"})
+            return 2
+        res = db.run_import(planned["ops"], commit=not args.dry_run, fmt=planned["format"],
+                            source="cli")
+        _out({"ok": res["added"] > 0, "dry_run": bool(args.dry_run),
+              "format": planned["format_label"], "batch_id": res["batch_id"],
+              "added": res["added"], "skipped": res["skipped"], "errors": res["errors"],
+              "unmapped": planned["unmapped"], "rows": res["rows"]})
+        return 0 if res["added"] > 0 or args.dry_run else 1
+    if args.portfolio_cmd == "imports":
+        _out({"batches": db.import_batches(limit=args.limit or 20)})
+        return 0
+    if args.portfolio_cmd == "undo-import":
+        from .portfolio import LedgerConflict, TransactionNotFound
+        if not args.batch_id:
+            print("error: portfolio undo-import needs --batch-id ID", file=sys.stderr)
+            return 2
+        try:
+            _out(dict(ok=True, **db.undo_import(args.batch_id, source="cli")))
+            return 0
+        except (TransactionNotFound, LedgerConflict, ValueError) as exc:
+            _out({"ok": False, "error": str(exc)})
+            return 1
     _out({"error": f"unknown portfolio command '{args.portfolio_cmd}'"})
     return 2
 
@@ -1071,13 +1102,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("portfolio", help="portfolio database management")
     sp.add_argument("portfolio_cmd", choices=["add", "dividend", "list", "positions", "dividends", "import",
-                                              "edit", "delete", "undo", "history"])
+                                              "edit", "delete", "undo", "history",
+                                              "imports", "undo-import"])
+    sp.add_argument("--opening-date", dest="opening_date", default=None,
+                    help="'import' of a Schwab Positions export: date for the opening BUYs")
+    sp.add_argument("--dry-run", dest="dry_run", action="store_true",
+                    help="'import': show what would be added/skipped; write nothing")
+    sp.add_argument("--batch-id", dest="batch_id", default=None, help="import batch for 'undo-import'")
     sp.add_argument("--id", type=int, default=None, help="transaction id for edit / delete / history")
     sp.add_argument("--audit-id", dest="audit_id", type=int, default=None, help="audit entry for undo")
     sp.add_argument("--yes", action="store_true", help="confirm 'delete'")
     sp.add_argument("--limit", type=int, default=None, help="entries for 'history' (default 50)")
     sp.add_argument("--db", default=None)
-    sp.add_argument("--file", default=None, help="CSV path for 'import'")
+    sp.add_argument("--file", default=None,
+                    help="CSV for 'import': StockLens CSV, Schwab Positions or Schwab Transactions export")
     sp.add_argument("--symbol", default=None)
     sp.add_argument("--tx-type", dest="tx_type", default=None, choices=["BUY", "SELL", "SPLIT"])
     sp.add_argument("--quantity", type=float, default=None)
