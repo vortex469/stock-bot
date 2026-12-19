@@ -438,13 +438,15 @@ def create_app() -> FastAPI:
         sym = _symbol(symbol)
         hist = _history(sym, timeframe, period)
         df = hist["df"]
+        pane_list = [p for p in panes.split(",") if p]
         fig = charts.build_chart(
             df,
             meta={"symbol": sym, "timeframe": timeframe, "period": period,
                   "source": hist.get("source"),
                   "fetched_at_utc": hist.get("fetched_at_utc")},
             overlays=[o for o in overlays.split(",") if o],
-            panes=[p for p in panes.split(",") if p],
+            panes=pane_list,
+            volume="volume" in pane_list,       # the Volume chip, not a pane row
         )
         figure = fig.to_dict()
         figure["meta"] = {"symbol": sym, "timeframe": timeframe, "period": period,
