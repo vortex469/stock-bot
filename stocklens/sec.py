@@ -6,6 +6,8 @@ Every response is timestamped; failures return None/empty, never invented data.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -69,23 +71,61 @@ def _get_json(url: str) -> dict | list | None:
         return None
 
 
-def _cik_map() -> dict[str, str]:
-    """ticker -> 10-digit CIK, cached for a week."""
-    if TICKER_CACHE.exists():
-        age = time.time() - TICKER_CACHE.stat().st_mtime
-        if age < _CACHE_TTL_S:
-            try:
-                return json.loads(TICKER_CACHE.read_text())
-            except json.JSONDecodeError:
-                pass
-    data = _get_json("https://www.sec.gov/files/company_tickers.json")
-    if not isinstance(data, dict):
-        return {}
-    mapping = {v["ticker"].upper(): str(v["cik_str"]).zfill(10) for v in data.values()}
+def _read_cik_cache() -> dict[str, str] | None:
+    """Parsed ticker->CIK cache file, or None if absent/unreadable/corrupt."""
     try:
-        TICKER_CACHE.write_text(json.dumps(mapping))
+        data = json.loads(TICKER_CACHE.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data else None
+
+
+def _write_cik_cache(mapping: dict[str, str]) -> None:
+    """Atomic write: temp file in the same directory, then os.replace.
+
+    A crash mid-write leaves the previous cache intact, never a truncated file.
+    """
+    tmp = None
+    try:
+        TICKER_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=TICKER_CACHE.parent,
+                                   prefix=TICKER_CACHE.name + ".", suffix=".tmp")
+        with os.fdopen(fd, "w") as fh:
+            json.dump(mapping, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, TICKER_CACHE)
+        tmp = None
     except OSError:
         pass
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _cik_map() -> dict[str, str]:
+    """ticker -> 10-digit CIK, cached for a week.
+
+    If the cache is stale and the refresh fails, the stale cache is returned
+    (CIKs essentially never change) rather than an empty map.
+    """
+    cached = _read_cik_cache() if TICKER_CACHE.exists() else None
+    if cached is not None:
+        age = time.time() - TICKER_CACHE.stat().st_mtime
+        if age < _CACHE_TTL_S:
+            return cached
+    data = _get_json("https://www.sec.gov/files/company_tickers.json")
+    try:
+        mapping = {v["ticker"].upper(): str(v["cik_str"]).zfill(10)
+                   for v in data.values()} if isinstance(data, dict) else {}
+    except (KeyError, TypeError, AttributeError):
+        mapping = {}
+    if not mapping:
+        return cached or {}
+    _write_cik_cache(mapping)
     return mapping
 
 
