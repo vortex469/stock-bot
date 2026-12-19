@@ -5280,11 +5280,48 @@ const CO_CMP_COLS = [
   { key: 'ps', label: 'P/S', fmt: (v) => fmtNum(v, 2) },
   { key: 'pb', label: 'P/B', fmt: (v) => fmtNum(v, 2) },
   { key: 'fcf_yield', label: 'FCF yield', fmt: (v) => fmtNum(v * 100, 2) + '%' },
-  { key: 'revenue_growth', label: 'Rev growth', fmt: (v) => fmtNum(v, 1) + '%' },
-  { key: 'net_margin', label: 'Net margin', fmt: (v) => fmtNum(v, 1) + '%' },
+  { key: 'revenue_growth', label: 'Rev growth', period: 'revenue_growth_period', fmt: (v) => fmtNum(v, 1) + '%' },
+  { key: 'net_margin', label: 'Net margin', period: 'net_margin_period', fmt: (v) => fmtNum(v, 1) + '%' },
   { key: 'dividend_yield', label: 'Div yield', fmt: (v) => fmtNum(v, 2) + '%' },
-  { key: 'distribution_stability', label: 'Dist. stability', fmt: (v) => (v == null ? '—' : v ? 'yes' : 'no') },
+  { key: 'distribution_stability', label: 'Dist. stability', na: true, fmt: (v) => (v ? 'yes' : 'no') },
 ];
+
+/* One compare cell: value (+ its fiscal period), n/m, n/a or "—". */
+function cmpCell(col, r) {
+  const v = r[col.key];
+  if ((r.not_applicable || []).includes(col.key)) return el('span', { class: 'dim' }, 'n/a');
+  if (v == null) {
+    if ((r.not_meaningful || []).includes(col.key)) {
+      return col.period && r[col.period] ? el('span', {}, coNm(), ' ', el('span', { class: 'dim' }, r[col.period])) : coNm();
+    }
+    return col.na ? el('span', { class: 'dim' }, 'n/a') : '—';
+  }
+  let shown;
+  try { shown = col.fmt(v); } catch (_) { shown = String(v); }
+  return col.period && r[col.period] ? el('span', {}, shown, ' ', el('span', { class: 'dim' }, r[col.period])) : shown;
+}
+
+/* Compare errors & notes: one line per symbol, details per symbol. */
+function cmpIssues(data) {
+  const issues = data.issues || {};
+  const syms = Object.keys(issues);
+  if (!syms.length) return null;
+  const nErr = syms.reduce((a, s) => a + (issues[s].errors || []).length, 0);
+  const nNote = syms.reduce((a, s) => a + (issues[s].notes || []).length, 0);
+  const box = el('details', { class: 'co-disclosure', open: nErr > 0 },
+    el('summary', {}, 'Errors & notes: ' + (nErr ? nErr + ' error' + (nErr === 1 ? '' : 's') : 'no errors') +
+      ' · ' + nNote + ' informational note' + (nNote === 1 ? '' : 's')));
+  const body = el('div', { class: 'co-disclosure-body' });
+  for (const s of syms) {
+    const e = (issues[s].errors || []).length;
+    const n = (issues[s].notes || []).length;
+    body.appendChild(el('div', { class: 'co-sub' },
+      s + ': ' + (e ? e + ' error' + (e === 1 ? '' : 's') : 'no errors') + ' · ' + n + ' note' + (n === 1 ? '' : 's')));
+    body.appendChild(coPackageIssues(issues[s]));
+  }
+  box.appendChild(body);
+  return box;
+}
 
 VIEWS.compare = {
   title: 'Compare',
@@ -5344,18 +5381,15 @@ VIEWS.compare = {
         const sym = String((r || {}).symbol || '?');
         return [
           el('a', { href: '#/company/' + encodeURIComponent(sym), class: 'mono' }, sym),
-          ...CO_CMP_COLS.map((col) => {
-            const v = (r || {})[col.key];
-            if (v == null) return ((r || {}).not_meaningful || []).includes(col.key) ? coNm() : '—';
-            try { return col.fmt(v); } catch (_) { return String(v); }
-          }),
+          ...CO_CMP_COLS.map((col) => cmpCell(col, r || {})),
         ];
       });
-      content.appendChild(el('div', { class: 'co-sub' },
-        'Core metrics — FCF yield shown as % of price; growth, margin and yield fields are percent'));
+      content.appendChild(el('div', { class: 'co-note faint' },
+        'Same figures as each company page. Revenue growth and net margin are for the fiscal year shown; ' +
+        'dividend yield is trailing (last 4 distributions / price); FCF yield is free cash flow / market value.'));
       content.appendChild(table(headers, body));
     }
-    const notes = coDisclosure('Compare errors & notes', data.errors, data.notes);
+    const notes = cmpIssues(data);
     if (notes) content.appendChild(notes);
   },
 };

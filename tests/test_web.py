@@ -680,7 +680,7 @@ def test_growth_tables_render_nm():
     st = st[:st.index("\nfunction ")]
     assert "coIsNm(block.growth_not_meaningful, k, p)" in st
     assert "coIsNm(e.growth_not_meaningful, m, p)" in js
-    assert ".not_meaningful || []).includes(col.key) ? coNm()" in js
+    assert "if ((r.not_meaningful || []).includes(col.key))" in js     # compare cells
 
 
 def test_margins_chart_has_legend_and_distinct_colours():
@@ -1036,3 +1036,19 @@ def test_schwab_import_preview_confirm_undo_routes(client):
     assert u.status_code == 200 and u.json()["removed"] == 2
     assert client.post(f"/api/portfolio/import/batches/{ok['batch_id']}/undo").status_code == 409
     assert client.get("/api/portfolio/transactions").json()["transactions"] == []
+
+
+
+def test_compare_view_periods_na_and_issue_summary():
+    js = _app_js()
+    i = js.index("const CO_CMP_COLS = [")
+    cols = js[i:js.index("\n];\n", i)]
+    assert "period: 'revenue_growth_period'" in cols and "period: 'net_margin_period'" in cols
+    assert "key: 'distribution_stability'" in cols and "na: true" in cols
+    v = js[js.index("VIEWS.compare = {"):]
+    v = v[:v.index("\n};\n")]
+    assert "cmpIssues(data)" in v and "Compare errors & notes" not in v
+    assert "growth, margin and yield fields are percent" not in v       # developer header gone
+    cell = js[js.index("function cmpCell("):]
+    cell = cell[:cell.index("\n}\n")]
+    assert "not_applicable" in cell and "'n/a'" in cell
