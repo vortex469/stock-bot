@@ -497,11 +497,54 @@ def _bundle_info(bundle):
     return info if isinstance(info, dict) else {}
 
 
-def _bundle_frames(bundle, key):
+#: Rows that all state net income at some attribution level. Yahoo sometimes
+#: fills one with a placeholder 0 for a period where a sibling carries the real
+#: figure (LUNR FY2022: "Net Income" 0.0 vs "Net Income From Continuing
+#: Operation Net Minority Interest" -6,405,000). "Net Income Extraordinary" is
+#: a different quantity and deliberately absent.
+NET_INCOME_FAMILY = (
+    "Net Income",
+    "Net Income Common Stockholders",
+    "Diluted NI Availto Com Stockholders",
+    "Net Income Including Noncontrolling Interests",
+    "Net Income From Continuing Operation Net Minority Interest",
+    "Net Income From Continuing And Discontinued Operation",
+    "Net Income Continuous Operations",
+)
+
+
+def _drop_placeholder_zeros(income, notes=None):
+    """Exact-0 net-income cells contradicted by a non-zero sibling -> None.
+
+    A net loss/profit cannot be exactly zero at one attribution level and
+    millions at another, so the 0 is a provider placeholder for "missing",
+    not data. Mutates ``income`` ({row: {date: value}}) in place; one note per
+    period listing the rows cleared."""
+    if not isinstance(income, dict):
+        return income
+    rows = [r for r in NET_INCOME_FAMILY if isinstance(income.get(r), dict)]
+    dates = sorted({d for r in rows for d in income[r]})
+    for d in dates:
+        vals = {r: _num(income[r].get(d)) for r in rows}
+        witness = next((r for r in rows if vals[r] not in (None, 0.0)), None)
+        if witness is None:
+            continue
+        zeroed = [r for r in rows if vals[r] == 0.0]
+        for r in zeroed:
+            income[r][d] = None
+        if zeroed and notes is not None:
+            notes.append(
+                f"{', '.join(repr(r) for r in zeroed)} for {d.isoformat()}: "
+                f"provider reported 0 while {witness!r} is "
+                f"{vals[witness]:,.0f}; treated as missing (None), not zero")
+    return income
+
+
+def _bundle_frames(bundle, key, notes=None):
     src = bundle.get(key)
     if not isinstance(src, dict) or not src:
         return None, None, None
-    return (_normalize_frame(src.get("income")),
+    return (_drop_placeholder_zeros(_normalize_frame(src.get("income")), notes),
             _normalize_frame(src.get("balance_sheet")),
             _normalize_frame(src.get("cashflow")))
 
@@ -594,7 +637,7 @@ def financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> 
     errors.extend(berrors)
 
     src_key = "statements_annual" if need_annual else "statements_quarterly"
-    income, balance, cash = _bundle_frames(bundle, src_key)
+    income, balance, cash = _bundle_frames(bundle, src_key, notes)
     if income is None and balance is None and cash is None:
         errors.append(f"{src_key}: provider returned no statement frames")
 
@@ -779,7 +822,7 @@ def financial_health(symbol, frequency="quarterly", fetch=None) -> dict:
 
     main_key = ("statements_annual" if frequency == "annual"
                 else "statements_quarterly")
-    income, balance, cash = _bundle_frames(bundle, main_key)
+    income, balance, cash = _bundle_frames(bundle, main_key, notes)
     q_income, q_balance, q_cash = _bundle_frames(bundle, "statements_quarterly")
 
     today = _today_utc()

@@ -91,10 +91,14 @@ _COMPOSITION = {
     "return_of_capital": None,
     "unknown": True,
     "note": ("market data does not classify distribution types; see fund "
-             "tax documents (same rule as portfolio.py)"),
+             "tax documents"),
 }
 
 _EPS_ALIASES = ("Diluted EPS", "Basic EPS")
+#: An EPS surprise % is a ratio to the estimate: below this |estimate| (or
+#: when estimate and actual differ in sign) the % is noise (LUNR: est 0.01,
+#: actual 0.10 -> +900%; est -0.01, actual 0.25 -> +2562%).
+_SURPRISE_MIN_ABS_EST = 0.05
 #: Cash-flow rows for dividends paid (dollars; Yahoo reports them negative).
 _DIV_PAID_ALIASES = ("Cash Dividends Paid", "Common Stock Dividend Paid")
 #: Coverage outside +/- this many times is treated as a unit error, not data.
@@ -188,6 +192,18 @@ def _pstdev(values):
         return None
     mean = sum(vals) / len(vals)
     return math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals))
+
+
+def _surprise_pct(est, act, provider_pct):
+    """``(pct|None, not_meaningful)`` for one EPS surprise.
+
+    n/m when |estimate| < $0.05 or estimate and actual have opposite signs;
+    otherwise the provider's percent is kept (it uses unrounded EPS)."""
+    if est is None or act is None:
+        return provider_pct, False
+    if abs(est) < _SURPRISE_MIN_ABS_EST or est * act < 0:
+        return None, True
+    return provider_pct, False
 
 
 # --------------------------------------------------------------------------- #
@@ -565,14 +581,30 @@ def earnings_intelligence(symbol, fetch=None) -> dict:
     past, future = [], []
     for rec in ed or []:
         (future if rec["date"] > today else past).append(rec)
+    surprise_nm: list = []
     for rec in past:
+        est, act = rec["eps_estimate"], rec["eps_actual"]
+        pct, nm = _surprise_pct(est, act, rec["surprise_pct"])
+        if nm:
+            surprise_nm.append(rec["date"].isoformat())
         out["surprises"].append({
+            # "period" is the report date from yahoo earnings_dates (kept for
+            # the contract); "reported_date" names it for what it is.
             "period": rec["date"].isoformat(),
-            "eps_estimate": rec["eps_estimate"],
-            "eps_actual": rec["eps_actual"],
-            "surprise_pct": rec["surprise_pct"],
+            "reported_date": rec["date"].isoformat(),
+            "eps_estimate": est,
+            "eps_actual": act,
+            "surprise_pct": pct,
+            "surprise_usd": (round(act - est, 4)
+                             if est is not None and act is not None else None),
+            "surprise_not_meaningful": nm,
             "methodology": "yahoo:earnings_dates",
         })
+    if surprise_nm:
+        notes.append(
+            f"surprise_pct: n/m for {len(surprise_nm)} quarter(s) — EPS "
+            f"estimate within ±${_SURPRISE_MIN_ABS_EST:.2f} of zero or of the "
+            "opposite sign to actual; $ difference (surprise_usd) given instead")
     if ed is not None and not past:
         notes.append("surprises: no reported quarters in provider data")
 

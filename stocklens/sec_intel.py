@@ -1032,6 +1032,19 @@ def _transaction_row(el, owner):
     }
 
 
+#: EDGAR's primaryDocument for Form 4 is the XSL-rendered view
+#: (".../xslF345X06/form4.xml" serves HTML); the raw XML is the same file
+#: name without that directory segment.
+_FORM4_XSL_DIR = re.compile(r"/xslF345X\d+/")
+
+
+def _raw_form4_url(url):
+    """Primary-document URL -> raw ownership XML URL (XSL view stripped)."""
+    if not url:
+        return url
+    return _FORM4_XSL_DIR.sub("/", str(url), count=1)
+
+
 def _form4_xml_via_index(cik: str, entry: dict, notes: list):
     """Fallback: locate the XML exhibit through the filing-index JSON."""
     acc = (entry.get("accession") or "").replace("-", "")
@@ -1065,7 +1078,7 @@ def _form4_xml_via_index(cik: str, entry: dict, notes: list):
         if name.rsplit("/", 1)[-1].lower() == "primary_doc.xml":
             pick = name
             break
-    text = sec.get_text(f"{base}/{pick}")  # SEC call (fallback path)
+    text = sec.get_text(_raw_form4_url(f"{base}/{pick}"))  # SEC call (fallback path)
     if text is None:
         notes.append(
             f"Form 4 {entry.get('accession')}: could not fetch XML exhibit {pick}"
@@ -1081,7 +1094,7 @@ def _parse_form4_transactions(cik: str, entry: dict, notes: list):
     holds no transaction rows.
     """
     acc = entry.get("accession")
-    url = entry.get("primary_document_url")
+    url = _raw_form4_url(entry.get("primary_document_url"))
     xml_text = None
     if url:
         text = sec.get_text(url)  # SEC call per parsed filing
@@ -1181,13 +1194,17 @@ def insider_transactions(symbol: str, count=25, as_of=None) -> dict:
     net_rows = 0
     excluded_rows = 0
     parsed_any = False
+    unparsed = max(0, len(out["filings"]) - _MAX_FORM4_PARSE)
+    if unparsed:
+        oldest = out["filings"][-1].get("filing_date")
+        newest = out["filings"][_MAX_FORM4_PARSE].get("filing_date")
+        notes.append(
+            f"{unparsed} older Form 4 filing(s) ({oldest} to {newest}) listed "
+            f"as links only — transactions parsed for the "
+            f"{_MAX_FORM4_PARSE} most recent (SEC request budget)"
+        )
     for i, entry in enumerate(out["filings"]):
         if i >= _MAX_FORM4_PARSE:
-            notes.append(
-                f"Form 4 {entry.get('accession')}: transactions not parsed "
-                f"(beyond the {_MAX_FORM4_PARSE} most recent Form 4 filings — "
-                "request budget); links only"
-            )
             continue
         transactions = _parse_form4_transactions(cik, entry, notes)
         entry["transactions"] = transactions

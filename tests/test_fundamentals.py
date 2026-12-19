@@ -497,3 +497,39 @@ def test_statements_flag_nm_growth_lunr_like():
     assert out["growth_not_meaningful"]["earnings_growth"] == [A_PERIODS[1], A_PERIODS[0]]
     assert "revenue_growth" not in out["growth_not_meaningful"]
     assert any(n.startswith("earnings_growth: n/m for") for n in out["notes"])
+
+
+# --------------------------------------------------------------------------- #
+# dashboard round 3: placeholder zeros, LUNR operating income growth
+# --------------------------------------------------------------------------- #
+def test_growth_pct_lunr_operating_income_widening_loss():
+    # LUNR operating income FY2024 -52.352M -> FY2025 -87.231M printed +66.6%
+    assert F._growth_pct(-87_231_000.0, -52_352_000.0) == (None, True)
+
+
+def test_net_income_placeholder_zero_is_missing():
+    # LUNR FY2022: Yahoo "Net Income" 0.0 while the continuing-ops row is
+    # -6,405,000 -> None + note (dashboard showed 0 instead of "—")
+    frames = _frames(A_PERIODS)
+    p = A_PERIODS[3]
+    frames["income"][_ts(p)].update({
+        "Net Income": 0.0, "Net Income Common Stockholders": 0.0,
+        "Net Income From Continuing Operation Net Minority Interest": -6_405_000.0})
+    out = F.financial_statements("TEST", frequency="annual", fetch=_fetch(
+        {"statements_annual": frames, "info": {"quoteType": "EQUITY"}}))
+    assert out["income"]["Net Income"][p] is None
+    assert out["income"]["Net Income Common Stockholders"][p] is None
+    assert out["income"]["Net Income From Continuing Operation Net Minority Interest"][p] == -6_405_000.0
+    assert out["derived"]["earnings_growth"][p] is None
+    assert any("provider reported 0" in n and p in n for n in out["notes"])
+    # other periods untouched
+    assert out["income"]["Net Income"][A_PERIODS[0]] == pytest.approx(1000.0 * 0.25)
+
+
+def test_net_income_zero_kept_when_no_sibling_disagrees():
+    from datetime import date
+    inc = {"Net Income": {date(2024, 12, 31): 0.0},
+           "Net Income Common Stockholders": {date(2024, 12, 31): 0.0}}
+    notes: list = []
+    F._drop_placeholder_zeros(inc, notes)
+    assert inc["Net Income"][date(2024, 12, 31)] == 0.0 and notes == []

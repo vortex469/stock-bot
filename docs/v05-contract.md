@@ -178,6 +178,12 @@ financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> dict
 #  "periods": [ISO date, ...] ascending,
 #  "income": {field: {period: value|None}},        # transposed frames,
 #  "balance_sheet": {...}, "cash_flow": {...},     # yfinance row names preserved
+#      # *Amended 2026-12-19:* a net-income-family row (Net Income, Net Income
+#      # Common Stockholders, Diluted NI Availto Com Stockholders, ... see
+#      # fundamentals.NET_INCOME_FAMILY) that is exactly 0 while a sibling row
+#      # for the same period is non-zero is a provider placeholder -> None +
+#      # note (LUNR FY2022 "Net Income" 0 vs continuing ops -6.405M). Applies
+#      # to financial_health's frames too. Missing renders "—", never 0.
 #  "derived": {"revenue_growth": {period: pct|None},
 #              "earnings_growth": {...}, "gross_profit_growth": {...},
 #              "operating_income_growth": {...},   # YoY on the same frequency
@@ -391,8 +397,14 @@ guidance_candidates(symbol, as_of=None) -> dict
 earnings_intelligence(symbol, fetch=None) -> dict
 # {"symbol", "next_earnings_date": ISO|None,     # future earnings_dates row
 #                                       # or calendar["Earnings Date"]
-#  "surprises": [{"period", "eps_estimate", "eps_actual", "surprise_pct",
-#                 "methodology"}],               # rows with date <= as_of (R5)
+#  "surprises": [{"period", "reported_date",     # both = report date (R5:
+#                 "eps_estimate", "eps_actual",  #  <= as_of)
+#                 "surprise_pct", "surprise_usd", "surprise_not_meaningful",
+#                 "methodology"}],
+#      # *Amended 2026-12-19:* surprise_pct None + surprise_not_meaningful
+#      # True when |eps_estimate| < 0.05 or estimate and actual differ in
+#      # sign (LUNR est 0.01 -> act 0.10 printed +900%); surprise_usd =
+#      # actual - estimate is always given when both exist.
 #  "estimates": {"next_eps_estimate": float|None, "next_revenue_estimate": ...,
 #                "revenue_estimate_range": [low, high]|None,
 #                "source": "yahoo:calendar|earnings_dates"},
@@ -423,7 +435,7 @@ dividend_intelligence(symbol, years=5, fetch=None) -> dict
 #  "composition": {"ordinary": None, "return_of_capital": None,
 #                  "unknown": True,
 #                  "note": "market data does not classify distribution types;
-#                   see fund tax documents (same rule as portfolio.py)"},
+#                   see fund tax documents"},
 #  "upcoming": {"ex_dividend_date": ISO|None, "dividend_date": ISO|None},
 #  "etf_extras": {"category", "family", "legal_type",   # funds_data
 #                 "top_holdings": [{"name", "pct"}], "sector_weightings": {...},

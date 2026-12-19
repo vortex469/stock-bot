@@ -577,3 +577,40 @@ def test_eps_growth_sign_change_is_nm(eq_bundle):
     last = periods[-1].date().isoformat()
     assert out["growth_trends"]["eps_yoy"][last] is None
     assert last in out["growth_not_meaningful"]["eps_yoy"]
+
+
+# --------------------------------------------------------------------------
+# dashboard round 3: surprise % n/m for tiny or opposite-sign estimates
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("est, act, provider, pct, nm", [
+    (1.0, 1.2, 20.0, 20.0, False),
+    (0.01, 0.10, 900.0, None, True),       # LUNR 2023-03: |est| < 0.05
+    (-0.01, 0.25, 2562.0, None, True),     # LUNR 2024-11
+    (0.07, -2.70, -4253.85, None, True),   # LUNR 2024-05: sign differs
+    (-0.05, -0.08, -41.34, -41.34, False),  # |est| == 0.05: kept
+    (-0.11, -0.10, 3.81, 3.81, False),
+    (0.0, 0.10, None, None, True),
+    (None, 0.10, 5.0, 5.0, False),         # missing input: provider value as is
+])
+def test_surprise_pct_rule(est, act, provider, pct, nm):
+    assert E._surprise_pct(est, act, provider) == (pct, nm)
+
+
+def test_surprise_rows_carry_usd_and_reported_date(eq_bundle):
+    df = eq_bundle["earnings_dates"].copy()
+    first = df.index[0]
+    df.loc[first, "EPS Estimate"] = 0.01
+    df.loc[first, "Reported EPS"] = 0.10
+    df.loc[first, "Surprise(%)"] = 900.0
+    eq_bundle["earnings_dates"] = df
+    out = E.earnings_intelligence("TEST", fetch=_fetch(eq_bundle))
+    s0, s1 = out["surprises"][0], out["surprises"][1]
+    assert s0["surprise_pct"] is None and s0["surprise_not_meaningful"] is True
+    assert s0["surprise_usd"] == pytest.approx(0.09)
+    assert s0["reported_date"] == s0["period"]
+    assert s1["surprise_pct"] == pytest.approx(20.0) and s1["surprise_not_meaningful"] is False
+    assert any(n.startswith("surprise_pct: n/m for 1 quarter") for n in out["notes"])
+
+
+def test_composition_note_has_no_developer_text():
+    assert "portfolio.py" not in E._COMPOSITION["note"]

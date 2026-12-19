@@ -1106,3 +1106,36 @@ def test_network_filing_intelligence_aapl_smoke():
     assert out["periodic"], "AAPL must have periodic filings"
     assert out["generated_at"]
     json.dumps(out)  # serializable end to end
+
+# --------------------------------------------------------------------------- #
+# dashboard round 3: raw Form 4 XML, one budget note
+# --------------------------------------------------------------------------- #
+def test_raw_form4_url_strips_xsl_view():
+    u = "https://www.sec.gov/Archives/edgar/data/1844452/000162828026078229/xslF345X06/wk-form4_1.xml"
+    assert SI._raw_form4_url(u) == (
+        "https://www.sec.gov/Archives/edgar/data/1844452/000162828026078229/wk-form4_1.xml")
+    assert SI._raw_form4_url("https://x/form4.xml") == "https://x/form4.xml"
+    assert SI._raw_form4_url(None) is None
+
+
+def test_insider_xsl_primary_doc_fetches_raw_xml(monkeypatch):
+    # EDGAR's primaryDocument is the XSL-rendered HTML view; LUNR produced a
+    # "not XML" note + index.json fallback (2 extra requests) per filing.
+    fakes, _ = _insider_fakes([("2026-02-10", "xslF345X06/wk-form4.xml", None)])
+    fakes.texts = {"xslF345X06/wk-form4.xml": "<html>rendered</html>",
+                   "/wk-form4.xml": FORM4_XML}
+    fakes.install(monkeypatch)
+    out = SI.insider_transactions("TEST", as_of="2026-03-15")
+    assert out["filings"][0]["transactions"] is not None
+    assert not any("not XML" in n for n in out["notes"])
+    assert not any("index.json" in url for _, url in fakes.calls)
+
+
+def test_insider_budget_is_one_note(monkeypatch):
+    files = [(f"2026-06-{d:02d}", f"f{d}.xml", FORM4_XML) for d in range(24, 16, -1)]
+    fakes, _ = _insider_fakes(files)
+    fakes.install(monkeypatch)
+    out = SI.insider_transactions("TEST", as_of="2026-06-30")
+    budget = [n for n in out["notes"] if "request budget" in n]
+    assert len(budget) == 1
+    assert budget[0].startswith("3 older Form 4 filing(s) (2026-06-17 to 2026-06-19)")
