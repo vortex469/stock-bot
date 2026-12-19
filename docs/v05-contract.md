@@ -258,6 +258,10 @@ dcf(symbol, assumptions=None, fetch=None) -> dict
 # assumptions keys: base_fcf, growth_rate, years, terminal_growth,
 #   discount_rate, net_debt, shares  (missing key → DCF_DEFAULTS or derived
 #   from statements/info; derivation labelled in "assumptions_used")
+# years must be an integer 1–20 (validate_dcf_overrides); invalid assumptions
+#   → ValueError → HTTP 422 on /api/company/{symbol}[/dcf], CLI exit 2, checked
+#   before any provider call. *Amended 2026-12-19 (owner blocker #5); years=0
+#   previously crashed the /dcf route with a 502 IndexError.*
 # Two-stage closed form (deterministic):
 #   FCF_t = base_fcf * (1+g)^t, t=1..N;  TV = FCF_N*(1+g_t)/(r−g_t);
 #   PV = Σ FCF_t/(1+r)^t + TV/(1+r)^N;  equity = PV − net_debt;

@@ -98,6 +98,9 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
         if unknown:
             raise ValueError(
                 f"unknown sections: {sorted(unknown)}; valid: {sorted(SECTIONS)}")
+    # Bad DCF assumptions are caller errors (422 / exit 2), not a degraded
+    # section: validate before any provider work.
+    dcf_assumptions = valuation.validate_dcf_overrides(dcf_assumptions) or None
     as_of = as_of or _today_utc()
 
     def active(name: str) -> bool:

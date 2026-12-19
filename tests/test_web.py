@@ -469,3 +469,26 @@ def test_guard_skips_unauthenticated_and_rate_limits_authenticated(client):
     # ...while authenticated requests are rate-limited.
     _set_password(client)  # login is a cheap path — still works
     assert client.get("/api/quote/TEST").status_code == 429
+
+# --------------------------------------------------------------------------- #
+# DCF route validation (blocker #5): years outside 1–20 -> 422, never 502
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("q", ["years=0", "years=21", "years=-3"])
+def test_company_dcf_route_years_422(client, monkeypatch, q):
+    from stocklens import valuation
+    _set_password(client)
+    monkeypatch.setattr(valuation, "_get_bundle",
+                        lambda *a, **k: pytest.fail("provider hit before validation"))
+    r = client.get(f"/api/company/TEST/dcf?{q}")
+    assert r.status_code == 422, r.text
+    assert "years" in r.json()["detail"]
+
+
+def test_company_route_dcf_years_422(client, monkeypatch):
+    from stocklens import company
+    _set_password(client)
+    monkeypatch.setattr(company, "fundamentals",
+                        type("X", (), {"__getattr__": lambda s, n: pytest.fail("provider hit")})())
+    r = client.get("/api/company/TEST?dcf_years=0")
+    assert r.status_code == 422, r.text
+    assert "years" in r.json()["detail"]

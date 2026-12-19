@@ -894,6 +894,10 @@ def create_app() -> FastAPI:
             overrides["terminal_growth"] = terminal
         if years is not None:
             overrides["years"] = years
+        try:
+            overrides = valuation.validate_dcf_overrides(overrides)
+        except ValueError as exc:  # bad assumption (e.g. years outside 1–20)
+            return _err(str(exc), status=422)
         base = {**valuation.DCF_DEFAULTS, **overrides}
         if base["discount_rate"] <= base["terminal_growth"]:
             return _err(valuation._GUARD_MSG, status=422)

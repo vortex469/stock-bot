@@ -476,3 +476,22 @@ class TestHistoricalValuation:
     def test_invalid_symbol(self):
         with pytest.raises(ValueError):
             V.historical_valuation("", fetch=_fetch(_hist_bundle()))
+
+# --------------------------------------------------------------------------
+# DCF assumption validation (blocker #5: years outside 1–20 → ValueError)
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("years", [0, -1, 21, 100, 2.5])
+def test_validate_dcf_years_out_of_range(years):
+    with pytest.raises(ValueError, match="years"):
+        V.validate_dcf_overrides({"years": years})
+
+
+@pytest.mark.parametrize("years", [1, 10, 20])
+def test_validate_dcf_years_in_range(years):
+    assert V.validate_dcf_overrides({"years": years}) == {"years": years}
+
+
+def test_validate_dcf_unknown_key_and_none_dropped():
+    with pytest.raises(ValueError, match="unknown"):
+        V.validate_dcf_overrides({"horizon": 5})
+    assert V.validate_dcf_overrides({"years": None, "growth_rate": 0.05}) == {"growth_rate": 0.05}

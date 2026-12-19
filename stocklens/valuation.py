@@ -185,6 +185,28 @@ def _validate_years(years) -> int:
     return int(yf)
 
 
+#: Allowed explicit-forecast horizon for the DCF (inclusive).
+DCF_YEARS_MIN, DCF_YEARS_MAX = 1, 20
+
+
+def validate_dcf_overrides(assumptions) -> dict:
+    """Validate caller DCF assumptions up front; returns the coerced dict.
+
+    Raises ValueError (callers map it to HTTP 422 / CLI exit 2) for unknown
+    keys, non-numeric/non-finite values or years outside 1–20. ``None``
+    values are dropped.
+    """
+    if assumptions is None:
+        return {}
+    if not isinstance(assumptions, dict):
+        raise ValueError(f"assumptions must be a dict, got {type(assumptions).__name__}")
+    unknown = [k for k in assumptions if k not in _ASSUMPTION_KEYS]
+    if unknown:
+        raise ValueError(
+            f"unknown assumption key(s): {sorted(unknown)}; valid keys: {list(_ASSUMPTION_KEYS)}")
+    return {k: _validate_assumption(k, v) for k, v in assumptions.items() if v is not None}
+
+
 def _validate_assumption(key: str, value):
     """Validate one caller-supplied DCF assumption; returns the coerced value."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -193,8 +215,9 @@ def _validate_assumption(key: str, value):
     if math.isnan(f) or math.isinf(f):
         raise ValueError(f"{key} must be a finite number, got {value!r}")
     if key == "years":
-        if f < 1 or f != int(f):
-            raise ValueError(f"years must be an integer >= 1, got {value!r}")
+        if f != int(f) or not DCF_YEARS_MIN <= f <= DCF_YEARS_MAX:
+            raise ValueError(f"years must be an integer {DCF_YEARS_MIN}–{DCF_YEARS_MAX}, "
+                             f"got {value!r}")
         return int(f)
     if key == "shares":
         if f <= 0:
