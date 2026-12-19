@@ -24,7 +24,7 @@ def test_1_statements_annual_quarterly_ttm(packages, sym):
 def test_1_etf_has_no_statements(packages):
     st = packages["SCHD"]["statements"]
     assert st == {"annual": None, "quarterly": None, "ttm": None}
-    assert any("statements: skipped for ETF" in n for n in packages["SCHD"]["notes"])
+    assert any("statements: not applicable to ETFs" in n for n in packages["SCHD"]["notes"])
 
 
 # -- §6.2 health ------------------------------------------------------------- #
@@ -132,7 +132,7 @@ def test_7_research_profile(packages):
         assert "research_signals" in prof
         for key in ("segments", "customer_concentration", "competitive_positioning"):
             assert prof[key] is None
-            assert any(n.startswith(key + ":") and "deferred to v0.6" in n
+            assert any(n.startswith(key + ":") and "planned for v0.6" in n
                        for n in prof["notes"])
 
 

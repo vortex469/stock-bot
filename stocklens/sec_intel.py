@@ -791,7 +791,7 @@ def _guidance_block(eight_ks: list) -> dict:
         )
     return {
         "candidates": candidates,
-        "note": "links only — v0.5 does not parse guidance numbers (R3)",
+        "note": "links only — guidance figures are not extracted from the filings",
         "errors": [],
         "notes": notes,
     }
@@ -809,7 +809,7 @@ def guidance_candidates(symbol: str, as_of=None) -> dict:
         "as_of": as_of_d.isoformat(),
         "source": "sec_edgar:primary_documents",
         "candidates": [],
-        "note": "links only — v0.5 does not parse guidance numbers (R3)",
+        "note": "links only — guidance figures are not extracted from the filings",
         "errors": [],
         "notes": [],
     }

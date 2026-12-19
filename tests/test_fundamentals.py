@@ -181,7 +181,7 @@ class TestStatements:
                                      fetch=_fetch(eq_bundle))
         assert all(p <= FUTURE for p in out["periods"])
         assert FUTURE not in out["periods"]
-        assert any("look-ahead" in n for n in out["notes"])
+        assert any("dated after today excluded" in n for n in out["notes"])
 
     def test_ttm_sums_last_four_quarters(self, eq_bundle):
         out = F.financial_statements("TEST", frequency="ttm",
@@ -214,7 +214,7 @@ class TestStatements:
         fcf = out["derived"]["free_cash_flow"]
         # OCF 350 + capex (-50) = 300 for the latest quarter
         assert fcf["2026-09-30"] == pytest.approx(300.0)
-        assert any("A4" in n for n in out["notes"])
+        assert any("operating cash flow − |capex|" in n for n in out["notes"])
 
     def test_str_keyed_periods_parse(self):
         frames = {"statements_quarterly": {
@@ -412,7 +412,7 @@ class TestResearch:
         for key in ("segments", "customer_concentration", "competitive_positioning"):
             assert out[key] is None
             note = next(n for n in out["notes"] if n.startswith(key + ":"))
-            assert "deferred to v0.6" in note and "§8" in note
+            assert "planned for v0.6" in note and "§" not in note
 
     def test_research_signals_link_shape(self, eq_bundle):
         out = F.company_research("TEST", fetch=_fetch(eq_bundle))

@@ -83,9 +83,9 @@ __all__ = [
 ]
 
 _PAY_DATE_NOTE = "payment dates not available from provider"
-_NAV_NOTE = "NAV history not available from provider in v0.5"
+_NAV_NOTE = "NAV history not available from the data provider"
 _PROXY_NOTE = ("total_return_proxy is a price-change + distributions proxy "
-               "over the available window, not NAV (contract §3.4)")
+               "over the available window, not NAV")
 _COMPOSITION = {
     "ordinary": None,
     "return_of_capital": None,
@@ -467,7 +467,10 @@ def _fetch_dividends(symbol):
 
 
 def _fetch_monthly_closes(symbol):
-    hist = _data.fetch_history(symbol, "1mo")
+    # Split-adjusted, NOT dividend-adjusted: the total-return proxy adds the
+    # distributions back itself (adjusted closes counted them twice: SCHD
+    # 76.3% instead of ~48% over five years).
+    hist = _data.fetch_history(symbol, "1mo", auto_adjust=False)
     df = hist.get("df")
     if df is None or df.empty:
         return None
@@ -568,7 +571,7 @@ def earnings_intelligence(symbol, fetch=None) -> dict:
         out["growth_trends"] = None
         notes.append("etf: earnings intelligence not applicable — Yahoo "
                      "returns no earnings_dates/calendar/recommendations for "
-                     "funds; blocks None per contract §3.4")
+                     "funds; blocks None")
         return out
 
     today = _today_utc()
@@ -744,6 +747,11 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
         "cagr": None,
         "frequency": None,
         "variable_distributions": False,
+        "partial_years": [],
+        "trailing_yield": None,         # percent: last year of payments / price
+        "trailing_yield_basis": None,
+        "forward_yield": None,          # percent: provider forward rate / price
+        "forward_yield_source": None,
         "payout_ratio": None,
         "coverage": None,
         "composition": dict(_COMPOSITION),
@@ -780,16 +788,27 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
                             for y, v in sorted(amounts_by_year.items())}
 
     years_sorted = sorted(out["annual_totals"])
+    # Growth only between calendar years lying wholly inside the window: a
+    # year cut by the window start or still running (e.g. 2026 on
+    # 2026-12-19) compares a partial total against a full one.
+    complete = [y for y in years_sorted
+                if date(y, 1, 1) >= cutoff and date(y, 12, 31) <= today]
+    out["partial_years"] = [y for y in years_sorted if y not in complete]
+    if out["partial_years"] and len(complete) >= 1:
+        notes.append(
+            "yoy_growth/cagr: " + ", ".join(str(y) for y in out["partial_years"])
+            + f" not a full calendar year inside the window ({cutoff.isoformat()}"
+            f" to {today.isoformat()}); excluded from growth")
     yoy: dict = {}
-    for y in years_sorted:
-        prev = out["annual_totals"].get(y - 1)
+    for y in complete:
+        prev = out["annual_totals"].get(y - 1) if (y - 1) in complete else None
         cur = out["annual_totals"][y]
-        if prev is not None and prev > 0 and cur >= 0:  # same rule as _growth_pct
+        if prev is not None and prev > 0 and cur >= 0:  # positive base only
             yoy[str(y)] = round((cur / prev - 1.0) * 100.0, 4)
     out["yoy_growth"] = yoy
 
-    if len(years_sorted) >= 2:
-        first_y, last_y = years_sorted[0], years_sorted[-1]
+    if len(complete) >= 2:
+        first_y, last_y = complete[0], complete[-1]
         first_v = out["annual_totals"][first_y]
         last_v = out["annual_totals"][last_y]
         span = last_y - first_y
@@ -800,7 +819,7 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
             notes.append("cagr: non-positive baseline or single-year span; "
                          "None (not zero)")
     else:
-        notes.append("cagr: fewer than 2 distribution years in window; None")
+        notes.append("cagr: fewer than 2 full distribution years in window; None")
 
     # -- frequency (median inter-payment interval, contract §3.4 bands) ----------
     if len(windowed) >= 2:
@@ -843,6 +862,9 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
     else:
         notes.append("variable_distributions: fewer than 2 payments; flag "
                      "False (undetermined)")
+
+    # -- trailing / forward yield ---------------------------------------------------
+    _yields(out, windowed, _info(bundle), today, notes)
 
     # -- payout ratio + coverage (companies only, via fundamentals) ----------------
     if not is_etf:
@@ -896,15 +918,63 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
     if future_ex:
         out["upcoming"]["ex_dividend_date"] = min(future_ex).isoformat()
     else:
-        notes.append("upcoming: provider exposes no future ex-dividend date "
-                     "in v0.5 (calendar has no 'Ex-Dividend Date'); both "
-                     "fields None — payment date per " + repr(_PAY_DATE_NOTE))
+        notes.append("upcoming: the provider gives no future ex-dividend or "
+                     "payment date; both None")
 
     # -- ETF extras ------------------------------------------------------------------
     if is_etf:
         out["etf_extras"] = _etf_extras(bundle, windowed, notes, errors)
 
     return out
+
+
+#: Payments per year by detected frequency (trailing yield sums this many).
+_PAYMENTS_PER_YEAR = {"weekly": 52, "monthly": 12, "quarterly": 4, "annual": 1}
+
+
+def _yields(out, windowed, info, today, notes):
+    """Trailing yield = the last year's worth of distributions / price
+    (quarterly payer: last 4), percent. Forward yield = the provider's
+    forward annual dividend rate / price, only when it gives one (Yahoo has
+    none for funds; its ETF "dividendYield" is trailing, so it is not used).
+    Both None + note when not computable; nothing for non-payers."""
+    if not windowed:
+        return
+    price = None
+    for key in ("regularMarketPrice", "currentPrice", "previousClose"):
+        price = _num(info.get(key))
+        if price is not None and price > 0:
+            break
+    if price is None or price <= 0:
+        notes.append("yields: no current price from provider; None")
+        return
+    n = _PAYMENTS_PER_YEAR.get(out.get("frequency"))
+    if n is None:
+        notes.append("trailing_yield: payment frequency undetermined or "
+                     "irregular; None")
+    elif len(windowed) < n:
+        notes.append(f"trailing_yield: fewer than {n} payments in window; None")
+    else:
+        last = windowed[-n:]
+        overdue = (today - last[-1]["ex_date"]).days > 1.5 * 365.25 / n
+        if overdue:
+            notes.append(
+                f"trailing_yield: latest distribution {last[-1]['ex_date']} is "
+                f"overdue for a {out['frequency']} payer; None")
+        else:
+            amount = sum(d["amount"] for d in last)
+            out["trailing_yield"] = round(amount / price * 100.0, 4)
+            out["trailing_yield_basis"] = {
+                "payments": n, "amount": round(amount, 6), "price": price,
+                "from": last[0]["ex_date"].isoformat(),
+                "to": last[-1]["ex_date"].isoformat()}
+    rate = _num(info.get("dividendRate"))
+    if rate is not None and rate > 0:
+        out["forward_yield"] = round(rate / price * 100.0, 4)
+        out["forward_yield_source"] = "yahoo:info dividendRate / price"
+    else:
+        notes.append("forward_yield: provider gives no forward dividend "
+                     "rate for this symbol; None")
 
 
 def _etf_extras(bundle, windowed, notes, errors):
@@ -940,7 +1010,7 @@ def _etf_extras(bundle, windowed, notes, errors):
     if total_assets is None:
         total_assets = _num(info.get("total_assets"))
 
-    trp = _total_return_proxy(bundle, windowed, notes)
+    trp, trp_window = _total_return_proxy(bundle, windowed, notes)
 
     return {
         "category": category if isinstance(category, str) else None,
@@ -950,45 +1020,63 @@ def _etf_extras(bundle, windowed, notes, errors):
         "sector_weightings": sector,
         "total_assets": total_assets,
         "total_return_proxy": trp,
+        "total_return_proxy_window": trp_window,
         "nav_note": _NAV_NOTE,
         "proxy_note": _PROXY_NOTE,
     }
 
 
+def _month_close_date(d, today):
+    """A monthly bar's close date: yfinance labels bars by month START, and
+    the close is the month's last trading day (today for the open month)."""
+    if d.day != 1:
+        return d
+    nxt = date(d.year + (d.month == 12), d.month % 12 + 1, 1)
+    return min(nxt - timedelta(days=1), today)
+
+
 def _total_return_proxy(bundle, windowed, notes):
     """Labelled proxy (FRACTION): price change + distributions over the
-    overlapping window. None when price history is unavailable (R3)."""
+    overlapping window, from split-adjusted (not dividend-adjusted) closes.
+    Returns ``(proxy|None, window|None)``; window = {start, end, start_close,
+    end_close, distributions}. None when price history is unavailable."""
     closes = _norm_monthly_closes(bundle.get("monthly_closes"))
+    today = _today_utc()
     if not closes:
         notes.append("etf_extras.total_return_proxy: no monthly price "
                      "history from provider; None (not zero)")
-        return None
+        return None, None
     dates = sorted(closes)
     if windowed:
         start = windowed[0]["ex_date"]
-        in_window = [d for d in dates if d >= start]
-        # Baseline: the last close ON OR BEFORE the first ex-date (buy just
-        # before the first distribution), else the first close in-window.
-        prior = [d for d in dates if d <= start]
-        base_date = prior[-1] if prior else (in_window[0] if in_window else None)
+        # Baseline: the last close ON OR BEFORE the first ex-date (buy before
+        # the first distribution), judged by each bar's close date; else the
+        # first bar closing after it.
+        prior = [d for d in dates if _month_close_date(d, today) <= start]
+        later = [d for d in dates if _month_close_date(d, today) > start]
+        base_date = prior[-1] if prior else (later[0] if later else None)
         if base_date is None:
             notes.append("etf_extras.total_return_proxy: no close price at "
                          "or before the first ex-date; None")
-            return None
+            return None, None
         base = closes[base_date]
-        dist_sum = sum(d["amount"] for d in windowed if d["ex_date"] >= start)
+        dist_sum = sum(d["amount"] for d in windowed)
     else:
         base_date, base = dates[0], closes[dates[0]]
         dist_sum = 0.0
-    if base_date not in closes or len([d for d in dates if d >= base_date]) < 2:
+    if len([d for d in dates if d >= base_date]) < 2:
         notes.append("etf_extras.total_return_proxy: fewer than 2 monthly "
                      "closes from the baseline; None")
-        return None
+        return None, None
     last = closes[dates[-1]]
     if base <= 0:
         notes.append("etf_extras.total_return_proxy: non-positive baseline "
                      "close; None")
-        return None
+        return None, None
     trp = (last / base - 1.0) + (dist_sum / base)
+    window = {"start": _month_close_date(base_date, today).isoformat(),
+              "end": _month_close_date(dates[-1], today).isoformat(),
+              "start_close": round(base, 4), "end_close": round(last, 4),
+              "distributions": round(dist_sum, 6)}
     notes.append("etf_extras.total_return_proxy: " + _PROXY_NOTE)
-    return round(trp, 6)
+    return round(trp, 6), window

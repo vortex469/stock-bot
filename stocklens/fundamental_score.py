@@ -210,7 +210,7 @@ _UNITS_NOTE = ("units: pct-labelled fields (margins, growth, dilution, "
                "scoreable components")
 
 _PROXY_NOTE = ("total_return_proxy is a price-change + distributions proxy "
-               "over the available window, not NAV (contract §3.4)")
+               "over the available window, not NAV")
 
 
 # --------------------------------------------------------------------------

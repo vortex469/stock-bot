@@ -747,7 +747,7 @@ def test_guidance_scan_keywords_and_cap(monkeypatch):
     fakes.install(monkeypatch)
     out = SI.guidance_candidates("TEST", as_of="2026-06-30")
     cands = out["candidates"]
-    assert out["note"] == "links only — v0.5 does not parse guidance numbers (R3)"
+    assert out["note"] == "links only — guidance figures are not extracted from the filings"
     assert len(cands) == 2  # 4th 8-K beyond the 3-doc scan cap
     first = cands[0]
     assert set(first) == {"form", "filing_date", "url", "matched_keyword",

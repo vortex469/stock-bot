@@ -13,7 +13,7 @@ from stocklens import (earnings_div, fundamental_score, fundamentals,
 PKG_KEYS = {"symbol", "name", "quote_type", "generated_at_utc", "as_of",
             "source", "profile", "statements", "health", "valuation", "dcf",
             "scenarios", "historical", "sec", "earnings", "dividends", "score",
-            "errors", "notes"}
+            "errors", "notes", "not_applicable"}
 
 
 def _stmt_block():
@@ -398,7 +398,7 @@ def test_historical_skipped_for_etf(stubs, monkeypatch):
                         lambda sym, fetch=None: {"quote_type": "etf", "errors": [], "notes": []})
     pkg = company.company_package("TEST", sections=("historical",))
     assert pkg["historical"] is None
-    assert any("historical: skipped for ETF" in n for n in pkg["notes"])
+    assert any("historical: not applicable to ETFs" in n for n in pkg["notes"])
 
 
 def test_sec_offerings_called_without_error(stubs):
@@ -439,3 +439,33 @@ def test_compare_revenue_growth_nm_latest_is_none(monkeypatch):
     out = company.compare_symbols(["AAA", "BBB"])
     assert all(r["revenue_growth"] is None for r in out["rows"])
     assert all("revenue_growth" in r["not_meaningful"] for r in out["rows"])
+
+
+
+def test_etf_skips_company_sections(stubs, monkeypatch):
+    # SCHD: SEC/health/DCF ran for a fund and produced 5 "no CIK" errors
+    monkeypatch.setattr(fundamentals, "classify_instrument",
+                        lambda sym, fetch=None: {"quote_type": "etf", "errors": [], "notes": []})
+    pkg = company.company_package("TEST")
+    assert pkg["not_applicable"] == list(company.ETF_NOT_APPLICABLE)
+    for name in ("health", "dcf", "scenarios", "historical", "sec", "earnings"):
+        assert pkg[name] is None, name
+    assert pkg["errors"] == []
+    for name in ("health", "dcf", "sec", "earnings", "statements", "historical"):
+        assert sum(n.startswith(f"{name}: not applicable to ETFs") for n in pkg["notes"]) == 1, name
+    assert not any("§" in n or "(R3)" in n for n in pkg["notes"])
+
+
+def test_etf_valuation_holdings_pe_only():
+    mult = {"pe": 18.4, "ps": None, "sources": {"pe": "yahoo:info"},
+            "notes": ["ps: priceToSalesTrailing12Months unavailable in info",
+                      "pb: no statement equity", "peg: growth input unavailable"]}
+    company._etf_valuation(mult)
+    assert mult["pe_basis"] == "holdings"
+    assert "fund holdings" in mult["sources"]["pe"]
+    assert len(mult["notes"]) == 1 and mult["notes"][0].startswith("ETF: P/E is the holdings")
+    assert "ps" in mult["not_applicable"]
+
+
+def test_equity_has_empty_not_applicable(stubs):
+    assert company.company_package("TEST")["not_applicable"] == []

@@ -597,7 +597,7 @@ def classify_instrument(symbol, fetch=None) -> dict:
             total_assets = _num(info.get("totalAssets"))
         notes.append(
             "ETF: fund_performance/fund_accounting/rating are null at the "
-            "provider (contract §1.1 limitation); NAV history unavailable")
+            "provider; NAV history unavailable")
 
     return {"symbol": sym, "quote_type": quote_type, "source": "yahoo",
             "category": category, "family": family,
@@ -649,7 +649,7 @@ def financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> 
         dates_by_frame[name] = dates
         if dropped:
             notes.append(
-                f"{name}: {dropped} future period(s) excluded (look-ahead guard, R5)")
+                f"{name}: {dropped} period(s) dated after today excluded")
 
     union = sorted(set().union(*[set(d) for d in dates_by_frame.values()]))
 
@@ -732,7 +732,7 @@ def financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> 
                     ocf_v + capex_v if capex_v < 0 else ocf_v - capex_v)
         notes.append(
             "derived.free_cash_flow: 'Free Cash Flow' row absent; computed "
-            "OCF − |capex| per period (amendment A4 sign convention)")
+            "operating cash flow − |capex| per period")
     derived["operating_cash_flow"] = ocf_series
     derived["free_cash_flow"] = fcf_series
 
@@ -745,7 +745,7 @@ def financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> 
         if len(last4) < 4:
             notes.append(
                 f"ttm: only {len(last4)} eligible quarter(s) available; "
-                "TTM requires 4 complete quarters (R3/R5)")
+                "TTM requires 4 complete quarters")
         else:
             ttm = {"periods_used": [d.isoformat() for d in last4],
                    "source": "yahoo quarterly frames (as reported)"}
@@ -816,8 +816,7 @@ def financial_health(symbol, frequency="quarterly", fetch=None) -> dict:
     if qt_raw == "ETF":
         notes.append(
             "etf: financial-health metrics are not applicable to funds; all "
-            "metrics None (contract §3.1); ETF profile via funds_data in "
-            "classify_instrument/company_research")
+            "metrics None")
         return _empty_health(sym, notes, errors)
 
     main_key = ("statements_annual" if frequency == "annual"
@@ -828,7 +827,7 @@ def financial_health(symbol, frequency="quarterly", fetch=None) -> dict:
     today = _today_utc()
     bs_dates, dropped = _frame_dates(balance, 5, today)
     if dropped:
-        notes.append(f"balance_sheet: {dropped} future period(s) excluded (R5)")
+        notes.append(f"balance_sheet: {dropped} period(s) dated after today excluded")
     inc_dates, _ = _frame_dates(income, 5, today)
     as_of_period = bs_dates[-1].isoformat() if bs_dates else (
         inc_dates[-1].isoformat() if inc_dates else None)
@@ -918,7 +917,7 @@ def financial_health(symbol, frequency="quarterly", fetch=None) -> dict:
     else:
         notes.append(
             f"cash_burn_quarterly: only {len(q_cash_dates)} eligible quarter(s); "
-            "requires 4 (R3)")
+            "requires 4")
 
     cash_runway = None
     if cash_burn is not None and cash_burn < 0 and cash_val is not None:
@@ -1119,14 +1118,14 @@ def company_research(symbol, fetch=None) -> dict:
                      "full-text hits")
 
     notes.append(
-        "segments: out of scope for v0.5, deferred to v0.6 (contract §8) — "
-        "needs primary filing documents; None, not zero")
+        "segments: not yet available — needs primary filing documents "
+        "(planned for v0.6)")
     notes.append(
-        "customer_concentration: out of scope for v0.5, deferred to v0.6 "
-        "(contract §8) — needs primary filing documents; None, not zero")
+        "customer_concentration: not yet available — needs primary filing "
+        "documents (planned for v0.6)")
     notes.append(
-        "competitive_positioning: out of scope for v0.5, deferred to v0.6 "
-        "(contract §8); sector comparison available via /api/compare")
+        "competitive_positioning: not yet available (planned for v0.6); "
+        "use Compare for a side-by-side with peers")
 
     return {
         "symbol": sym,

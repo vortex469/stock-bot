@@ -314,7 +314,9 @@ class TestDividendIntelligence:
             "symbol", "distributions", "pay_date_source_note",
             "annual_totals", "yoy_growth", "cagr", "frequency",
             "variable_distributions", "payout_ratio", "coverage",
-            "composition", "upcoming", "etf_extras", "errors", "notes"}
+            "composition", "upcoming", "etf_extras", "errors", "notes",
+            "partial_years", "trailing_yield", "trailing_yield_basis",
+            "forward_yield", "forward_yield_source"}
         assert out["pay_date_source_note"] == \
             "payment dates not available from provider"
         assert out["etf_extras"] is None
@@ -335,11 +337,46 @@ class TestDividendIntelligence:
         # 2025: 0.25; 2026: 0.26+0.25+0.26+0.26 = 1.03
         assert out["annual_totals"][2025] == pytest.approx(0.25)
         assert out["annual_totals"][2026] == pytest.approx(1.03)
-        assert out["yoy_growth"]["2026"] == pytest.approx(312.0)
+        # 2025 holds one payment (cut by the window) and 2026 is still
+        # running: neither is a full year, so no YoY (was +312%).
+        assert out["yoy_growth"] == {}
+        assert out["cagr"] is None
 
-    def test_cagr_percent(self, eq_bundle):
+    def test_yoy_and_cagr_use_full_years_only(self, eq_bundle, monkeypatch):
+        monkeypatch.setattr(E, "_today_utc", lambda: date(2026, 12, 19))
+        eq_bundle["dividends"] = pd.Series({
+            _ts("2021-12-08"): 0.20,                      # outside 5y window
+            _ts("2022-03-15"): 0.20, _ts("2022-09-15"): 0.20,
+            _ts("2023-03-15"): 0.22, _ts("2023-09-15"): 0.22,
+            _ts("2024-03-15"): 0.25, _ts("2024-09-15"): 0.25,
+            _ts("2025-03-15"): 0.26, _ts("2025-09-15"): 0.26,
+            _ts("2026-03-15"): 0.30, _ts("2026-09-15"): 0.30,   # 2026 partial
+        })
         out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
-        assert out["cagr"] == pytest.approx(312.0)
+        assert out["partial_years"] == [2026]
+        assert set(out["yoy_growth"]) == {"2023", "2024", "2025"}
+        assert out["yoy_growth"]["2023"] == pytest.approx(10.0)
+        assert out["cagr"] == pytest.approx(((0.52 / 0.40) ** (1 / 3) - 1) * 100, abs=1e-3)
+        assert any(n.startswith("yoy_growth/cagr: 2026 not a full calendar year") for n in out["notes"])
+
+    def test_trailing_yield_last_year_of_payments(self, eq_bundle, monkeypatch):
+        monkeypatch.setattr(E, "_today_utc", lambda: date(2026, 12, 19))
+        eq_bundle["info"] = dict(eq_bundle["info"], regularMarketPrice=40.0, dividendRate=1.2)
+        out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
+        # quarterly: last 4 = 0.26+0.25+0.26+0.26 = 1.03 -> 2.575 %
+        assert out["frequency"] == "quarterly"
+        assert out["trailing_yield"] == pytest.approx(2.575)
+        b = out["trailing_yield_basis"]
+        assert (b["payments"], b["from"], b["to"]) == (4, "2026-03-16", "2026-12-15")
+        assert out["forward_yield"] == pytest.approx(3.0)
+
+    def test_trailing_yield_none_when_overdue(self, eq_bundle, monkeypatch):
+        monkeypatch.setattr(E, "_today_utc", lambda: date(2027, 9, 1))
+        eq_bundle["info"] = dict(eq_bundle["info"], regularMarketPrice=40.0)
+        out = E.dividend_intelligence("TEST", years=5, fetch=_fetch(eq_bundle))
+        assert out["trailing_yield"] is None
+        assert any("overdue" in n for n in out["notes"])
+        assert out["forward_yield"] is None
 
     def test_cagr_single_year_note(self, eq_bundle):
         eq_bundle["dividends"] = pd.Series({_ts("2026-06-15"): 0.25})
@@ -518,7 +555,7 @@ class TestEtfExtras:
         assert ex["top_holdings"][0]["pct"] == pytest.approx(0.06)
         assert ex["sector_weightings"]["technology"] == pytest.approx(0.30)
         assert ex["nav_note"] == \
-            "NAV history not available from provider in v0.5"
+            "NAV history not available from the data provider"
         assert "proxy" in ex["proxy_note"]
 
     def test_total_return_proxy_fraction(self, etf_bundle):
@@ -528,6 +565,30 @@ class TestEtfExtras:
         # last close 110.0 (2026-12-01); all 5 distributions in window = 1.28
         expected = (110.0 / 100.0 - 1.0) + (1.28 / 100.0)
         assert ex["total_return_proxy"] == pytest.approx(expected, abs=1e-6)
+
+    def test_total_return_proxy_window_and_baseline(self, etf_bundle, monkeypatch):
+        # baseline = last bar CLOSING on/before the first ex-date (bars are
+        # labelled by month start, close at month end)
+        monkeypatch.setattr(E, "_today_utc", lambda: date(2026, 12, 19))
+        etf_bundle["monthly_closes"] = {"2025-11-01": 95.0, "2025-12-01": 100.0,
+                                        "2026-06-01": 102.0, "2026-12-01": 110.0}
+        out = E.dividend_intelligence("TEST", fetch=_fetch(etf_bundle))
+        ex = out["etf_extras"]
+        w = ex["total_return_proxy_window"]
+        assert (w["start"], w["end"]) == ("2025-11-30", "2026-12-19")
+        assert (w["start_close"], w["end_close"]) == (95.0, 110.0)
+        assert w["distributions"] == pytest.approx(1.28)
+        assert ex["total_return_proxy"] == pytest.approx(110 / 95 - 1 + 1.28 / 95, abs=1e-6)
+
+    def test_monthly_closes_not_dividend_adjusted(self, monkeypatch):
+        seen = {}
+
+        def fake(symbol, tf, period=None, auto_adjust=True):
+            seen["auto_adjust"] = auto_adjust
+            return {"df": None}
+        monkeypatch.setattr(E._data, "fetch_history", fake)
+        assert E._fetch_monthly_closes("SCHD") is None
+        assert seen["auto_adjust"] is False
 
     def test_total_return_proxy_none_without_prices(self, etf_bundle):
         del etf_bundle["monthly_closes"]

@@ -388,7 +388,7 @@ guidance_candidates(symbol, as_of=None) -> dict
 # Scan recent 8-K titles + primary-document text (size cap) for guidance
 # keywords ("guidance", "outlook", "forecast", "expects", "projects"):
 # {"candidates": [{form, filing_date, url, matched_keyword}],
-#  "note": "links only — v0.5 does not parse guidance numbers (R3)"}
+#  "note": "links only — guidance figures are not extracted from the filings"}
 ```
 
 ### §3.4 `earnings_div.py` (Agent F4)
@@ -423,6 +423,15 @@ dividend_intelligence(symbol, years=5, fetch=None) -> dict
 #  "pay_date_source_note": "payment dates not available from provider",
 #  "annual_totals": {year: float}, "yoy_growth": {year: pct},  # prior year > 0 only
 #  "cagr": float|None,
+#      # *Amended 2026-12-19 (SCHD):* yoy_growth and cagr use only calendar
+#      # years wholly inside [today - years, today]; the others are listed in
+#  "partial_years": [year, ...],       # (annual_totals still shows them)
+#  "trailing_yield": pct|None,         # last year of payments (quarterly: 4,
+#                                      # monthly: 12) / price; None when the
+#                                      # latest payment is overdue
+#  "trailing_yield_basis": {"payments", "amount", "price", "from", "to"}|None,
+#  "forward_yield": pct|None,          # info dividendRate / price; None when
+#  "forward_yield_source": str|None,   # absent (Yahoo has none for funds)
 #  "frequency": "weekly"|"monthly"|"quarterly"|"annual"|"irregular"|None,
 #      # from median inter-payment interval: ≤9d weekly, ≤40d monthly,
 #      # ≤100d quarterly, ≤400d annual, else irregular
@@ -441,8 +450,14 @@ dividend_intelligence(symbol, years=5, fetch=None) -> dict
 #                 "top_holdings": [{"name", "pct"}], "sector_weightings": {...},
 #                 "total_return_proxy": float|None,     # price change +
 #                     # distributions summed over available window (labelled
-#                     # proxy, not NAV)
-#                 "nav_note": "NAV history not available from provider in v0.5"}
+#                     # proxy, not NAV). *Amended 2026-12-19:* closes are
+#                     # split-adjusted, NOT dividend-adjusted (adjusted closes
+#                     # double-counted distributions: SCHD 76.3% -> 51.9%);
+#                     # baseline = last month-end close on/before the first
+#                     # ex-date.
+#                 "total_return_proxy_window": {"start", "end", "start_close",
+#                     "end_close", "distributions"}|None,
+#                 "nav_note": "NAV history not available from the data provider"}
 #              }|None,                    # None for equities
 #  "errors": [...], "notes": [...]}
 ```
@@ -533,6 +548,13 @@ company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
 #                             # (risk diff only when sections include "sec-deep")
 #  "earnings": {...}|None,    # merged with guidance_candidates
 #  "dividends": {...}|None, "score": {...}|None,
+#  "not_applicable": [section, ...],
+#      # *Added 2026-12-19 (SCHD):* ETFs -> ["statements", "health", "dcf",
+#      # "historical", "sec", "earnings"]: each None (dcf also nulls
+#      # scenarios) with ONE "<section>: not applicable to ETFs — …" note,
+#      # never errors; [] for equities. ETF valuation keeps spot + pe with
+#      # "pe_basis": "holdings" and "not_applicable" listing the company
+#      # multiples (one note instead of one per multiple).
 #  "errors": [...], "notes": [...]}
 # Each sub-block keeps its own source/errors/notes (R4); package-level
 # lists aggregate with "section:" prefixes.

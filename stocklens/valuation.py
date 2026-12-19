@@ -572,8 +572,8 @@ def _dcf_core(sym: str, bundle: dict, overrides: dict, derivations: dict) -> dic
                 used["base_fcf"] = None
                 deriv["base_fcf"] = "unavailable"
                 notes.append(
-                    "base_fcf unavailable from caller, statements TTM, or info "
-                    "— DCF not computed (R3)"
+                    "free cash flow unavailable (no TTM statements or provider "
+                    "figure) — DCF not computed"
                 )
     # 4) net_debt: overrides -> info -> balance sheet (point-in-time).
     if "net_debt" in overrides:
@@ -1013,7 +1013,7 @@ def scenarios(symbol: str, fetch=None) -> dict:
         base_fcf = entry["assumptions_used"].get("base_fcf")
         if base_fcf is None:
             payload[name] = None
-            notes.append(f"{name}: base_fcf unavailable — scenario not computed (R3)")
+            notes.append(f"{name}: free cash flow unavailable — scenario not computed")
             continue
         if base_fcf <= 0:
             payload[name] = None

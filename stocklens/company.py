@@ -123,6 +123,16 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
     pkg: dict = {"symbol": sym, "name": sym, "quote_type": quote_type,
                  "generated_at_utc": _today_utc(), "as_of": as_of,
                  "source": "yahoo+sec_edgar"}
+    is_etf = quote_type == "etf"
+    # Sections that describe a company, not a fund: None for ETFs, one note
+    # each, and listed here so a client can collapse them (never 0 counts).
+    pkg["not_applicable"] = list(ETF_NOT_APPLICABLE) if is_etf else []
+
+    def skip_for_etf(name: str, why: str) -> bool:
+        if is_etf and active(name):
+            notes.append(f"{name}: not applicable to ETFs — {why}")
+            return True
+        return False
 
     # -- research / profile -------------------------------------------------- #
     profile = None
@@ -142,10 +152,9 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
     # provider data becomes honest None blocks, never fabricated frames.
     statements = None
     if active("statements"):
-        if quote_type == "etf":
+        if skip_for_etf("statements", "funds have no corporate financial "
+                        "statements"):
             statements = {"annual": None, "quarterly": None, "ttm": None}
-            notes.append("statements: skipped for ETF — no corporate "
-                         "statements (contract §1.1 budget rule)")
         else:
             statements = {}
             for freq in ("annual", "quarterly", "ttm"):
@@ -160,7 +169,9 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
 
     # -- health --------------------------------------------------------------- #
     health = None
-    if active("health"):
+    if skip_for_etf("health", "a fund has no corporate balance sheet"):
+        pass
+    elif active("health"):
         try:
             health = fundamentals.financial_health(sym, fetch=fetch)
         except Exception as exc:  # noqa: BLE001
@@ -175,13 +186,17 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
             mult = valuation.multiples(sym, fetch=fetch)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"valuation: {type(exc).__name__}: {exc}")
+        if is_etf and isinstance(mult, dict):
+            _etf_valuation(mult)
         _agg(errors, notes, "valuation", mult)
     pkg["valuation"] = mult
 
     # -- DCF + frozen scenarios -------------------------------------------------#
     dcf = None
     scen = None
-    if active("dcf"):
+    if skip_for_etf("dcf", "no company free cash flow to discount"):
+        pass
+    elif active("dcf"):
         try:
             dcf = valuation.dcf(sym, assumptions=dcf_assumptions, fetch=fetch)
         except Exception as exc:  # noqa: BLE001
@@ -197,9 +212,8 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
     # -- historical valuation (monthly pe/ps/pb, SEC filed-date gated) ---------#
     historical = None
     if active("historical"):
-        if quote_type == "etf":
-            notes.append("historical: skipped for ETF — corporate pe/ps/pb "
-                         "history not applicable (contract §1.1)")
+        if skip_for_etf("historical", "no corporate P/E, P/S or P/B history"):
+            pass
         else:
             try:
                 historical = valuation.historical_valuation(
@@ -212,7 +226,10 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
 
     # -- SEC intelligence (risk diff only with "sec-deep") ---------------------- #
     sec_block = None
-    if active("sec"):
+    if skip_for_etf("sec", "no company filings, insider trades or "
+                    "dilution for a fund in SEC EDGAR's company index"):
+        pass
+    elif active("sec"):
         deep = wanted is None or "sec-deep" in wanted
         sec_block = {"symbol": sym, "as_of": as_of}
         parts = [
@@ -244,9 +261,8 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
     # is unavailable for ETFs; the budget rule still applies).
     earnings = None
     if active("earnings"):
-        if quote_type == "etf":
-            notes.append("earnings: skipped for ETF — earnings calendar and "
-                         "surprises unavailable (contract §1.1 budget rule)")
+        if skip_for_etf("earnings", "funds report no earnings or surprises"):
+            pass
         else:
             try:
                 earnings = earnings_div.earnings_intelligence(sym, fetch=fetch)
@@ -295,6 +311,31 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
     pkg["errors"] = errors
     pkg["notes"] = notes
     return pkg
+
+
+#: Package sections that describe a company, not a fund.
+ETF_NOT_APPLICABLE = ("statements", "health", "dcf", "historical", "sec",
+                      "earnings")
+
+#: Company multiples with no meaning for a fund (Yahoo has no fund-level
+#: sales, book, EBITDA, EV or FCF; its trailingPE for an ETF is the
+#: holdings' weighted P/E).
+_ETF_NA_MULTIPLES = ("forward_pe", "ps", "pb", "ev_ebitda", "ev_revenue",
+                     "fcf_yield", "peg")
+
+
+def _etf_valuation(mult: dict) -> None:
+    """ETF multiples: keep spot + holdings P/E; drop per-metric "unavailable"
+    notes for company-only multiples in favour of one note."""
+    mult["pe_basis"] = "holdings"
+    if mult.get("pe") is not None:
+        mult.setdefault("sources", {})["pe"] = "yahoo:info trailingPE (fund holdings)"
+    mult["notes"] = [n for n in (mult.get("notes") or [])
+                     if not str(n).split(":", 1)[0] in _ETF_NA_MULTIPLES]
+    mult["notes"].append(
+        "ETF: P/E is the holdings' P/E; company multiples (forward P/E, "
+        "P/S, P/B, EV/EBITDA, EV/revenue, FCF yield, PEG) not applicable")
+    mult["not_applicable"] = list(_ETF_NA_MULTIPLES)
 
 
 def _latest(mapping):

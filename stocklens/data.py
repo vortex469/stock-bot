@@ -31,12 +31,15 @@ def _utcnow() -> str:
 # Yahoo Finance (yfinance)
 # --------------------------------------------------------------------------- #
 def fetch_history(
-    symbol: str, timeframe: str = "1d", period: str | None = None
+    symbol: str, timeframe: str = "1d", period: str | None = None,
+    auto_adjust: bool = True,
 ) -> dict:
     """Fetch OHLCV history. Returns {"df", "meta", "source", "fetched_at_utc"}.
 
     df columns: open, high, low, close, volume (DatetimeIndex, auto-adjusted).
     `period` overrides the default max lookback for the timeframe.
+    ``auto_adjust=False`` gives closes adjusted for splits only, not for
+    dividends (needed wherever distributions are added back separately).
     Raises DataError if the symbol cannot be fetched at all.
     """
     import yfinance as yf
@@ -50,7 +53,7 @@ def fetch_history(
     period = period or default_period
 
     ticker = yf.Ticker(symbol.upper())
-    df = ticker.history(interval=interval, period=period, auto_adjust=True)
+    df = ticker.history(interval=interval, period=period, auto_adjust=auto_adjust)
     if df is None or df.empty:
         raise DataError(
             f"No data returned for '{symbol}' at interval '{interval}' "

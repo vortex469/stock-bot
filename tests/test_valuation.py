@@ -273,7 +273,7 @@ class TestDcf:
         assert out["per_share"] is None
         assert out["equity_value"] is None
         assert out["enterprise_value"] is None
-        assert any("base_fcf" in n for n in out["notes"])
+        assert any("free cash flow unavailable" in n for n in out["notes"])
 
     def test_missing_shares_equity_still_returned(self):
         # Balance sheet without share rows and info without implied shares.
@@ -388,7 +388,7 @@ class TestScenarios:
         out = V.scenarios("TEST", fetch=_fetch({"info": {}, "statements": {}}))
         for name in ("bullish", "neutral", "bearish"):
             assert out[name] is None, name
-        assert any("base_fcf" in n for n in out["notes"])
+        assert any("free cash flow unavailable" in n for n in out["notes"])
 
     def test_invalid_symbol(self):
         with pytest.raises(ValueError):
