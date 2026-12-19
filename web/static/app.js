@@ -335,22 +335,38 @@ function initLogin() {
 
 /* ============================== Health =================================== */
 
-async function checkHealth() {
+/* Server status, shown in the sidebar (desktop) and as a labelled chip in
+   the header (mobile): green "Online" = the StockLens server answered;
+   red "Offline" = it did not (data on screen may be stale); grey
+   "Sign in" = the server is up but the session expired. */
+const HEALTH_STATES = {
+  ok: { cls: 'ok', short: 'Online', help: 'Server online: the StockLens server is answering.' },
+  bad: { cls: 'bad', short: 'Offline', help: 'Server offline: the StockLens server is not answering; figures on screen may be stale.' },
+  auth: { cls: '', short: 'Sign in', help: 'Server online, but you need to sign in again.' },
+};
+
+function setHealth(state, detail) {
+  const st = HEALTH_STATES[state];
   const dot = $('#health-dot');
-  const dotM = $('#health-dot-m');
   const txt = $('#health-text');
-  const txtM = $('#health-text-m');
+  if (dot) dot.className = 'health-dot ' + st.cls;
+  if (txt) txt.textContent = state === 'ok' ? detail : st.short.toLowerCase();
+  const chip = $('#health-chip-m');
+  if (chip) {
+    chip.className = 'health-chip ' + st.cls;
+    chip.title = st.help + (detail ? ' (' + detail + ')' : '');
+    chip.setAttribute('aria-label', st.help);
+    const t = chip.querySelector('.health-chip-text');
+    if (t) t.textContent = st.short;
+  }
+}
+
+async function checkHealth() {
   try {
     const h = await api('/health');
-    const label = 'v' + (h.version || '?') + (h.time_utc ? ' · ' + fmtUtc(h.time_utc) : '');
-    dot.className = 'health-dot ok';
-    txt.textContent = label;
-    if (dotM) { dotM.className = 'health-dot ok'; txtM.textContent = 'v' + (h.version || '?'); }
+    setHealth('ok', 'v' + (h.version || '?') + (h.time_utc ? ' · ' + fmtUtc(h.time_utc) : ''));
   } catch (e) {
-    if (e.auth) { txt.textContent = 'sign in required'; return; }
-    dot.className = 'health-dot bad';
-    txt.textContent = 'offline';
-    if (dotM) { dotM.className = 'health-dot bad'; txtM.textContent = 'offline'; }
+    setHealth(e.auth ? 'auth' : 'bad', '');
   }
 }
 
@@ -374,30 +390,65 @@ const NAV = [
   ['ai', '🤖', 'AI Analyst'],
 ];
 
+/* Mobile bottom bar: these four + "More" (a sheet with everything else).
+   The desktop sidebar keeps the full list. */
+const NAV_PRIMARY = ['market', 'chart', 'company', 'portfolio'];
+
+function navLink(id, ico, label, extraCls) {
+  return el('a', {
+    class: 'nav-item' + (extraCls ? ' ' + extraCls : ''), href: '#/' + id, dataset: { nav: id }, title: label,
+  }, el('span', { class: 'nav-ico' }, ico), el('span', { class: 'nav-label' }, label));
+}
+
+function closeMoreSheet() {
+  const sh = $('#more-sheet');
+  if (sh) sh.remove();
+  const btn = $('#nav-more');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function openMoreSheet() {
+  if ($('#more-sheet')) { closeMoreSheet(); return; }
+  const current = parseRoute().name;
+  const items = NAV.filter(([id]) => !NAV_PRIMARY.includes(id)).map(([id, ico, label]) => {
+    const a = navLink(id, ico, label, 'sheet-item' + (id === current ? ' active' : ''));
+    a.addEventListener('click', closeMoreSheet);
+    return a;
+  });
+  const sheet = el('div', { id: 'more-sheet', class: 'sheet-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'More sections' },
+    el('div', { class: 'sheet' },
+      el('div', { class: 'sheet-head' }, el('span', {}, 'More'),
+        el('button', { class: 'btn btn-sm', type: 'button', onclick: closeMoreSheet, 'aria-label': 'Close' }, '✕')),
+      el('nav', { class: 'sheet-grid' }, ...items)));
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) closeMoreSheet(); });
+  document.body.appendChild(sheet);
+  const btn = $('#nav-more');
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+}
+
 function buildNav() {
   for (const [id, ico, label] of NAV) {
-    const mk = (container, cls) => el('a', {
-      class: 'nav-item ' + (cls || ''), href: '#/' + id, dataset: { nav: id },
-      title: label,
-    }, el('span', { class: 'nav-ico' }, ico), el('span', {}, label));
-    $('#nav-desktop').appendChild(mk(null));
-    $('#nav-mobile').appendChild(mk(null));
+    $('#nav-desktop').appendChild(navLink(id, ico, label));
+    if (NAV_PRIMARY.includes(id)) $('#nav-mobile').appendChild(navLink(id, ico, label));
   }
-  // mobile health mirror in topbar
-  $('#topbar-meta').appendChild(
-    el('span', { id: 'health-dot-m', class: 'health-dot', title: 'Backend health' }),
-    el('span', { id: 'health-text-m' }, ''));
+  $('#nav-mobile').appendChild(el('button', {
+    id: 'nav-more', class: 'nav-item', type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
+    title: 'More sections', onclick: openMoreSheet,
+  }, el('span', { class: 'nav-ico' }, '☰'), el('span', { class: 'nav-label' }, 'More')));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMoreSheet(); });
+  // mobile: labelled server-status chip in the header (desktop: sidebar box)
+  $('#topbar-meta').appendChild(el('span', { id: 'health-chip-m', class: 'health-chip', role: 'status', title: 'Checking server…' },
+    el('span', { class: 'health-dot' }), el('span', { class: 'health-chip-text' }, '…')));
 }
 
 function setActiveNav(name) {
-  document.querySelectorAll('.nav-item').forEach((a) => {
-    const on = a.dataset.nav === name;
-    a.classList.toggle('active', on);
-    if (on && a.parentElement && a.parentElement.id === 'nav-mobile') {
-      const nav = a.parentElement;
-      nav.scrollTo({ left: a.offsetLeft - nav.clientWidth / 2 + a.offsetWidth / 2, behavior: 'smooth' });
-    }
+  document.querySelectorAll('#nav-desktop .nav-item, #nav-mobile .nav-item').forEach((a) => {
+    a.classList.toggle('active', a.dataset.nav === name);
   });
+  // "More" is highlighted while a section from its sheet is open
+  const more = $('#nav-more');
+  if (more) more.classList.toggle('active', !NAV_PRIMARY.includes(name) && NAV.some(([id]) => id === name));
+  closeMoreSheet();
 }
 
 function parseRoute() {

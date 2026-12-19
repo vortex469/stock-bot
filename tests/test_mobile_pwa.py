@@ -59,7 +59,7 @@ def test_landscape_phone_keeps_mobile_layout_and_full_width_tables():
     css = _css()
     # every desktop switch also needs height, so 915×412 stays mobile
     assert "@media (min-width: 900px) {" not in css
-    assert css.count("@media (min-width: 900px) and (min-height: 501px) {") == 2
+    assert css.count("@media (min-width: 900px) and (min-height: 501px) {") >= 2
     land = css[css.index("@media (orientation: landscape) and (max-height: 500px) {"):]
     land = land[:land.index("\n}\n")]
     assert ".table-wrap { max-height: none; }" in land
@@ -154,3 +154,91 @@ function ev(url, mode, method) {
     assert out["api"] and out["post"] and out["other"]          # not intercepted
     assert out["net_first"] == "net:https://h/static/app.js"    # network used when up
     assert out["offline_fallback"] == "cached:https://h/static/app.js"
+
+
+_DOM = r"""
+function mk(tag){ const n={nodeType:1,tag,children:[],attrs:{},_l:{},className:'',textContent:'',title:'',dataset:{},
+  classList:{_s:new Set(),toggle(c,on){ if(on===undefined) on=!this._s.has(c); on?this._s.add(c):this._s.delete(c);},contains(c){return this._s.has(c);}},
+  appendChild(c){this.children.push(c);c.parentElement=this;return c;}, setAttribute(k,v){this.attrs[k]=v;},
+  addEventListener(e,f){this._l[e]=f;}, remove(){ const p=this.parentElement; if(p) p.children=p.children.filter(x=>x!==this); },
+  querySelector(sel){ return find(this, sel); } };
+  Object.defineProperty(n,'id',{get(){return this.attrs.id;}}); return n; }
+function find(root, sel){ const want = sel.startsWith('#') ? (n)=>n.attrs&&n.attrs.id===sel.slice(1) : (n)=>(' '+n.className+' ').includes(' '+sel.slice(1)+' ');
+  const st=[root]; while(st.length){ const n=st.shift(); if(n!==root && n.attrs && want(n)) return n; (n.children||[]).forEach(c=>st.push(c)); } return null; }
+const body = mk('body'); const ids = {};
+['nav-desktop','nav-mobile','topbar-meta','health-dot','health-text'].forEach((i)=>{ ids[i]=mk('div'); ids[i].attrs.id=i; body.appendChild(ids[i]); });
+var document = { createElement: mk, createTextNode: (t)=>({nodeType:3,text:t}), body,
+  addEventListener(){}, querySelectorAll(sel){ const out=[]; const st=[body]; while(st.length){ const n=st.shift(); if(n.className&&n.className.split(' ').includes('nav-item')&&n.parentElement&&['nav-desktop','nav-mobile'].includes(n.parentElement.attrs.id)) out.push(n); (n.children||[]).forEach(c=>st.push(c)); } return out; } };
+const $ = (sel) => find(body, sel);
+var location = { hash: '#/market' };
+var VIEWS = {};
+function fmtUtc(s){ return s; }
+"""
+
+
+def _run_js(tmp_path, names, body):
+    js = (STATIC / "app.js").read_text()
+    parts = []
+    for n in names:
+        if n.startswith("const "):
+            i = js.index(n)
+            parts.append(js[i:js.index("];\n", i) + 3] if n.endswith("[") or "= [" in n
+                         else js[i:js.index("};\n", i) + 3])
+        else:
+            i = js.index(f"function {n}(") if f"async function {n}(" not in js else js.index(f"async function {n}(")
+            parts.append(js[i:js.index("\n}\n", i) + 3])
+    script = tmp_path / "t.js"
+    script.write_text(_DOM + "\n".join(parts) + body)
+    res = subprocess.run([_node(), str(script)], capture_output=True, text=True, check=True)
+    return json.loads(res.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_mobile_nav_four_primary_plus_more_sheet(tmp_path):
+    out = _run_js(tmp_path, ["el", "const NAV = [", "const NAV_PRIMARY = [", "navLink", "parseRoute",
+                             "closeMoreSheet", "openMoreSheet", "buildNav", "setActiveNav"], r"""
+buildNav();
+const mob = ids['nav-mobile'].children.map((a) => a.dataset.nav || a.attrs.id);
+const desk = ids['nav-desktop'].children.length;
+openMoreSheet();
+const sheet = $('#more-sheet');
+const sheetItems = []; (function w(n){ if(n.dataset && n.dataset.nav) sheetItems.push(n.dataset.nav); (n.children||[]).forEach(w); })(sheet);
+setActiveNav('alerts');
+const moreActive = $('#nav-more').classList.contains('active');
+const sheetClosed = $('#more-sheet') === null;
+setActiveNav('chart');
+console.log(JSON.stringify({ mob, desk, sheetItems, moreActive, sheetClosed,
+  moreAfterPrimary: $('#nav-more').classList.contains('active') }));
+""")
+    assert out["mob"] == ["market", "chart", "portfolio", "company", "nav-more"]   # sidebar order
+    assert out["desk"] == 13                                   # sidebar keeps everything
+    assert len(out["sheetItems"]) == 9 and "dividends" in out["sheetItems"]
+    assert not set(out["sheetItems"]) & {"market", "chart", "company", "portfolio"}
+    assert out["moreActive"] and out["sheetClosed"] and not out["moreAfterPrimary"]
+
+
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_header_status_chip_is_labelled_and_green_when_healthy(tmp_path):
+    """Regression: the header dot was red while the server was fine
+    (appendChild(dot, label) dropped the label; the success path then threw
+    and fell into the error branch)."""
+    out = _run_js(tmp_path, ["el", "const NAV = [", "const NAV_PRIMARY = [", "navLink", "parseRoute",
+                             "closeMoreSheet", "openMoreSheet", "buildNav", "const HEALTH_STATES = {",
+                             "setHealth", "checkHealth"], r"""
+buildNav();
+const res = {};
+let mode = 'ok';
+var api = async () => { if (mode === 'ok') return { version: '0.5.0' };
+  const e = new Error('x'); if (mode === 'auth') e.auth = true; throw e; };
+(async () => {
+  for (const m of ['ok', 'bad', 'auth']) {
+    mode = m; await checkHealth();
+    const chip = $('#health-chip-m');
+    res[m] = [chip.className, chip.querySelector('.health-chip-text').textContent, chip.attrs['aria-label']];
+  }
+  console.log(JSON.stringify(res));
+})();
+""")
+    assert out["ok"][:2] == ["health-chip ok", "Online"]
+    assert out["bad"][:2] == ["health-chip bad", "Offline"] and "not answering" in out["bad"][2]
+    assert out["auth"][:2] == ["health-chip ", "Sign in"]

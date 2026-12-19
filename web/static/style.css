@@ -161,13 +161,12 @@ a:hover { text-decoration: underline; }
   padding: 0 var(--sa-right) var(--sa-bottom) var(--sa-left);
   background: var(--bg-elev);
   border-top: 1px solid var(--border);
-  display: flex;
-  overflow-x: auto;
-  overflow-y: hidden;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
+  /* 4 primary sections + More: equal columns, never scrolls or truncates */
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-#nav-mobile::-webkit-scrollbar { display: none; }
+#nav-mobile .nav-item { min-width: 0; padding: 6px 2px; }
+#nav-mobile .nav-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .nav-item {
   flex: 0 0 auto;
@@ -1092,4 +1091,46 @@ details.collapse[open] > summary { color: var(--text); }
   .co-row-label { max-width: 240px; }
   .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+
+/* ---------- "More" sheet (mobile) ---------- */
+.sheet-backdrop {
+  position: fixed; inset: 0; z-index: 60;
+  background: rgba(6, 8, 12, 0.6);
+  display: flex; align-items: flex-end;
+}
+.sheet {
+  width: 100%;
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border);
+  border-radius: 14px 14px 0 0;
+  padding: 10px calc(12px + var(--sa-right)) calc(var(--tabbar-h) + var(--sa-bottom) + 10px) calc(12px + var(--sa-left));
+  max-height: 80vh; overflow-y: auto;
+}
+.sheet-head { display: flex; align-items: center; justify-content: space-between;
+  font-weight: 650; color: var(--text-dim); padding: 2px 4px 8px; }
+.sheet-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .sheet-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+.sheet-grid .nav-item {
+  min-width: 0; min-height: 64px; border-radius: var(--radius-sm);
+  background: var(--bg-card); font-size: 12px; text-align: center;
+}
+.sheet-grid .nav-item.active { color: var(--accent); background: rgba(77, 163, 255, 0.10); }
+
+/* ---------- server status chip (mobile header) ---------- */
+.health-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--border); font-size: 12px; color: var(--text-dim);
+}
+.health-chip.ok { color: var(--green); border-color: rgba(52, 211, 153, 0.35); }
+.health-chip.ok .health-dot { background: var(--green); }
+.health-chip.bad { color: var(--red); border-color: rgba(248, 113, 113, 0.45); }
+.health-chip.bad .health-dot { background: var(--red); }
+@media (min-width: 900px) and (min-height: 501px) {
+  .health-chip { display: none; }          /* desktop: the sidebar shows status */
+  .sheet-backdrop { display: none; }
 }

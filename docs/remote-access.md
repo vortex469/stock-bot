@@ -82,6 +82,11 @@ The layout is responsive and targets 390×844, Galaxy Note 412×915
   real device in Samsung Internet; if it still recolours, check that the
   browser's "Dark mode for websites" is not forced on for this site.
 - Touch screens: tap targets ≥ 44 px, inputs 16 px (no zoom on focus).
+- Bottom bar: Market, Chart, Portfolio, Company and **More** (a sheet with
+  the other sections; "More" is highlighted while one of them is open).
+- Header chip = server status: green **Online** (the StockLens server
+  answers), red **Offline** (it does not; figures on screen may be stale),
+  grey **Sign in** (session expired). Tap/hover for the explanation.
 - Landscape phones keep the mobile layout (the sidebar needs ≥ 900 px wide
   AND ≥ 501 px tall), so tables use the full width.
 
