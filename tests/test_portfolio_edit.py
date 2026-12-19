@@ -34,7 +34,7 @@ def test_schema_additive_and_versioned(tmp_path):
               VALUES ('XYZ','BUY',10,1000,10000,1.05,'2026-01-15');""")
     db = PortfolioDB(str(path))
     with sqlite3.connect(path) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 1
+        assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 2
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert "transaction_audit" in tables
         assert c.execute("SELECT count(*) FROM transactions").fetchone()[0] == 1

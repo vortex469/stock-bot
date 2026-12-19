@@ -74,29 +74,51 @@ CREATE TABLE IF NOT EXISTS distributions (
                      CHECK (dist_type IN ('dividend','return_of_capital','unknown')),
     source           TEXT DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS transaction_audit (
+CREATE TABLE IF NOT EXISTS import_batches (
+    batch_id     TEXT PRIMARY KEY,
+    created_at   TEXT NOT NULL,
+    format       TEXT NOT NULL,
+    rows_added   INTEGER NOT NULL,
+    rows_skipped INTEGER NOT NULL,
+    source       TEXT NOT NULL DEFAULT '',
+    undone_at    TEXT
+);
+"""
+
+# transaction_audit, v2 definition. v1 lacked 'INSERT', batch_id, and
+# required before_json; init_schema rebuilds a v1 table into this one.
+_AUDIT_TABLE = """
+CREATE TABLE {name} (
     audit_id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     tx_id                    INTEGER NOT NULL,
-    action                   TEXT NOT NULL CHECK (action IN ('UPDATE','DELETE','UNDO')),
+    action                   TEXT NOT NULL CHECK (action IN ('INSERT','UPDATE','DELETE','UNDO')),
     changed_at               TEXT NOT NULL,
-    before_json              TEXT NOT NULL,
+    before_json              TEXT,
     after_json               TEXT,
     linked_distribution_json TEXT,
     source                   TEXT NOT NULL DEFAULT '',
-    undone_by                INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_transaction_audit_tx ON transaction_audit (tx_id);
-"""
+    undone_by                INTEGER,
+    batch_id                 TEXT
+)"""
+_AUDIT_COLUMNS_V1 = ("audit_id, tx_id, action, changed_at, before_json, after_json, "
+                     "linked_distribution_json, source, undone_by")
 
-#: PRAGMA user_version after init_schema. 1 = transaction_audit added
-#: (2026-12-19); additive only — transactions/distributions unchanged.
-SCHEMA_VERSION = 1
+#: PRAGMA user_version after init_schema.
+#: 1 = transaction_audit added (2026-12-19).
+#: 2 = audit records imports (action INSERT + batch_id) and import_batches
+#:     (2026-12-19). transactions/distributions are never altered.
+SCHEMA_VERSION = 2
 
 #: Fields an edit may change. DIVIDEND rows: date and note only (the cash
 #: amount follows from per-share x shares held; to change it, delete and
 #: record the dividend again).
 EDITABLE_FIELDS = ("date", "symbol", "tx_type", "quantity", "price", "fees", "note")
 DIVIDEND_EDITABLE_FIELDS = ("date", "note")
+
+
+def _utc_now() -> str:
+    from datetime import timezone
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 class TransactionNotFound(LookupError):
@@ -157,6 +179,7 @@ class PortfolioDB:
         from .config import PORTFOLIO_DB
 
         self.path = str(path or PORTFOLIO_DB)
+        self._shared, self._sp_depth = None, 0
         self.init_schema()
 
     # ------------------------------------------------------------------ #
@@ -164,6 +187,23 @@ class PortfolioDB:
     # ------------------------------------------------------------------ #
     @contextmanager
     def _connect(self):
+        shared = getattr(self, "_shared", None)
+        if shared is not None:
+            # inside run_import: one connection, one outer transaction; each
+            # nested call is a savepoint so a failed row leaves no trace
+            name = f"sp{id(shared)}_{self._sp_depth}"
+            self._sp_depth += 1
+            shared.execute(f"SAVEPOINT {name}")
+            try:
+                yield shared
+                shared.execute(f"RELEASE {name}")
+            except BaseException:
+                shared.execute(f"ROLLBACK TO {name}")
+                shared.execute(f"RELEASE {name}")
+                raise
+            finally:
+                self._sp_depth -= 1
+            return
         conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
         try:
@@ -176,12 +216,39 @@ class PortfolioDB:
             conn.close()
 
     def init_schema(self) -> None:
-        """Create tables if they do not exist and stamp the schema version.
-        Idempotent; never alters existing tables."""
+        """Create tables if they do not exist, migrate the audit table to v2
+        and stamp the schema version. Idempotent. transactions and
+        distributions are never altered; a v1 transaction_audit is rebuilt
+        (rows and ids kept) in one transaction."""
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+        conn = sqlite3.connect(self.path, isolation_level=None)
+        try:
+            row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' "
+                               "AND name='transaction_audit'").fetchone()
+            if row is None or "'INSERT'" not in row[0]:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    if row is None:
+                        conn.execute(_AUDIT_TABLE.format(name="transaction_audit"))
+                    else:
+                        conn.execute(_AUDIT_TABLE.format(name="transaction_audit_v2"))
+                        conn.execute(f"INSERT INTO transaction_audit_v2 ({_AUDIT_COLUMNS_V1}) "
+                                     f"SELECT {_AUDIT_COLUMNS_V1} FROM transaction_audit")
+                        conn.execute("DROP TABLE transaction_audit")
+                        conn.execute("ALTER TABLE transaction_audit_v2 RENAME TO transaction_audit")
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_transaction_audit_tx "
+                         "ON transaction_audit (tx_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_transaction_audit_batch "
+                         "ON transaction_audit (batch_id)")
             if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        finally:
+            conn.close()
 
     # ------------------------------------------------------------------ #
     # writes
@@ -360,105 +427,37 @@ class PortfolioDB:
     CSV_COLUMNS = ("date", "symbol", "tx_type", "quantity", "price",
                    "amount", "fees", "note", "dist_type")
 
-    def import_csv(self, path) -> dict:
-        """Import transactions/dividends from a CSV file. Deterministic, per-row.
+    def import_csv(self, path, opening_date=None, source="cli") -> dict:
+        """Import a CSV file in one audited batch (undo with undo_import).
 
-        Schema (header required): ``date,symbol,tx_type,quantity,price,amount,fees,note,dist_type``
-          BUY/SELL   quantity > 0 and price >= 0 required (fractional allowed)
-          SPLIT      quantity = split ratio (> 0)
-          DIVIDEND   price > 0 = amount PER SHARE (routed through
-                     record_dividend: distributions row + matching DIVIDEND
-                     transaction; deduped on (symbol, ex_date, per-share)).
-                     The ``amount``/``fees`` columns are not used for DIVIDEND
-                     rows — total cash is derived by the ledger from shares
-                     held at the ex-date, never stored as per-share.
-        Rows are applied in date order (stable within a date) so SELL/oversell
-        validation sees a consistent ledger. Invalid rows are collected in
-        ``errors`` and never abort the import.
-        Returns {"ok", "imported", "skipped", "errors": [{"row", "error"}]}.
+        Formats are detected (stocklens.portfolio_import): StockLens CSV
+        (``date,symbol,tx_type,quantity,price,amount,fees,note,dist_type``),
+        Schwab Positions (needs ``opening_date``) and Schwab Transactions.
+        Rows apply in date order; a bad row is reported and never aborts the
+        others. Returns {"ok", "imported", "skipped", "errors": [{"row",
+        "error"}], "rows", "unmapped", "format", "batch_id"}.
         """
-        import csv
         from pathlib import Path
+
+        from . import portfolio_import as pim
 
         p = Path(path)
         if not p.exists():
             raise FileNotFoundError(f"CSV not found: {p}")
-
-        rows: list[dict] = []
-        with p.open(newline="", encoding="utf-8-sig") as fh:
-            reader = csv.DictReader(fh)
-            fields = [(f or "").strip().lower() for f in (reader.fieldnames or [])]
-            missing = [c for c in ("date", "symbol", "tx_type") if c not in fields]
-            if missing:
-                raise ValueError(
-                    f"CSV missing required column(s): {missing}; "
-                    f"expected header: {','.join(self.CSV_COLUMNS)}"
-                )
-            for i, raw in enumerate(reader, start=2):  # line 1 is the header
-                row = {(k or "").strip().lower(): (v or "").strip()
-                       for k, v in raw.items() if k}
-                row["_line"] = i
-                rows.append(row)
-
-        if not rows:
-            return {"ok": False, "imported": 0, "skipped": 0,
+        planned = pim.plan(p.read_bytes(), opening_date=opening_date)
+        if planned["needs_opening_date"]:
+            raise ValueError("a Schwab Positions export needs an opening date "
+                             f"(the export is as of {planned['as_of'] or 'unknown'})")
+        if not planned["ops"]:
+            return {"ok": False, "imported": 0, "skipped": 0, "rows": [], "unmapped": [],
+                    "format": planned["format"], "batch_id": None,
                     "errors": [{"row": 0, "error": "CSV contains no data rows"}]}
-
-        rows.sort(key=lambda r: (r.get("date") or "", r["_line"]))
-
-        imported = skipped = 0
-        errors: list[dict] = []
-        for row in rows:
-            line = row.pop("_line")
-            try:
-                sym = row.get("symbol", "")
-                ttype = (row.get("tx_type") or "").upper()
-                date = _iso_date(row.get("date"), "date")
-                if not sym:
-                    raise ValueError("missing symbol")
-
-                if ttype in ("BUY", "SELL"):
-                    qty = _num(row.get("quantity"), "quantity")
-                    price = _num(row.get("price"), "price")
-                    if qty <= 0:
-                        raise ValueError(f"{ttype} requires quantity > 0")
-                    if price < 0:
-                        raise ValueError(f"{ttype} requires price >= 0")
-                    fees = _num(row.get("fees") or 0, "fees")
-                    self.add_transaction(sym, ttype, quantity=qty, price=price,
-                                         date=date, fees=fees, note=row.get("note", ""))
-                    imported += 1
-
-                elif ttype == "SPLIT":
-                    ratio = _num(row.get("quantity"), "quantity")
-                    if ratio <= 0:
-                        raise ValueError("SPLIT requires quantity = ratio > 0")
-                    self.apply_split(sym, ratio, date)
-                    imported += 1
-
-                elif ttype == "DIVIDEND":
-                    per_share = _num(row.get("price") or 0, "price")
-                    if per_share <= 0:
-                        raise ValueError("DIVIDEND requires price = amount per share > 0")
-                    dist_type = (row.get("dist_type") or "dividend").lower()
-                    if dist_type not in ("dividend", "return_of_capital"):
-                        raise ValueError(
-                            f"dist_type must be dividend|return_of_capital, got {dist_type!r}")
-                    source = row.get("note", "")
-                    if self.record_dividend(sym, date, per_share,
-                                            dist_type=dist_type, source=source) is None:
-                        skipped += 1
-                    else:
-                        imported += 1
-
-                else:
-                    raise ValueError(
-                        f"unknown tx_type {ttype!r} (use BUY|SELL|SPLIT|DIVIDEND)")
-            except Exception as exc:  # noqa: BLE001 — per-row isolation
-                errors.append({"row": line, "error": f"{type(exc).__name__}: {exc}"})
-
-        return {"ok": imported > 0, "imported": imported,
-                "skipped": skipped, "errors": errors}
+        res = self.run_import(planned["ops"], commit=True, fmt=planned["format"], source=source)
+        return {"ok": res["added"] > 0, "imported": res["added"], "skipped": res["skipped"],
+                "errors": [{"row": r["line"], "error": r["reason"]}
+                           for r in res["rows"] if r["status"] == "error"],
+                "rows": res["rows"], "unmapped": planned["unmapped"],
+                "format": planned["format"], "batch_id": res["batch_id"]}
 
     def apply_split(self, symbol, ratio, date) -> int:
         """Record a stock split as a SPLIT transaction; returns the row id.
@@ -800,6 +799,9 @@ class PortfolioDB:
             if entry["undone_by"] is not None:
                 raise LedgerConflict(f"audit entry {audit_id} was already undone "
                                      f"(by entry {entry['undone_by']})")
+            if entry["action"] == "INSERT":
+                new_id = self._undo_insert(conn, entry, source)
+                return {"transaction": None, "removed": entry["after"], "audit_id": new_id}
             prev, linked = entry["before"], entry["linked_distribution"]
             tx_id = entry["tx_id"]
             current = conn.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone()
@@ -965,8 +967,220 @@ class PortfolioDB:
             "audit_id": row["audit_id"], "tx_id": row["tx_id"], "action": row["action"],
             "changed_at": row["changed_at"], "source": row["source"],
             "undone_by": row["undone_by"],
+            "batch_id": row.get("batch_id"),
             "before": json.loads(row["before_json"]) if row["before_json"] else None,
             "after": json.loads(row["after_json"]) if row["after_json"] else None,
             "linked_distribution": (json.loads(row["linked_distribution_json"])
                                     if row["linked_distribution_json"] else None),
         }
+
+    # ------------------------------------------------------------------ #
+    # imports: one batch, previewed by a rolled-back dry run, audited
+    # ------------------------------------------------------------------ #
+    def run_import(self, ops: list, *, commit: bool, fmt: str, source: str = "",
+                   expect_digest: str | None = None) -> dict:
+        """Apply planned import operations (see stocklens.portfolio_import) in
+        ONE SQLite transaction, each row in its own savepoint.
+
+        commit=False is the preview: everything runs, then rolls back, so the
+        result is exactly what Confirm would write. commit=True writes,
+        audits every new transaction as INSERT under one batch_id and records
+        the batch in import_batches. When ``expect_digest`` is given and the
+        outcome differs from the previewed one (the portfolio changed in
+        between), nothing is written and LedgerConflict is raised.
+
+        Returns {"rows": [...], "added", "skipped", "errors", "digest",
+        "batch_id" (None unless written)}."""
+        import hashlib
+        import json
+        import uuid
+
+        conn = sqlite3.connect(self.path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        self._shared, self._sp_depth = conn, 0
+        rows = []
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            max_tx = conn.execute("SELECT COALESCE(MAX(id), 0) FROM transactions").fetchone()[0]
+            for op in ops:
+                rows.append(self._apply_op(op))
+            # cash dividends: per-share from shares held that day AS THE
+            # LEDGER COUNTS THEM (same-day trades before distributions), so
+            # recorded income equals the broker's cash exactly
+            for op, row in zip(ops, rows):
+                if row["status"] == "add" and op.get("_dist_id"):
+                    held = self._shares_on(conn, _symbol(op["symbol"]), _iso_date(op["date"]))
+                    if held > _EPS:
+                        conn.execute("UPDATE distributions SET amount_per_share=? WHERE id=?",
+                                     (float(op["cash"]) / held, op["_dist_id"]))
+                        row["price"] = float(op["cash"]) / held
+            added = sum(r["status"] == "add" for r in rows)
+            skipped = sum(r["status"] == "skip" for r in rows)
+            errors = sum(r["status"] == "error" for r in rows)
+            digest = hashlib.sha256(json.dumps(
+                [[r.get("line"), r["status"], r.get("symbol"), r.get("tx_type"), r.get("quantity"),
+                  r.get("price"), r.get("cash"), r.get("date")] for r in rows],
+                sort_keys=True, default=str).encode()).hexdigest()[:32]
+            batch_id = None
+            if commit:
+                if expect_digest is not None and expect_digest != digest:
+                    raise LedgerConflict("the portfolio or the file changed since the preview; "
+                                         "preview again before confirming")
+                if added:
+                    batch_id = uuid.uuid4().hex[:12]
+                    new = [dict(r) for r in conn.execute(
+                        "SELECT * FROM transactions WHERE id > ? ORDER BY id", (max_tx,))]
+                    for tx in new:
+                        linked = (self._linked_distribution(conn, tx)
+                                  if tx["tx_type"] == "DIVIDEND" else None)
+                        aid = self._audit(conn, tx["id"], "INSERT", None, tx, linked, source)
+                        conn.execute("UPDATE transaction_audit SET batch_id=? WHERE audit_id=?",
+                                     (batch_id, aid))
+                    conn.execute(
+                        "INSERT INTO import_batches (batch_id, created_at, format, rows_added, "
+                        "rows_skipped, source) VALUES (?,?,?,?,?,?)",
+                        (batch_id, _utc_now(), fmt, added, skipped + errors, str(source or "")))
+                conn.execute("COMMIT")
+            else:
+                conn.execute("ROLLBACK")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            self._shared = None
+            conn.close()
+        return {"rows": rows, "added": added, "skipped": skipped, "errors": errors,
+                "digest": digest, "batch_id": batch_id}
+
+    def _apply_op(self, op: dict) -> dict:
+        """One planned row -> {"status": add|skip|error, "reason", ...}."""
+        out = {k: op.get(k) for k in ("line", "source_action", "symbol", "tx_type", "quantity",
+                                      "price", "fees", "cash", "date", "note", "dist_type")}
+        if op.get("skip"):
+            out.update(status="skip", reason=op["skip"])
+            return out
+        if op.get("error"):
+            out.update(status="error", reason=op["error"])
+            return out
+        try:
+            kind = op["kind"]
+            if kind == "trade":
+                if op.get("held_check"):
+                    held = self._held_shares(_symbol(op["symbol"]))
+                    if held > _EPS:
+                        out.update(status="skip", reason=(
+                            f"already held ({held:g} shares): an opening balance would "
+                            "double-count"))
+                        return out
+                if op.get("dedupe") and self._trade_exists(op):
+                    out.update(status="skip", reason="already in portfolio (same date, type, "
+                                                     "quantity and price)")
+                    return out
+                self.add_transaction(op["symbol"], op["tx_type"], quantity=op["quantity"],
+                                     price=op["price"], date=op["date"], fees=op.get("fees") or 0.0,
+                                     note=op.get("note") or "")
+            elif kind == "split":
+                self.apply_split(op["symbol"], op["quantity"], op["date"])
+            elif kind == "dividend_per_share":
+                if self.record_dividend(op["symbol"], op["date"], op["per_share"],
+                                        dist_type=op["dist_type"], source=op.get("note") or "") is None:
+                    out.update(status="skip", reason="dividend already recorded")
+                    return out
+            elif kind == "dividend_cash":
+                res = self._record_dividend_cash(op)
+                if res is not None:
+                    out.update(status="skip", reason=res)
+                    return out
+                out["price"] = op.get("per_share")
+            else:
+                raise ValueError(f"unknown operation {kind!r}")
+        except (ValueError, LedgerConflict, TransactionNotFound) as exc:
+            out.update(status="error", reason=str(exc))
+            return out
+        out.update(status="add", reason=op.get("reason") or "")
+        return out
+
+    def _trade_exists(self, op) -> bool:
+        with self._connect() as conn:
+            return conn.execute(
+                "SELECT 1 FROM transactions WHERE symbol=? AND tx_type=? AND date=? "
+                "AND abs(quantity-?) < 1e-9 AND abs(price-?) < 1e-9",
+                (_symbol(op["symbol"]), op["tx_type"], _iso_date(op["date"]),
+                 float(op["quantity"]), float(op["price"]))).fetchone() is not None
+
+    def _record_dividend_cash(self, op):
+        """A broker dividend gives the CASH received, not per-share: derive
+        per-share from shares held on that date, store the exact cash as the
+        DIVIDEND amount. Returns a skip reason or None when written."""
+        sym, d = _symbol(op["symbol"]), _iso_date(op["date"])
+        cash = float(op["cash"])
+        if cash <= 0:
+            raise ValueError("dividend cash must be > 0")
+        with self._connect() as conn:
+            if conn.execute("SELECT 1 FROM distributions WHERE symbol=? AND ex_date=? AND dist_type=?",
+                            (sym, d, op["dist_type"])).fetchone():
+                return "dividend already recorded for this date"
+            held = self._shares_on(conn, sym, d)
+            if held <= _EPS:
+                raise ValueError(f"no {sym} shares held on {d}, so the per-share amount "
+                                 "cannot be derived; import the buys first")
+            per_share = cash / held
+            cur = conn.execute(
+                "INSERT INTO distributions (symbol, ex_date, pay_date, amount_per_share, currency, "
+                "dist_type, source) VALUES (?,?,?,?,?,?,?)",
+                (sym, d, d, per_share, "USD", op["dist_type"], op.get("note") or ""))
+            op["_dist_id"] = cur.lastrowid
+            conn.execute(
+                "INSERT INTO transactions (symbol, tx_type, quantity, price, amount, fees, date, note) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (sym, "DIVIDEND", None, None, cash, 0.0, d, op.get("note") or ""))
+        op["per_share"] = per_share
+        return None
+
+    def import_batches(self, limit=20) -> list:
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM import_batches ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (int(limit),))]
+
+    def undo_import(self, batch_id, source="") -> dict:
+        """Remove every transaction (and linked distribution) an import batch
+        added, as one change. Refused (LedgerConflict, nothing written) if any
+        of them was edited since, or removing them breaks a later transaction.
+        Returns {"batch_id", "removed": n, "audit_ids": [...]}."""
+        with self._connect() as conn:
+            b = conn.execute("SELECT * FROM import_batches WHERE batch_id=?",
+                             (str(batch_id),)).fetchone()
+            if b is None:
+                raise TransactionNotFound(f"no import batch {batch_id}")
+            if b["undone_at"]:
+                raise LedgerConflict(f"import batch {batch_id} was already undone")
+            entries = [self._decode_audit(dict(r)) for r in conn.execute(
+                "SELECT * FROM transaction_audit WHERE batch_id=? AND action='INSERT' "
+                "AND undone_by IS NULL ORDER BY audit_id DESC", (str(batch_id),))]
+            ids = [self._undo_insert(conn, e, source, validate=False) for e in entries]
+            for sym in {e["after"]["symbol"] for e in entries}:
+                self._validate_ledger(conn, sym)
+            conn.execute("UPDATE import_batches SET undone_at=? WHERE batch_id=?",
+                         (_utc_now(), str(batch_id)))
+        return {"batch_id": str(batch_id), "removed": len(ids), "audit_ids": ids}
+
+    def _undo_insert(self, conn, entry, source, validate=True) -> int:
+        tx_id, after, linked = entry["tx_id"], entry["after"], entry["linked_distribution"]
+        cur = conn.execute("SELECT * FROM transactions WHERE id=?", (tx_id,)).fetchone()
+        if cur is None:
+            raise LedgerConflict(f"imported transaction #{tx_id} no longer exists")
+        cur = dict(cur)
+        if not self._same_row(cur, after):
+            raise LedgerConflict(f"imported transaction #{tx_id} was edited since the import; "
+                                 "undo or revert that edit first")
+        conn.execute("DELETE FROM transactions WHERE id=?", (tx_id,))
+        if linked is not None:
+            conn.execute("DELETE FROM distributions WHERE id=?", (linked["id"],))
+        if validate:
+            self._validate_ledger(conn, cur["symbol"])
+        new_id = self._audit(conn, tx_id, "UNDO", cur, None, linked, source)
+        conn.execute("UPDATE transaction_audit SET undone_by=? WHERE audit_id=?",
+                     (new_id, entry["audit_id"]))
+        return new_id

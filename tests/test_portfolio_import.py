@@ -20,7 +20,9 @@ def test_import_buy_sell_dividend_roundtrip(tmp_path):
         "2026-09-12,YMAX,DIVIDEND,,0.35,,,return,return_of_capital\n"  # per-share + ROC
     ))
     res = db.import_csv(csv)
-    assert res == {"ok": True, "imported": 4, "skipped": 0, "errors": []}
+    assert {k: res[k] for k in ("ok", "imported", "skipped", "errors")} == \
+        {"ok": True, "imported": 4, "skipped": 0, "errors": []}
+    assert res["format"] == "stocklens" and res["batch_id"]
 
     pos = db.positions()
     assert pos["SCHD"]["shares"] == pytest.approx(2.5)
@@ -103,8 +105,9 @@ def test_split_row(tmp_path):
 def test_missing_columns_raise(tmp_path):
     db = PortfolioDB(tmp_path / "p.db")
     csv = _write(tmp_path, "symbol,tx_type\nAAA,BUY\n")
-    with pytest.raises(ValueError, match="missing required column"):
+    with pytest.raises(ValueError, match="unrecognised CSV") as exc:
         db.import_csv(csv)
+    assert "date,symbol,tx_type" in str(exc.value) and "Schwab Positions" in str(exc.value)
 
 
 def test_empty_csv_reported(tmp_path):
