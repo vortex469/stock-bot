@@ -159,7 +159,7 @@ COMPANY_RUBRIC = {
         "payout_ratio": {"kind": "piecewise",
                          "points": [(0.0, 50.0), (0.20, 100.0),
                                     (0.70, 100.0), (1.00, 0.0)]},
-        # coverage = TTM FCF / annual dividends: <0.5x uncovered (0),
+        # coverage = TTM FCF / TTM dividends paid (dollars): <0.5x uncovered (0),
         # 1.5x+ fully covered (100).
         "coverage": {"kind": "linear", "lo": 0.5, "hi": 1.5,
                      "better": "high"},

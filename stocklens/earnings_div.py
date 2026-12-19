@@ -51,6 +51,10 @@ shared bundle per symbol into ``fetch`` for the package-wide budget.
 Units (contract §3.5 scorer conventions, frozen):
 * ``yoy_growth`` / ``cagr`` values are PERCENT numbers (12.5 == 12.5%).
 * ``payout_ratio`` and ``coverage`` are NATIVE ratios (0.25 == 25%, 1.5x).
+  ``coverage`` = TTM free cash flow / TTM dividends paid, BOTH IN DOLLARS
+  (same 4 quarters, cash-flow statement); fallback = (TTM FCF / shares
+  outstanding) / trailing-365-day DPS. |coverage| > COVERAGE_SANITY_MAX →
+  None + note (unit-mismatch guard).
 * ``total_return_proxy`` is a FRACTION over the available window
   (0.12 == +12%) — the scorer's rubric bands it at [-0.20, +0.40]; the
   field name deliberately carries no "pct" label.
@@ -91,6 +95,10 @@ _COMPOSITION = {
 }
 
 _EPS_ALIASES = ("Diluted EPS", "Basic EPS")
+#: Cash-flow rows for dividends paid (dollars; Yahoo reports them negative).
+_DIV_PAID_ALIASES = ("Cash Dividends Paid", "Common Stock Dividend Paid")
+#: Coverage outside +/- this many times is treated as a unit error, not data.
+COVERAGE_SANITY_MAX = 100.0
 
 
 # --------------------------------------------------------------------------- #
@@ -98,6 +106,51 @@ _EPS_ALIASES = ("Diluted EPS", "Basic EPS")
 # --------------------------------------------------------------------------- #
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _dividend_coverage(ttm: dict, info: dict, windowed: list, today, notes: list):
+    """TTM FCF / TTM dividends paid — both dollars (see module Units).
+
+    Primary: cash-flow 'dividends paid' over the SAME quarters as the TTM
+    FCF. Fallback: FCF per share (info sharesOutstanding) / trailing-365-day
+    DPS. Never divides dollars by a per-share amount.
+    """
+    ttm_block = ttm.get("ttm") or {}
+    fcf = _num(ttm_block.get("free_cash_flow"))
+    if fcf is None:
+        notes.append("coverage: no TTM free cash flow from provider; None (not zero)")
+        return None
+    cov = src = None
+    periods = list(ttm_block.get("periods_used") or [])
+    cf = _normalize_frame(ttm.get("cash_flow"))
+    row = _find_row(list(cf.keys()), _DIV_PAID_ALIASES) if cf else None
+    if row and len(periods) == 4:
+        cells = {(k.isoformat() if hasattr(k, "isoformat") else str(k)): v
+                 for k, v in (cf[row] or {}).items()}
+        vals = [_num(cells.get(p)) for p in periods]
+        if all(v is not None for v in vals):
+            paid = abs(sum(vals))
+            if paid > 0:
+                cov = fcf / paid
+                src = f"TTM FCF / TTM '{row}' (dollars, quarters {periods[0]}..{periods[-1]})"
+    if cov is None:
+        shares = _num(info.get("sharesOutstanding"))
+        ttm_dps = sum(d["amount"] for d in windowed
+                      if d["ex_date"] > today - timedelta(days=365))
+        if shares and shares > 0 and ttm_dps > 0:
+            cov = (fcf / shares) / ttm_dps
+            src = "FCF per share (TTM FCF / sharesOutstanding) / trailing-365d DPS"
+        else:
+            notes.append("coverage: neither TTM dividends paid (cash flow) nor "
+                         "shares + trailing DPS available; None (not zero)")
+            return None
+    if abs(cov) > COVERAGE_SANITY_MAX:
+        notes.append(f"coverage: computed {cov:,.1f}x is outside the +/-"
+                     f"{COVERAGE_SANITY_MAX:g}x sanity range (likely unit "
+                     "mismatch in provider data); None")
+        return None
+    notes.append(f"coverage: {src}")
+    return round(cov, 4)
 
 
 def _info(bundle) -> dict:
@@ -791,14 +844,9 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
             elif latest_year_total is not None:
                 notes.append("payout_ratio: no positive annual EPS from "
                              "provider; None (not zero)")
-        if isinstance(ttm, dict):
-            ttm_block = ttm.get("ttm") or {}
-            ttm_fcf = _num(ttm_block.get("free_cash_flow"))
-            if latest_year_total and latest_year_total > 0 and ttm_fcf is not None:
-                out["coverage"] = round(ttm_fcf / latest_year_total, 4)
-            elif latest_year_total:
-                notes.append("coverage: no TTM free cash flow from provider; "
-                             "None (not zero)")
+        if isinstance(ttm, dict) and dists:
+            out["coverage"] = _dividend_coverage(ttm, _info(bundle), windowed,
+                                                 today, notes)
 
     # -- upcoming ex-dividend (provider-dependent; usually None) ---------------------
     cal = bundle.get("calendar") if isinstance(bundle.get("calendar"), dict) else {}

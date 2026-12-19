@@ -373,7 +373,10 @@ dividend_intelligence(symbol, years=5, fetch=None) -> dict
 #      # ≤100d quarterly, ≤400d annual, else irregular
 #  "variable_distributions": bool,     # CV(amounts, last 12) > 0.15
 #  "payout_ratio": float|None,         # companies: latest FY DPS / EPS
-#  "coverage": float|None,             # companies: TTM FCF / annual dividends
+#  "coverage": float|None,             # companies: TTM FCF / TTM dividends paid,
+#                                     #  BOTH IN DOLLARS (same 4 quarters); fallback
+#                                     #  FCF/share / trailing-365d DPS; |x| > 100 →
+#                                     #  None + note. *Amended 2026-12-19 (blocker #3).*
 #  "composition": {"ordinary": None, "return_of_capital": None,
 #                  "unknown": True,
 #                  "note": "market data does not classify distribution types;

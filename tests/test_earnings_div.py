@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 
 from stocklens import earnings_div as E
+from stocklens import fundamentals as F
 
 TODAY = date.today()
 
@@ -413,10 +414,36 @@ class TestDividendIntelligence:
         assert out["payout_ratio"] is None
         assert any("payout_ratio" in n for n in out["notes"])
 
-    def test_coverage_native(self, eq_bundle):
+    def test_coverage_never_dollars_over_per_share(self, eq_bundle):
+        # regression: coverage was TTM FCF dollars / per-share DPS (AAPL ~1.27e11x)
         out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
-        # TTM FCF = 300+270+240+210 = 1020 over latest annual total 1.03
-        assert out["coverage"] == pytest.approx(1020.0 / 1.03, rel=1e-3)
+        assert out["coverage"] is None or out["coverage"] < E.COVERAGE_SANITY_MAX
+        assert out["coverage"] != pytest.approx(1020.0 / 1.03, rel=1e-3)
+
+    def test_coverage_dollars_over_dollars(self, eq_bundle):
+        for frames in (eq_bundle["statements_quarterly"],):
+            for i, cells in enumerate(frames["cashflow"].values()):
+                cells["Cash Dividends Paid"] = -100.0 - i
+        out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
+        ttm = F.financial_statements("TEST", frequency="ttm", fetch=_fetch(eq_bundle))
+        used = ttm["ttm"]["periods_used"]
+        paid = sum(abs(ttm["cash_flow"]["Cash Dividends Paid"][p]) for p in used)
+        assert out["coverage"] == pytest.approx(ttm["ttm"]["free_cash_flow"] / paid, rel=1e-4)
+        assert any("dollars" in n for n in out["notes"])
+
+    def test_coverage_per_share_fallback(self, eq_bundle):
+        eq_bundle["info"]["sharesOutstanding"] = 100.0
+        out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
+        ttm_dps = sum(d["amount"] for d in out["distributions"]
+                      if date.fromisoformat(d["ex_date"]) > TODAY - timedelta(days=365))
+        assert out["coverage"] == pytest.approx((1020.0 / 100.0) / ttm_dps, rel=1e-3)
+        assert any("FCF per share" in n for n in out["notes"])
+
+    def test_coverage_sanity_range(self, eq_bundle):
+        eq_bundle["info"]["sharesOutstanding"] = 1e-3   # absurd → huge ratio
+        out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
+        assert out["coverage"] is None
+        assert any("sanity range" in n for n in out["notes"])
 
     def test_composition_fixed_shape(self, eq_bundle):
         out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
