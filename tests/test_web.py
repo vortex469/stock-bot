@@ -667,3 +667,12 @@ def test_pb_tile_shows_nm_when_not_meaningful():
     body = js[js.index("function coValuationCard(pkg, sym)"):]
     body = body[:body.index("\nfunction ")]
     assert "v.not_meaningful.includes('pb')" in body and "'n/m'" in body
+
+
+def test_growth_tables_render_nm():
+    js = _app_js()
+    st = js[js.index("function coStatementsCard(pkg)"):]
+    st = st[:st.index("\nfunction ")]
+    assert "coIsNm(block.growth_not_meaningful, k, p)" in st
+    assert "coIsNm(e.growth_not_meaningful, m, p)" in js
+    assert ".not_meaningful || []).includes(col.key) ? coNm()" in js

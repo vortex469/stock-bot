@@ -183,6 +183,12 @@ financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> dict
 #              "operating_income_growth": {...},   # YoY on the same frequency
 #              "free_cash_flow": {period: value},  # from cashflow frame row
 #              "operating_cash_flow": {period: value}},
+#  "growth_not_meaningful": {growth key: [period, ...]},
+#      # *Amended 2026-12-19 (growth rule, everywhere growth is computed):*
+#      # growth is only computed from a POSITIVE base to a non-negative value.
+#      # Negative/zero base or a sign change -> None, listed here + note
+#      # ("n/m", not a percentage; dashboard shows "n/m"). Score and compare
+#      # treat an n/m LATEST period as None — never an older period's value.
 #  "ttm": {...}|None,        # only when frequency=="ttm": sum of last 4
 #                            # eligible quarters per field; None + note when
 #                            # fewer than 4 complete quarters (R3, R5)
@@ -395,6 +401,7 @@ earnings_intelligence(symbol, fetch=None) -> dict
 #  "price_targets": {"current", "high", "low", "mean", "median"}|None,
 #  "growth_trends": {"revenue_yoy": {period: pct}, "eps_yoy": {period: pct}},
 #                                       # via fundamentals.financial_statements
+#  "growth_not_meaningful": {"revenue_yoy"|"eps_yoy": [period, ...]},  # same rule
 #  "errors": [...], "notes": [...]}
 # ETFs: all blocks None + note (provider returns empty).
 
@@ -402,7 +409,7 @@ dividend_intelligence(symbol, years=5, fetch=None) -> dict
 # {"symbol", "distributions": [{"ex_date", "amount"}],   # yfinance dividends
 #      # index = ex-date; pay_date unknown from market data → omitted, noted
 #  "pay_date_source_note": "payment dates not available from provider",
-#  "annual_totals": {year: float}, "yoy_growth": {year: pct},
+#  "annual_totals": {year: float}, "yoy_growth": {year: pct},  # prior year > 0 only
 #  "cagr": float|None,
 #  "frequency": "weekly"|"monthly"|"quarterly"|"annual"|"irregular"|None,
 #      # from median inter-payment interval: ≤9d weekly, ≤40d monthly,
@@ -522,7 +529,7 @@ compare_symbols(symbols, fetch=None) -> dict
 # 2–4 symbols (strict validation, reuse _symbol pattern):
 # {"symbols": [...], "rows": [{symbol, quote_type, score_total, pe, ps, pb,
 #    fcf_yield, revenue_growth, net_margin, dividend_yield, distribution_
-#    stability}], "errors": [...], "notes": [...]}
+#    stability, not_meaningful: [key, ...]}], "errors": [...], "notes": [...]}
 # Core-only sections per symbol (budget §1.1).
 ```
 

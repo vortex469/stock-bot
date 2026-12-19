@@ -289,8 +289,26 @@ def _row_series(norm, row, dates):
     return {d.isoformat(): _num(cells.get(d)) for d in dates}
 
 
-def _yoy_pct(series, freq: str):
+def _growth_pct(cur, prev):
+    """``(pct|None, not_meaningful: bool)`` for one growth step.
+
+    Growth is only meaningful from a positive base to a non-negative value.
+    A negative or zero base, or a sign change, gives None flagged "n/m"
+    (e.g. LUNR net income +61.8M -> -283.4M printed as -558.9%; -283.4M ->
+    -83.3M printed as -70.6% although the loss shrank). Missing inputs give
+    None, not flagged."""
+    if cur is None or prev is None:
+        return None, False
+    if prev <= 0 or cur < 0:
+        return None, True
+    return round((cur / prev - 1.0) * 100.0, 4), False
+
+
+def _yoy_pct(series, freq: str, nm: list | None = None):
     """Year-over-year percent growth over a {ISO: value|None} series.
+
+    Periods whose growth is not meaningful (see ``_growth_pct``) are None and,
+    when an ``nm`` list is passed, their ISO keys are appended to it.
 
     Annual: each period vs the same month/day one year earlier (calendar).
     Quarterly: same rule (calendar YoY), which equals the 4-quarter step for
@@ -308,11 +326,10 @@ def _yoy_pct(series, freq: str):
             prior = d.replace(year=d.year - 1)
         except ValueError:  # Feb 29 → Feb 28
             prior = d.replace(year=d.year - 1, day=28)
-        cur, prev = by_date[d], by_date.get(prior)
-        if cur is None or prev is None or prev == 0:
-            out[d.isoformat()] = None
-        else:
-            out[d.isoformat()] = round((cur / prev - 1.0) * 100.0, 4)
+        pct, not_meaningful = _growth_pct(by_date[d], by_date.get(prior))
+        out[d.isoformat()] = pct
+        if not_meaningful and nm is not None:
+            nm.append(d.isoformat())
     return out
 
 
@@ -634,6 +651,7 @@ def financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> 
             notes.append(f"derived.{label}: primary alias unmatched; used {row!r}")
 
     derived: dict = {}
+    growth_nm: dict = {}  # {growth key: [ISO periods where growth is n/m]}
     field_rows = {"revenue": revenue_row, "earnings": earnings_row,
                   "gross_profit": gross_row, "operating_income": opinc_row}
     for key, aliases, frame_name in _GROWTH_FIELDS:
@@ -646,7 +664,12 @@ def financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> 
             derived[key] = {}
             continue
         series = _row_series(income, row, inc_dates)
-        derived[key] = _yoy_pct(series, frequency)
+        nm: list = []
+        derived[key] = _yoy_pct(series, frequency, nm)
+        if nm:
+            growth_nm[key] = nm
+            notes.append(f"{key}: n/m for {', '.join(p[:10] for p in nm)} — "
+                         "negative/zero base or sign change; None, not a percentage")
 
     ocf_series = _row_series(cash, ocf_row, cash_dates) if ocf_row else {}
     fcf_series: dict = {}
@@ -713,7 +736,8 @@ def financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> 
             "generated_at_utc": _now_iso(), "frequency": frequency,
             "periods": [d.isoformat() for d in union],
             "income": income_out, "balance_sheet": balance_out,
-            "cash_flow": cash_out, "derived": derived, "ttm": ttm,
+            "cash_flow": cash_out, "derived": derived,
+            "growth_not_meaningful": growth_nm, "ttm": ttm,
             "errors": errors, "notes": notes}
 
 

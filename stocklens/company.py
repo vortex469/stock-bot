@@ -333,7 +333,8 @@ def compare_symbols(symbols, fetch=None) -> dict:
         row = {"symbol": sym, "quote_type": None, "score_total": None,
                "pe": None, "ps": None, "pb": None, "fcf_yield": None,
                "revenue_growth": None, "net_margin": None,
-               "dividend_yield": None, "distribution_stability": None}
+               "dividend_yield": None, "distribution_stability": None,
+               "not_meaningful": []}
         try:
             pkg = company_package(sym, sections=_COMPARE_SECTIONS,
                                   fetch=fetch)
@@ -357,8 +358,15 @@ def compare_symbols(symbols, fetch=None) -> dict:
                 row[k] = float(v)
 
         annual = ((pkg.get("statements") or {}).get("annual")) or {}
-        row["revenue_growth"] = _latest(
-            (annual.get("derived") or {}).get("revenue_growth"))
+        rg = (annual.get("derived") or {}).get("revenue_growth")
+        rg_nm = set(((annual.get("growth_not_meaningful") or {}).get("revenue_growth")) or ())
+        # latest period n/m -> None, never an older period's growth
+        if isinstance(rg, dict) and rg and max(rg) in rg_nm:
+            row["not_meaningful"].append("revenue_growth")
+        row["revenue_growth"] = (None if "revenue_growth" in row["not_meaningful"]
+                                 else _latest(rg))
+        if "pb" in ((pkg.get("valuation") or {}).get("not_meaningful") or ()):
+            row["not_meaningful"].append("pb")
 
         health = pkg.get("health") or {}
         row["net_margin"] = _latest(

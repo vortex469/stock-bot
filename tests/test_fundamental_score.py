@@ -315,3 +315,12 @@ class TestScoreEtf:
         a = json.dumps(FS.score_etf(etf_block=ETF_BLOCK_FULL), sort_keys=True)
         b = json.dumps(FS.score_etf(etf_block=ETF_BLOCK_FULL), sort_keys=True)
         assert a == b
+
+def test_latest_growth_nm_not_replaced_by_older_period():
+    # an n/m latest year must exclude the input, not fall back to an older
+    # year's growth (that would score stale data as current)
+    from stocklens import fundamental_score as S
+    derived = {"earnings_growth": {"2024-12-31": 25.0, "2025-12-31": None}}
+    nm = {"earnings_growth": ["2025-12-31"]}
+    assert S._latest_growth(derived, nm, "earnings_growth") is None
+    assert S._latest_growth(derived, {}, "earnings_growth") == 25.0  # merely missing: unchanged

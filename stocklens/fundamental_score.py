@@ -227,6 +227,22 @@ def _num(value):
     return None
 
 
+def _latest_is_nm(derived: dict, growth_nm: dict, key: str) -> bool:
+    """True when the latest period of a growth series is flagged n/m."""
+    series = derived.get(key)
+    if not isinstance(series, dict) or not series:
+        return False
+    return max(series, key=str) in set(growth_nm.get(key) or ())
+
+
+def _latest_growth(derived: dict, growth_nm: dict, key: str):
+    """Latest growth value; None (input excluded) when the LATEST period is
+    n/m — never an older period's growth standing in for it."""
+    if _latest_is_nm(derived, growth_nm, key):
+        return None
+    return _series_latest(derived.get(key))
+
+
 def _series_latest(series):
     """Latest non-None numeric value of a {period: value} series.
 
@@ -607,6 +623,7 @@ def _company_subinputs(slots, pool):
     balance = {}
     cashflow = {}
     derived = {}
+    growth_nm = {}
     for d in stmt_dicts:
         if isinstance(d.get("income"), dict) and not income:
             income = d["income"]
@@ -616,6 +633,7 @@ def _company_subinputs(slots, pool):
             cashflow = d["cash_flow"]
         if isinstance(d.get("derived"), dict) and not derived:
             derived = d["derived"]
+            growth_nm = d.get("growth_not_meaningful") or {}
 
     # --- financial_health ---
     current_ratio = _num(_probe(health_pool, "current_ratio"))
@@ -641,11 +659,11 @@ def _company_subinputs(slots, pool):
             roe = net_income / equity
 
     # --- growth (latest YoY, §3.1 derived) ---
-    revenue_growth = _series_latest(derived.get("revenue_growth"))
-    if revenue_growth is None:
+    revenue_growth = _latest_growth(derived, growth_nm, "revenue_growth")
+    if revenue_growth is None and not _latest_is_nm(derived, growth_nm, "revenue_growth"):
         revenue_growth = _num(_probe(health_pool, "revenue_growth"))
-    earnings_growth = _series_latest(derived.get("earnings_growth"))
-    if earnings_growth is None:
+    earnings_growth = _latest_growth(derived, growth_nm, "earnings_growth")
+    if earnings_growth is None and not _latest_is_nm(derived, growth_nm, "earnings_growth"):
         earnings_growth = _num(_probe(health_pool, "earnings_growth"))
 
     # --- valuation (§3.2 block) ---

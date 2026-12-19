@@ -465,3 +465,35 @@ class TestContractGuarantees:
         F.financial_health("TEST", fetch=spy)
         F.company_research("TEST", fetch=spy)
         assert calls and set(calls) == {"TEST"}
+
+# --------------------------------------------------------------------------- #
+# growth n/m: negative/zero base or sign change (dashboard round 2, #3)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("cur, prev, expected, nm", [
+    (110.0, 100.0, 10.0, False),
+    (0.0, 100.0, -100.0, False),        # positive base to zero: meaningful
+    (-283.4, 61.8, None, True),         # sign change (LUNR FY2024: was -558.9%)
+    (-83.3, -283.4, None, True),        # negative base (LUNR FY2025: was -70.6%)
+    (50.0, -10.0, None, True),          # negative -> positive
+    (10.0, 0.0, None, True),            # zero base
+    (None, 100.0, None, False),         # missing, not n/m
+    (100.0, None, None, False),
+])
+def test_growth_pct_rule(cur, prev, expected, nm):
+    pct, flagged = F._growth_pct(cur, prev)
+    assert flagged is nm
+    assert pct == (pytest.approx(expected) if expected is not None else None)
+
+
+def test_statements_flag_nm_growth_lunr_like():
+    frames = _frames(A_PERIODS)
+    ni = {A_PERIODS[2]: 61.8e6, A_PERIODS[1]: -283.4e6, A_PERIODS[0]: -83.3e6}
+    for p, v in ni.items():
+        frames["income"][_ts(p)]["Net Income"] = v
+    out = F.financial_statements("TEST", frequency="annual", fetch=_fetch(
+        {"statements_annual": frames, "info": {"quoteType": "EQUITY"}}))
+    eg = out["derived"]["earnings_growth"]
+    assert eg[A_PERIODS[1]] is None and eg[A_PERIODS[0]] is None
+    assert out["growth_not_meaningful"]["earnings_growth"] == [A_PERIODS[1], A_PERIODS[0]]
+    assert "revenue_growth" not in out["growth_not_meaningful"]
+    assert any(n.startswith("earnings_growth: n/m for") for n in out["notes"])

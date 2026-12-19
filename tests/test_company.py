@@ -428,3 +428,14 @@ def test_cli_company_historical(monkeypatch, capsys):
     assert "AAPL historical valuation (3y" in out and "2026-11" in out and "—" in out
     assert cli.main(["company", "historical", "AAPL", "--years", "11"]) == 2
     assert cli.main(["company", "historical"]) == 2
+
+
+def test_compare_revenue_growth_nm_latest_is_none(monkeypatch):
+    stmts = {"derived": {"revenue_growth": {"2024-12-31": 12.0, "2025-12-31": None}},
+             "growth_not_meaningful": {"revenue_growth": ["2025-12-31"]}}
+    monkeypatch.setattr(company, "company_package", lambda sym, sections=None, fetch=None: {
+        "symbol": sym, "quote_type": "equity", "statements": {"annual": stmts},
+        "score": {}, "valuation": {}, "health": {}, "dividends": {}, "errors": [], "notes": []})
+    out = company.compare_symbols(["AAA", "BBB"])
+    assert all(r["revenue_growth"] is None for r in out["rows"])
+    assert all("revenue_growth" in r["not_meaningful"] for r in out["rows"])

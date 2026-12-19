@@ -541,6 +541,7 @@ def earnings_intelligence(symbol, fetch=None) -> dict:
         "ratings": None,
         "price_targets": None,
         "growth_trends": {"revenue_yoy": {}, "eps_yoy": {}},
+        "growth_not_meaningful": {},  # {metric: [periods]} — n/m, not missing
         "errors": errors,
         "notes": notes,
     }
@@ -638,13 +639,21 @@ def earnings_intelligence(symbol, fetch=None) -> dict:
     if isinstance(stmts, dict):
         derived = stmts.get("derived") or {}
         out["growth_trends"]["revenue_yoy"] = derived.get("revenue_growth") or {}
+        rev_nm = (stmts.get("growth_not_meaningful") or {}).get("revenue_growth")
+        if rev_nm:
+            out["growth_not_meaningful"]["revenue_yoy"] = list(rev_nm)
         inc = _normalize_frame(stmts.get("income"))
         eps_row = _find_row(list(inc.keys()), _EPS_ALIASES) if inc else None
         if eps_row:
             periods = sorted({d for cells in inc.values()
                               if isinstance(cells, dict) for d in cells})
             series = {d.isoformat(): _num(inc[eps_row].get(d)) for d in periods}
-            out["growth_trends"]["eps_yoy"] = _yoy_pct(series, "annual")
+            eps_nm: list = []
+            out["growth_trends"]["eps_yoy"] = _yoy_pct(series, "annual", eps_nm)
+            if eps_nm:
+                out["growth_not_meaningful"]["eps_yoy"] = eps_nm
+                notes.append(f"eps_yoy: n/m for {', '.join(p[:10] for p in eps_nm)} — "
+                             "negative/zero base or sign change")
             if eps_row != "Diluted EPS":
                 notes.append(f"eps_yoy: used EPS row {eps_row!r} (primary "
                              "'Diluted EPS' unmatched)")
@@ -743,7 +752,7 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
     for y in years_sorted:
         prev = out["annual_totals"].get(y - 1)
         cur = out["annual_totals"][y]
-        if prev is not None and prev != 0:
+        if prev is not None and prev > 0 and cur >= 0:  # same rule as _growth_pct
             yoy[str(y)] = round((cur / prev - 1.0) * 100.0, 4)
     out["yoy_growth"] = yoy
 

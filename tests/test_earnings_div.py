@@ -147,7 +147,8 @@ class TestEarningsIntelligence:
         out = E.earnings_intelligence("TEST", fetch=_fetch(eq_bundle))
         assert set(out) == {"symbol", "next_earnings_date", "surprises",
                             "estimates", "ratings", "price_targets",
-                            "growth_trends", "errors", "notes"}
+                            "growth_trends", "growth_not_meaningful",
+                            "errors", "notes"}
         assert out["symbol"] == "TEST"
         assert out["errors"] == []
 
@@ -566,3 +567,13 @@ class TestEtfExtras:
         assert ex["top_holdings"] is None
         assert ex["sector_weightings"] is None
         assert any("top_holdings" in n for n in out["notes"])
+
+def test_eps_growth_sign_change_is_nm(eq_bundle):
+    inc = eq_bundle["statements_annual"]["income"]
+    periods = sorted(inc)
+    inc[periods[-2]]["Diluted EPS"] = 0.5
+    inc[periods[-1]]["Diluted EPS"] = -1.2
+    out = E.earnings_intelligence("TEST", fetch=_fetch(eq_bundle))
+    last = periods[-1].date().isoformat()
+    assert out["growth_trends"]["eps_yoy"][last] is None
+    assert last in out["growth_not_meaningful"]["eps_yoy"]

@@ -3876,6 +3876,14 @@ function coPeriodLabel(p, freq) {
   return freq === 'annual' ? 'FY' + String(p).slice(0, 4) : String(p).slice(0, 7);
 }
 
+/* "n/m" (not meaningful) — a deliberate None, distinct from missing "—". */
+function coIsNm(nmMap, key, period) {
+  return !!(nmMap && Array.isArray(nmMap[key]) && nmMap[key].includes(period));
+}
+function coNm() {
+  return el('span', { class: 'dim', title: 'not meaningful: negative or zero base, or sign change' }, 'n/m');
+}
+
 /* First (label) column stays visible while the period columns scroll. */
 function coStickyTable(wrap) {
   wrap.classList.add('co-sticky-first');
@@ -3942,7 +3950,7 @@ function coStatementsCard(pkg) {
         const pct = /_growth$/.test(k);
         dRows.push([k, ...cols.map((p) => {
           const v = series[p];
-          if (v == null) return null;
+          if (v == null) return coIsNm(block.growth_not_meaningful, k, p) ? coNm() : null;
           return pct ? fmtNum(Number(v), 1) + '%' : fmtCompact(Number(v));
         })]);
       }
@@ -4464,7 +4472,8 @@ function coEarningsCard(pkg) {
         periods.map((p) => [String(p).slice(0, 7),
           ...metrics.map((m) => {
             const v = e.growth_trends[m][p];
-            return v == null ? null : el('span', { class: clsPnl(v) }, fmtSigned(Number(v), 1) + '%');
+            if (v == null) return coIsNm(e.growth_not_meaningful, m, p) ? coNm() : null;
+            return el('span', { class: clsPnl(v) }, fmtSigned(Number(v), 1) + '%');
           })])));
     }
   }
@@ -4836,7 +4845,7 @@ VIEWS.compare = {
           el('a', { href: '#/company/' + encodeURIComponent(sym), class: 'mono' }, sym),
           ...CO_CMP_COLS.map((col) => {
             const v = (r || {})[col.key];
-            if (v == null) return '—';
+            if (v == null) return ((r || {}).not_meaningful || []).includes(col.key) ? coNm() : '—';
             try { return col.fmt(v); } catch (_) { return String(v); }
           }),
         ];
