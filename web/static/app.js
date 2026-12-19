@@ -4056,11 +4056,23 @@ function coHealthCard(pkg) {
     }
     periods.sort();
     const series = [];
+    const legend = [];
+    /* One colour per margin (gross and operating previously shared one). */
+    const styles = {
+      gross_margin: ['op-line', 'op-dot', 'op-swatch-call', 'Gross'],
+      operating_margin: ['op-line-3', 'op-dot-3', 'op-swatch-put', 'Operating'],
+      net_margin: ['op-line-2', 'op-dot-2', 'op-swatch-purple', 'Net'],
+    };
     for (const [name, s] of Object.entries(pt)) {
       if (!s || typeof s !== 'object') continue;
       const pts = periods.map((p, i) => (s[p] != null && isFinite(Number(s[p])) ? [i, Number(s[p])] : null))
         .filter(Boolean);
-      if (pts.length) series.push({ points: pts, cls: name === 'net_margin' ? 'op-line-2' : 'op-line', dots: true });
+      const [cls, dotCls, swatch, label] = styles[name] || ['op-line', 'op-dot', 'op-swatch-call', name];
+      if (pts.length) {
+        series.push({ points: pts, cls, dotCls, dots: true,
+          tips: pts.map((pt) => label + ' ' + String(periods[pt[0]]).slice(0, 7) + ': ' + fmtNum(pt[1], 1) + '%') });
+        legend.push(el('span', {}, el('i', { class: 'op-swatch ' + swatch }), ' ' + label + ' margin'));
+      }
     }
     if (series.length) {
       const chart = opChart({
@@ -4071,6 +4083,7 @@ function coHealthCard(pkg) {
       if (chart) {
         body.push(el('div', { class: 'co-sub' }, 'Profitability margins (%)'));
         body.push(el('div', { class: 'op-wrap' }, chart));
+        body.push(el('div', { class: 'op-chart-legend' }, ...legend));
       }
     }
   }
@@ -4159,6 +4172,17 @@ function coHistoricalCard(pkg) {
   return coCard('Historical valuation', ...body.filter(Boolean));
 }
 
+/* Why a DCF has no value: the backend's own reason (e.g. "DCF not
+   meaningful: negative free cash flow"), else the first note/error. */
+function coDcfReason(d) {
+  const msgs = [...(Array.isArray(d.notes) ? d.notes : []), ...(Array.isArray(d.errors) ? d.errors : [])]
+    .map(String);
+  const m = msgs.find((n) => /DCF not meaningful/i.test(n)) || msgs[0];
+  if (!m) return 'not calculable';
+  const short = m.replace(/^.*?(DCF not meaningful: [^(—]*).*$/i, '$1').trim();
+  return short.length > 90 ? short.slice(0, 87) + '…' : short;
+}
+
 /* Valuation stats + interactive DCF calculator + scenarios. */
 function coValuationCard(pkg, sym) {
   const v = pkg.valuation || {};
@@ -4177,8 +4201,7 @@ function coValuationCard(pkg, sym) {
     })(),
     stat('EV/EBITDA', v.ev_ebitda != null ? fmtNum(Number(v.ev_ebitda), 1) : null),
     stat('EV/Revenue', v.ev_revenue != null ? fmtNum(Number(v.ev_revenue), 2) : null),
-    stat('FCF yield', v.fcf_yield != null ? fmtNum(Number(v.fcf_yield) * 100, 2) + '%' : null,
-      'fraction × 100'),
+    stat('FCF yield', v.fcf_yield != null ? fmtNum(Number(v.fcf_yield) * 100, 2) + '%' : null),
     stat('PEG', v.peg != null ? fmtNum(Number(v.peg), 2) : null),
   ]);
   const body = [grid];
@@ -4198,7 +4221,7 @@ function coValuationCard(pkg, sym) {
     const per = d.per_share;
     dcfOut.appendChild(coStats([
       stat('DCF per share', per != null ? el('span', { class: clsPnl(per) }, '$' + fmtNum(Number(per), 2)) : null,
-        per != null ? 'vs spot ' + (v.spot != null ? '$' + fmtNum(Number(v.spot), 2) : '—') : 'not calculable'),
+        per != null ? 'vs spot ' + (v.spot != null ? '$' + fmtNum(Number(v.spot), 2) : '—') : coDcfReason(d)),
       stat('Equity value', d.equity_value != null ? fmtCompact(Number(d.equity_value)) : null),
       stat('Enterprise value', d.enterprise_value != null ? fmtCompact(Number(d.enterprise_value)) : null),
       stat('PV of FCFs', d.present_value_fcfs != null ? fmtCompact(Number(d.present_value_fcfs)) : null),

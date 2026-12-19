@@ -676,3 +676,36 @@ def test_growth_tables_render_nm():
     assert "coIsNm(block.growth_not_meaningful, k, p)" in st
     assert "coIsNm(e.growth_not_meaningful, m, p)" in js
     assert ".not_meaningful || []).includes(col.key) ? coNm()" in js
+
+
+def test_margins_chart_has_legend_and_distinct_colours():
+    js = _app_js()
+    hc = js[js.index("function coHealthCard(pkg)"):]
+    hc = hc[:hc.index("\nfunction ")]
+    assert "op-chart-legend" in hc
+    for name, cls in (("gross_margin", "'op-line'"), ("operating_margin", "'op-line-3'"),
+                      ("net_margin", "'op-line-2'")):
+        assert f"{name}: [{cls}" in hc
+
+
+def test_fcf_yield_tile_has_no_fraction_label():
+    js = _app_js()
+    vc = js[js.index("function coValuationCard(pkg, sym)"):]
+    vc = vc[:vc.index("\nfunction ")]
+    assert "fraction × 100" not in vc
+    assert "coDcfReason(d)" in vc and "'not calculable')" not in vc
+
+
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_dcf_reason_surfaces_backend_note(tmp_path):
+    import json
+    import subprocess
+    note = ("DCF not meaningful: negative free cash flow (base_fcf -135,352,000 <= 0) "
+            "— growing a negative cash flow yields a negative value")
+    script = tmp_path / "t.js"
+    script.write_text(_pick_js(_app_js(), "coDcfReason") +
+                      f"console.log(JSON.stringify([coDcfReason({{notes: [{json.dumps(note)}]}}),"
+                      " coDcfReason({})]));\n")
+    out = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
+                                    check=True).stdout)
+    assert out == ["DCF not meaningful: negative free cash flow", "not calculable"]

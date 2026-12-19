@@ -897,6 +897,7 @@ details.collapse[open] > summary { color: var(--text); }
 .op-swatch { display: inline-block; width: 16px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 5px; }
 .op-swatch-call { border-color: var(--accent); }
 .op-swatch-put { border-color: var(--cyan); }
+.op-swatch-purple { border-color: var(--purple); }
 
 /* expiration calendar strip */
 .op-exp-strip { display: flex; flex-wrap: wrap; gap: 8px; }
