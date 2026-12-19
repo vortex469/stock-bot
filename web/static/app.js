@@ -3838,11 +3838,20 @@ function coPeriodTicks(periods) {
 }
 
 /* Pick the first frame row whose lowercased label contains any alias. */
+/* Provider row for the first matching alias: an exact (case-insensitive)
+   label wins; substring matching is only a fallback. Substring-first picked
+   "Normalized EBITDA" for "ebit" and "Net Income From Continuing Operation
+   Net Minority Interest" for "net income" (LUNR). */
 function coFindRow(frame, aliases) {
   if (!frame) return null;
-  for (const k of Object.keys(frame)) {
-    const kl = k.toLowerCase();
-    for (const a of aliases) if (kl.includes(a)) return k;
+  const keys = Object.keys(frame);
+  for (const a of aliases) {
+    const exact = keys.find((k) => k.toLowerCase() === a);
+    if (exact) return exact;
+  }
+  for (const a of aliases) {
+    const sub = keys.find((k) => k.toLowerCase().includes(a));
+    if (sub) return sub;
   }
   return null;
 }
@@ -3867,6 +3876,12 @@ function coPeriodLabel(p, freq) {
   return freq === 'annual' ? 'FY' + String(p).slice(0, 4) : String(p).slice(0, 7);
 }
 
+/* First (label) column stays visible while the period columns scroll. */
+function coStickyTable(wrap) {
+  wrap.classList.add('co-sticky-first');
+  return wrap;
+}
+
 function coFrameTable(frame, aliases, periods, freq) {
   if (!frame || !Object.keys(frame).length) return emptyTable('not available');
   const rows = [];
@@ -3875,14 +3890,14 @@ function coFrameTable(frame, aliases, periods, freq) {
     const label = coFindRow(frame, [a]);
     if (label && !seen.includes(label)) {
       seen.push(label);
-      rows.push([label, ...(periods || []).map((p) => {
+      rows.push([el('span', { class: 'co-row-label', title: label }, label), ...(periods || []).map((p) => {
         const v = frame[label][p];
         return v == null ? null : fmtCompact(Number(v));
       })]);
     }
   }
   if (!rows.length) return emptyTable('no known rows in frame');
-  return table(['Row', ...(periods || []).map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], rows);
+  return coStickyTable(table(['Row', ...(periods || []).map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], rows));
 }
 
 /* Financial statements card with frequency chips + growth charts. */
@@ -3931,7 +3946,7 @@ function coStatementsCard(pkg) {
           return pct ? fmtNum(Number(v), 1) + '%' : fmtCompact(Number(v));
         })]);
       }
-      body.appendChild(dRows.length ? table(['Metric', ...cols.map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], dRows)
+      body.appendChild(dRows.length ? coStickyTable(table(['Metric', ...cols.map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], dRows))
         : emptyTable('no derived metrics'));
     }
     /* Growth charts: revenue + net income levels, growth-rate series. */

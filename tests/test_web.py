@@ -626,3 +626,37 @@ def test_derived_metrics_units_match_backend():
         assert rx.search(n), f"growth series {n} would not get a % suffix"
     for dollars in ("operating_cash_flow", "free_cash_flow"):
         assert not rx.search(dollars)
+
+
+def _pick_js(js, name):
+    i = js.index(f"function {name}(")
+    return js[i:js.index("\n}\n", i) + 2]
+
+
+def test_statement_tables_have_sticky_label_column():
+    from pathlib import Path
+    js = _app_js()
+    frame_tbl = _pick_js(js, "coFrameTable")
+    assert "coStickyTable(table(" in frame_tbl and "co-row-label" in frame_tbl
+    css = (Path(__file__).resolve().parent.parent / "web" / "static" / "style.css").read_text()
+    block = css[css.index(".co-sticky-first table.data td:first-child"):]
+    block = block[:block.index("}")]
+    assert "position: sticky" in block and "left: 0" in block and "background:" in block
+
+
+@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+def test_find_row_prefers_exact_label(tmp_path):
+    # regression: substring-first matched "Normalized EBITDA" for "ebit" and
+    # a longer Net Income variant for "net income" (LUNR income table)
+    import json
+    import subprocess
+    frame = {"Normalized EBITDA": {}, "Net Income From Continuing Operation Net Minority Interest": {},
+             "EBIT": {}, "Net Income": {}, "Total Operating Income As Reported": {}}
+    script = tmp_path / "t.js"
+    script.write_text(_pick_js(_app_js(), "coFindRow") +
+                      f"const f = {json.dumps(frame)};\n"
+                      "console.log(JSON.stringify([coFindRow(f, ['ebit']), coFindRow(f, ['net income']),"
+                      " coFindRow(f, ['operating income']), coFindRow(f, ['nothing'])]));\n")
+    out = json.loads(subprocess.run([_node(), str(script)], capture_output=True, text=True,
+                                    check=True).stdout)
+    assert out == ["EBIT", "Net Income", "Total Operating Income As Reported", None]
