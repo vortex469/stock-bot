@@ -47,9 +47,6 @@ _SYMBOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,11}$")
 SECTIONS = ("statements", "health", "valuation", "dcf", "sec", "earnings",
             "dividends", "score", "research", "sec-deep", "historical")
 
-# Core sections used per symbol inside compare_symbols (budget §1.1: ≤6 Yahoo
-# calls per symbol; statement/health frames are shared between the two).
-
 def _today_utc() -> str:
     """Current UTC date as ISO label (metadata only — never inside math)."""
     return datetime.now(timezone.utc).date().isoformat()
