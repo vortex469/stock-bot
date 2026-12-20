@@ -31,3 +31,6 @@ reports/
 credentials.json
 *.key
 *.pem
+
+# local scratch work (DB copies, backups of edited files) — never commit
+scratch/
