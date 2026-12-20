@@ -242,3 +242,12 @@ var api = async () => { if (mode === 'ok') return { version: '0.5.0' };
     assert out["ok"][:2] == ["health-chip ok", "Online"]
     assert out["bad"][:2] == ["health-chip bad", "Offline"] and "not answering" in out["bad"][2]
     assert out["auth"][:2] == ["health-chip ", "Sign in"]
+
+
+def test_long_provider_tokens_in_notes_wrap_instead_of_widening_the_page():
+    # v0.5 screenshots: "source: sec_xbrl:us-gaap:WeightedAverageNumberOf…"
+    # in a .co-note made the company page 480px wide on a 390px phone
+    import re
+    css = _css()
+    rule = re.search(r"\.co-err, \.co-note, \.source-label \{([^}]*)\}", css)
+    assert rule and "overflow-wrap: anywhere" in rule.group(1)

@@ -1003,6 +1003,9 @@ details.collapse[open] > summary { color: var(--text); }
 }
 .co-err { color: var(--red); margin: 3px 0; }
 .co-note { color: var(--text-dim); margin: 3px 0; }
+/* provider/source strings carry long unbreakable tokens (e.g. XBRL concept
+   names); let them wrap so a note never widens the page on a phone */
+.co-err, .co-note, .source-label { overflow-wrap: anywhere; }
 
 .co-dcf-form { align-items: flex-end; }
 .co-dcf-form .form-field { flex: 1; min-width: 108px; }
