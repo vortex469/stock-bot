@@ -106,7 +106,7 @@ def _utcnow() -> str:
 
 @contextmanager
 def _conn(path=None):
-    con = sqlite3.connect(str(path or config.ALERTS_DB))
+    con = sqlite3.connect(str(path or config.data_path("ALERTS_DB")))
     con.row_factory = sqlite3.Row
     try:
         yield con

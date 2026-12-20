@@ -136,6 +136,10 @@ cd ~/stock-analyst && .venv/bin/python -m pytest        # offline suite (default
 .venv/bin/python -m pytest -m network                   # live-data smoke tests
 ```
 
+Another data folder: set `STOCKLENS_DATA_DIR` (and optionally
+`STOCKLENS_CHART_DIR`, `STOCKLENS_REPORT_DIR`, `STOCKLENS_CREDENTIALS`,
+`STOCKLENS_DASHBOARD_CONFIG`) before starting; every data file follows it.
+
 Release smoke (live data, isolated temp data/config, throwaway password, port 8731):
 
 ```bash

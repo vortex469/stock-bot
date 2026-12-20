@@ -15,10 +15,20 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import config as _config
 from .config import DATA_DIR, SEC_USER_AGENT
 
 BASE = "https://data.sec.gov"
 TICKER_CACHE = DATA_DIR / "sec_ticker_cik.json"
+_DEFAULT_TICKER_CACHE = TICKER_CACHE
+
+
+def _ticker_cache() -> Path:
+    """The ticker->CIK cache: an explicit TICKER_CACHE override wins, else it
+    follows config.DATA_DIR at call time (not the import-time folder)."""
+    if Path(TICKER_CACHE) != Path(_DEFAULT_TICKER_CACHE):
+        return Path(TICKER_CACHE)
+    return Path(_config.DATA_DIR) / _DEFAULT_TICKER_CACHE.name
 _CACHE_TTL_S = 7 * 24 * 3600
 _last_request = 0.0
 # Last underlying HTTP/parse error (for diagnostics); None when the last call succeeded.
@@ -93,7 +103,7 @@ def _get_json_raw(url: str) -> dict | list | None:
 def _read_cik_cache() -> dict[str, str] | None:
     """Parsed ticker->CIK cache file, or None if absent/unreadable/corrupt."""
     try:
-        data = json.loads(TICKER_CACHE.read_text())
+        data = json.loads(_ticker_cache().read_text())
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) and data else None
@@ -106,14 +116,14 @@ def _write_cik_cache(mapping: dict[str, str]) -> None:
     """
     tmp = None
     try:
-        TICKER_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=TICKER_CACHE.parent,
-                                   prefix=TICKER_CACHE.name + ".", suffix=".tmp")
+        _ticker_cache().parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=_ticker_cache().parent,
+                                   prefix=_ticker_cache().name + ".", suffix=".tmp")
         with os.fdopen(fd, "w") as fh:
             json.dump(mapping, fh)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, TICKER_CACHE)
+        os.replace(tmp, _ticker_cache())
         tmp = None
     except OSError:
         pass
@@ -131,9 +141,9 @@ def _cik_map() -> dict[str, str]:
     If the cache is stale and the refresh fails, the stale cache is returned
     (CIKs essentially never change) rather than an empty map.
     """
-    cached = _read_cik_cache() if TICKER_CACHE.exists() else None
+    cached = _read_cik_cache() if _ticker_cache().exists() else None
     if cached is not None:
-        age = time.time() - TICKER_CACHE.stat().st_mtime
+        age = time.time() - _ticker_cache().stat().st_mtime
         if age < _CACHE_TTL_S:
             return cached
     data = _get_json("https://www.sec.gov/files/company_tickers.json")

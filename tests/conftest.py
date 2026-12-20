@@ -36,6 +36,9 @@ REAL_ROOTS = tuple(str(p.resolve()) for p in (
     config.DATA_DIR,
     config.CHART_DIR,
     config.REPORT_DIR,
+    config.PROJECT_DIR / "data",      # even if STOCKLENS_*_DIR is exported
+    config.PROJECT_DIR / "charts",
+    config.PROJECT_DIR / "reports",
     _HOME / ".config" / "stock-analyst",
     _HOME / ".hermes",
     Path(config.CREDENTIALS_FILE).parent,

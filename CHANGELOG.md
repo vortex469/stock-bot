@@ -64,6 +64,16 @@ amendments through 2026-12-20). Independent review and its resolution:
   fallback, backtest next-open fills.
 - A long XBRL source note made equity company pages 480px wide on phones.
 - ETF `statements` is `null` (was a dict of `null`s).
+- **A redirected data folder was ignored by most data files.** `config`
+  fixed `PORTFOLIO_DB`, `ALERTS_DB`, `MONITOR_CONFIG_FILE` (and
+  `sec.TICKER_CACHE`) at import, so redirecting `DATA_DIR` alone left them on
+  the real files; the release smoke run wrote test rows into the real
+  `data/portfolio.db` (removed 2026-12-20 with owner approval after a
+  verified backup). They now follow `DATA_DIR` at call time (an explicit
+  override still wins), and `STOCKLENS_DATA_DIR` / `STOCKLENS_CHART_DIR` /
+  `STOCKLENS_REPORT_DIR` select the folders before start-up.
+  `tests/test_data_dir.py` fails if the app opens a real data file while a
+  temp data folder is set.
 
 ### Known issues
 - **SEC request budget headline.** Contract §1.1 says "≤ 8 SEC calls" per
@@ -84,9 +94,3 @@ amendments through 2026-12-20). Independent review and its resolution:
   not reproduced).
 - SKILL.md lives in the Hermes profile, outside this repo, so it is not
   versioned with the code (minor 8).
-- Until 2026-12-20 the release smoke launcher wrote to the real
-  `data/portfolio.db` (it redirected only `DATA_DIR`). Two smoke runs left
-  rows there: transaction #10 (BUY 3 SPY @ 500, 2026-01-05, still live),
-  audit entries 8–20 and import batches `8fa536687189` / `6abe63a2e4c1`
-  (both undone). Fixed in the launcher; cleaning the ledger is pending
-  owner approval.

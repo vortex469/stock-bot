@@ -176,9 +176,9 @@ class PortfolioDB:
     """
 
     def __init__(self, path=None):
-        from .config import PORTFOLIO_DB
+        from . import config
 
-        self.path = str(path or PORTFOLIO_DB)
+        self.path = str(path or config.data_path("PORTFOLIO_DB"))
         self._shared, self._sp_depth = None, 0
         self.init_schema()
 

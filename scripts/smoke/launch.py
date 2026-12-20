@@ -23,6 +23,9 @@ smoke_dir = pathlib.Path(os.environ["SMOKE_DIR"])
 root = pathlib.Path(tempfile.mkdtemp(prefix="sl-smoke-", dir=smoke_dir))
 for sub in ("data", "charts", "reports", "config"):
     (root / sub).mkdir()
+os.environ["STOCKLENS_DATA_DIR"] = str(root / "data")       # honoured since 2026-12-20
+os.environ["STOCKLENS_CHART_DIR"] = str(root / "charts")
+os.environ["STOCKLENS_REPORT_DIR"] = str(root / "reports")
 os.environ["STOCKLENS_CREDENTIALS"] = str(root / "config/credentials.json")
 os.environ["STOCKLENS_DASHBOARD_CONFIG"] = str(root / "config/dashboard.json")
 
@@ -30,7 +33,7 @@ from stocklens import config, sec  # noqa: E402
 from stocklens.web import analyst  # noqa: E402
 
 REAL_ROOTS = tuple(os.path.abspath(p) for p in (
-    config.DATA_DIR, config.CHART_DIR, config.REPORT_DIR,
+    config.PROJECT_DIR / "data", config.PROJECT_DIR / "charts", config.PROJECT_DIR / "reports",
     pathlib.Path.home() / ".config" / "stock-analyst",   # real credentials + dashboard.json
     pathlib.Path.home() / ".hermes",
 ))
