@@ -125,8 +125,10 @@ MONITOR_CONFIG_FILE = DATA_DIR / "monitor.json"
 # Files that live in the data folder. They used to be fixed at import time,
 # so redirecting DATA_DIR alone left them on the real files (the v0.5 smoke
 # run wrote to the real portfolio.db). Read them through data_path().
+PORTFOLIO_INTEL_CONFIG = DATA_DIR / "portfolio_intel.json"   # v0.8 §3.2 thresholds
 _DERIVED = {"PORTFOLIO_DB": "portfolio.db", "ALERTS_DB": "alerts.db",
-            "MONITOR_CONFIG_FILE": "monitor.json"}
+            "MONITOR_CONFIG_FILE": "monitor.json",
+            "PORTFOLIO_INTEL_CONFIG": "portfolio_intel.json"}
 _DERIVED_DEFAULTS = {k: globals()[k] for k in _DERIVED}
 
 

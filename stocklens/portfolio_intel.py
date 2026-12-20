@@ -151,6 +151,8 @@ def thresholds_from(config) -> tuple[dict, list]:
     or unknown entry -> the defaults for the whole set + a note."""
     if config is None:
         return dict(DEFAULT_THRESHOLDS), []
+    if isinstance(config, dict) and config.get("__invalid__"):
+        return dict(DEFAULT_THRESHOLDS), ["thresholds: config file unreadable; defaults used"]
     try:
         return validate_thresholds(config), []
     except ValueError as exc:
@@ -1200,3 +1202,27 @@ def compose(snapshot, sections=None, lookback="3y", start=None,
         limitations.append(LOWER_BOUND_NOTE)
     out.update(limitations=limitations, errors=errors, notes=notes)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# §3.7 entry point: ledger + fetch -> payload
+# --------------------------------------------------------------------------- #
+def portfolio_intelligence(db=None, as_of=None, sections=None, lookback="3y",
+                           fetch=None, start=None) -> dict:
+    """The §3.7 payload for the ledger ``db`` (default: the configured
+    portfolio). Fetches only what ``sections`` need (portfolio_intel_data);
+    the reducers above stay pure."""
+    from . import portfolio_intel_data as D
+
+    if sections is not None:
+        unknown = set(sections) - set(SECTIONS)
+        if unknown:
+            raise ValueError(f"unknown sections {sorted(unknown)}; valid: {list(SECTIONS)}")
+    if lookback not in LOOKBACK_YEARS:
+        raise ValueError(f"lookback must be one of {sorted(LOOKBACK_YEARS)}, got {lookback!r}")
+    if start is not None:
+        start = date.fromisoformat(str(start)).isoformat()
+    snap = D.build_snapshot(db, as_of=as_of, fetch=fetch, sections=sections,
+                            lookback=lookback, start=start)
+    return compose(snap, sections=sections, lookback=lookback, start=start,
+                   generated_at_utc=D.now_utc())
