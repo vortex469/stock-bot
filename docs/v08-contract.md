@@ -1,8 +1,8 @@
-# StockLens v0.8.0 — Portfolio Intelligence (DRAFT CONTRACT)
+# StockLens v0.8.0 — Portfolio Intelligence (FROZEN CONTRACT)
 
-Status: **DRAFT — step 1 of v0.8** (written 2026-12-19; becomes FROZEN on
-owner approval). Base: the v0.5.0 release (see §9 blocker 1: the repo has no
-`v0.5.0` tag yet). Work happens on branch `v0.8-wip` once building starts.
+Status: **FROZEN 2026-12-20** (written 2026-12-19; frozen on owner approval
+with the dated amendments below). Base: the `v0.5.0` tag. Work happens on
+branch `v0.8-wip`.
 After freezing, the contract outranks implemented code: every implementation
 decision that contradicts this file is a bug unless the contract is amended
 **before** the implementation lands (amendments are dated, as in v0.5).
@@ -40,6 +40,11 @@ and the v0.5 company/ETF packages:
   Flags state facts ("largest position 34% > 25% threshold"), never actions.
   Enforced by a banned-phrase test over every intelligence payload string,
   the Intelligence view source and the CLI text output (§6 P1).
+  *Amended 2026-12-20 (owner, at freeze):* the scan covers **intelligence
+  text only** — `portfolio_intel` payload strings, the `#/intel` view and
+  the `portfolio intel` CLI output. Existing ledger vocabulary elsewhere
+  (transaction types `BUY` / `SELL`, the ledger and import screens) is out
+  of its scope and is not renamed.
 - **P2 Missing is None, never 0.** Unavailable inputs → `None` for the field
   plus one `notes` entry naming the reason. A sum over holdings where any
   input is missing is `None` unless the field is explicitly a *partial* sum,
@@ -185,6 +190,20 @@ Rules (frozen):
   `Unclassified`. Weights summing > 1.005 are rescaled to 1 + note.
 - Asset-class look-through (stock/bond/cash inside funds) is out of scope
   (§8).
+- *Amended 2026-12-20 (owner, A-2026-12-20-1):* `by_etf_category`
+  percentages are shares of **priced ETF value** (Σ ETF market value), not
+  of portfolio value, so they sum to 100% when all ETFs are priced (§6.1 A1).
+  Wherever shown, the field is labelled "% of ETF value" (text report,
+  source label). Every other §3.1 percentage stays a share of portfolio
+  value.
+- *Amended 2026-12-20 (owner browser review, A-2026-12-20-2, item 1):*
+  every `lookthrough.stocks` entry carries `"kind": "stock" | "fund"`. A
+  disclosed holding is a **fund** when it is a held ETF or its provider name
+  says ETF / ETN / Fund (no extra fetch; §1.1 budget unchanged). Funds are
+  listed with `"note": "nested fund, not looked through"`, shown in their own
+  group (never mixed in as stocks), and do not count for
+  `max_single_stock_lookthrough`. The undisclosed remainder is labelled
+  "Fund value beyond disclosed holdings: X% of portfolio".
 
 ### §3.2 Concentration
 
@@ -209,6 +228,15 @@ concentration(snapshot, allocation) ->
   `data/portfolio_intel.json`; validated (0 < pct ≤ 100, 0 < hhi ≤ 1);
   invalid file → defaults + note. A flag fires when value > threshold.
 - Flag text is factual: `"Largest position 34.1% is above the 20% threshold"`.
+- *Amended 2026-12-20 (owner, at freeze) — small portfolios:* with N
+  holdings the HHI is at least 1/N and the largest weight at least 100/N %,
+  so few holdings exceed the thresholds by arithmetic alone. When
+  1/N > the `hhi` threshold (defaults: N ≤ 5), `notes` carries one factual
+  entry: *"Small portfolio (N holdings): with this few positions the
+  concentration thresholds are exceeded by construction (minimum HHI 1/N)."*
+  Flags still fire as computed; the note neither suppresses nor softens
+  them (P1 wording). Fixture test: 3 equal holdings → note present, HHI
+  flag present; 8 holdings → no note.
 
 ### §3.3 Income
 
@@ -259,10 +287,24 @@ Rules (frozen):
   `return_of_capital`. Market data does not classify distributions
   (v0.5 §3.4 composition), so for every distribution payer the holding gets
   `roc_status` = `"recorded"` | `"unknown"`; for **high-distribution /
-  option-income funds** (ETF category "Derivative Income", or trailing
-  yield ≥ 12%) the note reads: *"Return-of-capital share unknown: market
+  option-income funds** (ETF category "Derivative Income", **or** trailing
+  yield ≥ 12% — either condition suffices; *confirmed 2026-12-20 at freeze*,
+  12% inclusive) the note reads: *"Return-of-capital share unknown: market
   data does not classify these distributions; the fund's Section 19a
   notices and year-end tax forms do."*
+- *Amended 2026-12-20 (owner, pre-release, A-2026-12-20-3):* the overdue
+  note and the yield-on-cost exclusion reason read "no distribution in market
+  data for more than 1.5 payment intervals (possible data lag or pause)"
+  (was "payment overdue/suspended"). No note, reason, limitation or text
+  report line renders the word None (say "not estimated", "not calculated",
+  "not shown"); a range whose low equals its high shows one value.
+- *Amended 2026-12-20 (owner browser review, A-2026-12-20-2, items 3–4):*
+  `yield_on_cost_pct` adds `"coverage_pct": {"forward", "ttm_market"}`
+  (share of priced holdings' cost basis included) and
+  `"excluded": {"forward": [{"symbol", "reason"}], "ttm_market": [...]}`.
+  `ttm_market` adds `"counts_from": date|None`: when an opening-balance
+  import falls inside the window, only ex-dates on/after that date count
+  (the ledger holds no shares before it) and a note says so.
 
 ### §3.4 Performance
 
@@ -337,6 +379,11 @@ Rules (frozen):
 - correlation: pairwise Pearson of daily total returns over each pair's
   overlapping days within the lookback; < 60 overlapping days → `None`.
 - No Sharpe/Sortino/VaR (§8).
+- *Amended 2026-12-20 (owner browser review, A-2026-12-20-2, item 2):*
+  `window` adds `"lookback_start"` and `"limited_by": [symbol, ...]`. When
+  the window starts after the lookback start because an included holding's
+  history begins later, `limited_by` names it and a note says
+  "window starts <date>: limited by <SYM> history".
 
 ### §3.6 Quality
 
@@ -432,6 +479,12 @@ point/range, TWR, beta, drawdown, worst month, weighted score).
 - Phone (412×915 / 390×844): single column, 2-column tiles, tables in
   scroll wrappers, correlation matrix collapsible; landscape (915×412) uses
   the width (v0.5 G rules). Zero horizontal page overflow.
+- *Amended 2026-12-20 (owner browser review, A-2026-12-20-2, item 5):* a
+  range with no bounds renders a single "—" (never "— – —"); 0% bar rows
+  (e.g. asset type "unknown" at 0%) are hidden; bar labels are not
+  truncated (they wrap, full text in a tooltip); the income Notes column
+  wraps. The YoC tile shows its coverage and exclusions, the TTM-market
+  tile its `counts_from` date, the Risk window its `limited_by` holdings.
 
 ### §5.4 Hermes skill — read-only section
 
@@ -477,7 +530,7 @@ existing owner-only list (edit/delete/undo/import/undo-import) is unchanged.
 | D1 | Routes: auth, 422s, config PUT validation, empty portfolio 200 | `test_web.py` |
 | D2 | CLI text + `--json`; exit codes | `test_cli` |
 | D3 | `#/intel` renders all panels with the fixture payload (JS runtime / V8 harness); None → "—"; banner present | JS tests |
-| D4 | 412×915, 390×844 and 915×412 structural checks (no horizontal overflow, single column on phones) | structural DOM checks (+ Playwright screenshots if the owner approves installing it) |
+| D4 | 412×915, 390×844 and 915×412 structural checks (no horizontal overflow, single column on phones) | structural DOM checks + Playwright screenshots (*amended 2026-12-20:* Playwright + Chromium are available, as used for the v0.5 release screens; `scripts/smoke/screens.py` pattern, isolated data, fixture/demo data only) |
 | D5 | Skill section is read-only (no trade language; owner-only list unchanged) | skill text test |
 
 ### §6.2 Live acceptance (owner's portfolio)
@@ -545,14 +598,14 @@ existing owner-only list (edit/delete/undo/import/undo-import) is unchanged.
 
 ## §9 Owner blockers / decisions (tracked; do not block unblocked work)
 
-1. **Release state:** the owner reports v0.5.0 released, but this repository
-   has no `v0.5.0` tag, `stocklens/__init__.py` says `0.4.0`, and the v0.5
-   work is on `v0.5-wip` (head `7c73201` at writing) not merged to `main`.
-   Reconcile (tag/merge as the owner decides) before `v0.8-wip` is branched,
-   so v0.8 builds on the released code.
+1. ~~Release state~~ — **resolved 2026-12-20:** `v0.5-wip` merged to `main`
+   (no squash), annotated tag `v0.5.0`, version `0.5.0`; `v0.8-wip` branched
+   from the tag.
 2. HTTPS (Tailscale serve) for installing the PWA and checking the 412 px
    layout on the device — unchanged from v0.5 G.
-3. Playwright + Chromium install (~150 MB) for screenshots — needs owner OK;
-   otherwise D4 relies on structural checks.
-4. Default thresholds (§3.2) and the option-income yield cut-off (12%,
-   §3.3) are proposals; confirm or change at freeze.
+3. ~~Playwright~~ — **resolved 2026-12-20:** available; D4 includes
+   screenshots (see §6.1 D4).
+4. ~~Thresholds / option-income cut-off~~ — **resolved 2026-12-20:**
+   option-income = category "Derivative Income" OR trailing yield ≥ 12%
+   (§3.3); §3.2 default thresholds stand as written, plus the small-portfolio
+   note (§3.2).

@@ -68,6 +68,8 @@ extras under ``etf_extras`` (NAV history is unavailable → labelled proxy).
 """
 from __future__ import annotations
 
+import re
+
 import math
 from datetime import date, datetime, timedelta, timezone
 
@@ -371,20 +373,35 @@ def _norm_fund_overview(src):
     return src
 
 
+_TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,11}$")
+
+
+def _ticker_or_none(value):
+    """A provider index label that is a ticker (funds_data indexes top
+    holdings by symbol); RangeIndex integers and free text -> None."""
+    if isinstance(value, str) and _TICKER_RE.match(value.strip()):
+        return value.strip()
+    return None
+
+
 def _norm_top_holdings(src):
-    """-> [{"name": str, "pct": float|None}] (provider units preserved)."""
+    """-> [{"symbol": str|None, "name": str, "pct": float|None}] (provider
+    units preserved). ``symbol`` comes from the funds_data index (v0.8
+    contract §1: previously dropped); names are never turned into symbols."""
     if src is None:
         return None
     rows = None
     if hasattr(src, "iterrows") and hasattr(src, "columns"):  # DataFrame
         cols = [str(c) for c in src.columns]
+        sym_col = next((c for c in cols if c.lower() in ("symbol", "ticker")), None)
         name_col = next((c for c in cols if "name" in c.lower()), cols[0] if cols else None)
         pct_col = next((c for c in cols if c != name_col
                         and ("percent" in c.lower() or "pct" in c.lower()
                              or "weight" in c.lower())), None)
         rows = []
-        for _, row in src.iterrows():
-            rows.append({"name": row[name_col] if name_col else None,
+        for idx, row in src.iterrows():
+            rows.append({"symbol": _ticker_or_none(row[sym_col] if sym_col else idx),
+                         "name": row[name_col] if name_col else None,
                          "pct": row[pct_col] if pct_col else None})
     elif isinstance(src, dict):
         # {name: pct} mapping | {"Name": [...], "Holding Percent": [...]} |
@@ -404,7 +421,7 @@ def _norm_top_holdings(src):
                     p = _num(pk.get(k))
                     if p is None and i < len(pkeys):
                         p = _num(pk[pkeys[i]])
-                    rows.append({"name": nm, "pct": p})
+                    rows.append({"symbol": _ticker_or_none(k), "name": nm, "pct": p})
             else:
                 for i in range(max(len(names), len(pcts))):
                     rows.append({"name": names[i] if i < len(names) else None,
@@ -417,7 +434,8 @@ def _norm_top_holdings(src):
             name = rec.get("name") or rec.get("Name")
             pct = _num(rec.get("pct", rec.get("Holding Percent",
                                               rec.get("weight"))))
-            rows.append({"name": str(name) if name is not None else None,
+            rows.append({"symbol": _ticker_or_none(rec.get("symbol") or rec.get("Symbol")),
+                         "name": str(name) if name is not None else None,
                          "pct": pct})
     else:
         return None
@@ -427,7 +445,8 @@ def _norm_top_holdings(src):
         pct = _num(rec.get("pct"))
         if name is None and pct is None:
             continue
-        out.append({"name": str(name) if name is not None else None,
+        out.append({"symbol": rec.get("symbol"),
+                    "name": str(name) if name is not None else None,
                     "pct": pct})
     return out or None
 

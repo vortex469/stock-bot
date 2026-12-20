@@ -48,6 +48,10 @@ def test_every_data_file_follows_a_redirected_data_dir(monkeypatch, tmp_path):
     monitor.save_config(monitor.load_config())
     assert (data / "monitor.json").exists()
     assert sec._ticker_cache().parent == data
+    from stocklens import portfolio_intel_data
+    assert portfolio_intel_data.config_path() == data / "portfolio_intel.json"
+    portfolio_intel_data.save_thresholds({"hhi": 0.2})       # guard raises if real
+    assert (data / "portfolio_intel.json").exists()
 
 
 def test_explicit_path_override_still_wins(monkeypatch, tmp_path):

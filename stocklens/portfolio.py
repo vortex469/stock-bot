@@ -46,7 +46,7 @@ import math
 import sqlite3
 from contextlib import contextmanager
 from datetime import date as _date
-from datetime import datetime
+from datetime import datetime, timedelta
 
 VALID_TX_TYPES = ("BUY", "SELL", "DIVIDEND", "SPLIT")
 VALID_DIST_TYPES = ("dividend", "return_of_capital", "unknown")
@@ -499,6 +499,15 @@ class PortfolioDB:
             "SELECT * FROM transactions WHERE symbol=? ORDER BY date, id", (sym,))]
         dists = [dict(r) for r in conn.execute(
             "SELECT * FROM distributions WHERE symbol=? ORDER BY ex_date, id", (sym,))]
+        return PortfolioDB._replay_rows(txs, dists)
+
+    @staticmethod
+    def _replay_rows(txs: list, dists: list) -> dict:
+        """The ledger replay over one symbol's rows (pure: no I/O). Shared by
+        ``positions()`` and the v0.8 intelligence reducers, so both compute
+        shares, cost basis and income with the same rules."""
+        txs = sorted(txs, key=lambda r: (r["date"], r["id"]))
+        dists = sorted(dists, key=lambda r: (r["ex_date"] or "9999-12-31", r["id"]))
         # events: transactions (tie 0) processed BEFORE distributions (tie 1)
         # on the same date, so a same-day buy counts toward shares-at-ex-date
         # (keeps record_dividend's cash amount consistent with the replay).
@@ -699,6 +708,135 @@ class PortfolioDB:
             "total_return": total_return,
             "total_return_pct": total_return * 100.0 if total_return is not None else None,
         }
+
+    # ------------------------------------------------------------------ #
+    # v0.8 read-only helpers (portfolio intelligence; no writes, no schema
+    # change). Every figure comes from the same replay as positions().
+    # ------------------------------------------------------------------ #
+    def _rows_until(self, on_date: str) -> tuple[list, list]:
+        with self._connect() as conn:
+            txs = [dict(r) for r in conn.execute(
+                "SELECT * FROM transactions WHERE date<=? ORDER BY date, id", (on_date,))]
+            dists = [dict(r) for r in conn.execute(
+                "SELECT * FROM distributions WHERE ex_date IS NOT NULL AND ex_date<=? "
+                "ORDER BY ex_date, id", (on_date,))]
+        return txs, dists
+
+    def holdings_on(self, on_date) -> dict:
+        """Symbols with shares > 0 at the end of ``on_date`` (ledger rows dated
+        on or before it): {symbol: {shares, total_cost, avg_cost, first_date,
+        realized_pnl, dividends_received, roc_received}}."""
+        d = _iso_date(on_date)
+        txs, dists = self._rows_until(d)
+        out = {}
+        for sym in sorted({t["symbol"] for t in txs}):
+            r = self._replay_rows([t for t in txs if t["symbol"] == sym],
+                                  [x for x in dists if x["symbol"] == sym])
+            if r["shares"] > 1e-9:
+                out[sym] = r
+        return out
+
+    def share_series(self, start, end) -> dict:
+        """Daily shares per symbol for every calendar date in [start, end]:
+        {symbol: {date: shares}} for symbols held at any point in the range."""
+        s, e = _iso_date(start, "start"), _iso_date(end, "end")
+        if s > e:
+            raise ValueError("start must be on or before end")
+        txs, _ = self._rows_until(e)
+        out: dict = {}
+        for sym in sorted({t["symbol"] for t in txs}):
+            rows = [t for t in txs if t["symbol"] == sym]
+            series, i, shares = {}, 0, 0.0
+            day = datetime.fromisoformat(s).date()
+            last = datetime.fromisoformat(e).date()
+            while i < len(rows) and rows[i]["date"] < s:
+                shares = self._apply_shares(shares, rows[i])
+                i += 1
+            while day <= last:
+                iso = day.isoformat()
+                while i < len(rows) and rows[i]["date"] <= iso:
+                    shares = self._apply_shares(shares, rows[i])
+                    i += 1
+                series[iso] = shares
+                day += timedelta(days=1)
+            if any(v > 1e-9 for v in series.values()):
+                out[sym] = series
+        return out
+
+    @staticmethod
+    def _apply_shares(shares: float, row: dict) -> float:
+        q = row["quantity"] or 0.0
+        if row["tx_type"] == "BUY":
+            return shares + q
+        if row["tx_type"] == "SELL":
+            return shares - q
+        if row["tx_type"] == "SPLIT" and q > 0:
+            return shares * q
+        return shares
+
+    def income_events(self, start, end) -> list:
+        """Recorded income with ex-date in [start, end], replay rules: an
+        unpaired distribution × shares held on its ex-date, or a DIVIDEND
+        transaction's stored cash typed by its paired distribution (None when
+        unpaired). [{symbol, ex_date, dist_type, amount_per_share, shares,
+        cash, kind: "distribution"|"dividend_cash"}] by (ex_date, symbol)."""
+        s, e = _iso_date(start, "start"), _iso_date(end, "end")
+        txs, dists = self._rows_until(e)
+        out = []
+        for sym in sorted({t["symbol"] for t in txs} | {d["symbol"] for d in dists}):
+            t = [x for x in txs if x["symbol"] == sym]
+            d = [x for x in dists if x["symbol"] == sym]
+            pairs = self._pair_dividends(t, d)
+            paired = {x["id"] for x in pairs.values()}
+
+            def held(on):
+                return self._replay_rows([x for x in t if x["date"] <= on], [])["shares"]
+
+            for row in d:
+                if row["id"] in paired or not (s <= row["ex_date"] <= e):
+                    continue
+                sh = held(row["ex_date"])
+                out.append({"symbol": sym, "ex_date": row["ex_date"],
+                            "dist_type": row["dist_type"],
+                            "amount_per_share": float(row["amount_per_share"]),
+                            "shares": sh, "cash": float(row["amount_per_share"]) * sh,
+                            "kind": "distribution"})
+            for row in t:
+                if row["tx_type"] != "DIVIDEND" or not (s <= row["date"] <= e):
+                    continue
+                pd_ = pairs.get(row["id"])
+                out.append({"symbol": sym, "ex_date": row["date"],
+                            "dist_type": pd_["dist_type"] if pd_ else None,
+                            "amount_per_share": float(pd_["amount_per_share"]) if pd_ else None,
+                            "shares": held(row["date"]), "cash": float(row["amount"] or 0.0),
+                            "kind": "dividend_cash"})
+        out.sort(key=lambda r: (r["ex_date"], r["symbol"], r["kind"]))
+        return out
+
+    def opening_balance_info(self, as_of=None) -> dict:
+        """Opening-balance imports in the ledger (v0.8 §3.4): a BUY noted
+        "Schwab opening balance" or a schwab_positions import batch that was
+        not undone. {"present", "date" (earliest opening BUY), "batches"}."""
+        from .portfolio_import import OPENING_NOTE
+
+        cutoff = _iso_date(as_of, "as_of") if as_of else "9999-12-31"
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MIN(date) AS d, COUNT(*) AS n FROM transactions "
+                "WHERE tx_type='BUY' AND note=? AND date<=?", (OPENING_NOTE, cutoff)).fetchone()
+            # a batch counts only through its transactions dated <= as_of (P5,
+            # review V3): one imported entirely after as_of is not in the ledger
+            brow = conn.execute(
+                "SELECT COUNT(DISTINCT b.batch_id) AS n, MIN(t.date) AS d "
+                "FROM import_batches b "
+                "JOIN transaction_audit a ON a.batch_id = b.batch_id AND a.action = 'INSERT' "
+                "JOIN transactions t ON t.id = a.tx_id "
+                "WHERE b.format = 'schwab_positions' AND b.undone_at IS NULL "
+                "AND t.date <= ?", (cutoff,)).fetchone()
+        dates = [d for d in (row["d"], brow["d"]) if d]
+        batches = int(brow["n"] or 0)
+        return {"present": bool(row["n"]) or bool(batches),
+                "date": min(dates) if dates else None, "batches": batches}
 
     # ------------------------------------------------------------------ #
     # list / edit / delete / undo (every change audited, all-or-nothing)

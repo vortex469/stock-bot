@@ -451,25 +451,63 @@ def _latest_per_period(points: list) -> list:
     return [best[k] for k in sorted(best)]
 
 
+class SplitHistory(list):
+    """[(iso_date, ratio)] with ``since``: the first date the split source
+    covers (None = unknown; injected bundles may give "splits_since")."""
+
+    def __init__(self, items=(), since=None):
+        super().__init__(items)
+        self.since = since
+
+
+def _trim_to_split_coverage(points: list, splits, notes: list) -> list:
+    """Drop share points the split history cannot adjust (v0.5 bug, fixed in
+    v0.8). A point is put on the as_of basis by every split after its filing
+    date (v0.5 §offerings amendment); splits before ``splits.since`` are not
+    in the source (Yahoo: the 10-year monthly bars), so a point filed before
+    that date may miss one — AAPL 2013 was adjusted for the 2020 4:1 split
+    but not the 2014 7:1 and showed +584% "dilution". Those points are
+    dropped with a note instead of being shown on a mixed basis."""
+    since = getattr(splits, "since", None)
+    if not since:
+        return points
+    basis = lambda p: str(p.get("filed_date") or p.get("period_end") or "")[:10]  # noqa: E731
+    kept = [p for p in points if basis(p) >= since]
+    dropped = len(points) - len(kept)
+    if dropped:
+        notes.append(f"share series: {dropped} point(s) filed before {since} dropped — the "
+                     f"split history covers {since} onward, so earlier points cannot be "
+                     "split-adjusted reliably")
+    return kept
+
+
 def _load_splits(symbol: str, fetch=None) -> list:
-    """[(iso_date, ratio)] stock splits — injected bundle 'splits' or Yahoo."""
+    """SplitHistory of (iso_date, ratio) — injected bundle 'splits' (+ optional
+    'splits_since') or Yahoo (``since`` = the first monthly bar)."""
+    since = None
     if fetch is not None:
         try:
-            raw = (fetch(symbol) or {}).get("splits")
+            bundle = fetch(symbol) or {}
+            raw = bundle.get("splits")
+            since = bundle.get("splits_since")
         except Exception:  # noqa: BLE001
             raw = None
     else:
         try:
             # The monthly bars carry a "Stock Splits" column; asking with the
             # same arguments as data.fetch_history's monthly call reuses the
-            # package's one history fetch (contract §1.1 budget). 10 years
-            # covers every split after a filing in the 5-year window.
+            # package's one history fetch (contract §1.1 budget). It covers
+            # 10 years only: ``since`` records that, and share points filed
+            # earlier are dropped (_trim_to_split_coverage).
             from .config import TIMEFRAMES
             interval, period = TIMEFRAMES["1mo"]
             df = _provider.ticker(symbol.upper()).history(
                 interval=interval, period=period, auto_adjust=False)
             col = next((c for c in getattr(df, "columns", []) if str(c).lower() == "stock splits"), None)
             raw = df[col][df[col] > 0] if col is not None else None
+            if col is not None and len(df.index):
+                first = df.index.min()
+                since = str(getattr(first, "date", lambda: first)())[:10]
         except Exception:  # noqa: BLE001
             raw = None
     out = []
@@ -479,7 +517,7 @@ def _load_splits(symbol: str, fetch=None) -> list:
             out.append((str(getattr(d, "date", lambda: d)())[:10], float(r)))
         except (TypeError, ValueError):
             continue
-    return out
+    return SplitHistory(out, since)
 
 
 def _split_adjust(points: list, splits, as_of_d: date, notes: list) -> list:
@@ -518,7 +556,8 @@ def _share_series(sym: str, as_of_d: date, notes: list, splits) -> tuple:
     diluted weighted shares; fallback: SEC shares-outstanding facts."""
     dil = sec.diluted_weighted_shares(sym)
     if dil:
-        pts = _latest_per_period(_filter_share_history(dil, as_of_d, notes))
+        pts = _trim_to_split_coverage(
+            _latest_per_period(_filter_share_history(dil, as_of_d, notes)), splits, notes)
         if len(pts) >= 2:
             pts = _split_adjust(pts, splits, as_of_d, notes)
             return (_clean_share_points(pts, splits, notes),
@@ -529,7 +568,8 @@ def _share_series(sym: str, as_of_d: date, notes: list, splits) -> tuple:
         return None, None
     notes.append("share series: diluted weighted shares unavailable (< 2 "
                  "quarterly points) — fell back to SEC shares-outstanding facts")
-    pts = _split_adjust(_filter_share_history(hist, as_of_d, notes), splits, as_of_d, notes)
+    pts = _trim_to_split_coverage(_filter_share_history(hist, as_of_d, notes), splits, notes)
+    pts = _split_adjust(pts, splits, as_of_d, notes)
     return _clean_share_points(pts, splits, notes), "sec_xbrl:shares_outstanding (fallback)"
 
 
