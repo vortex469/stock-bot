@@ -132,6 +132,12 @@ class LedgerConflict(ValueError):
 
 _EPS = 1e-6
 
+#: A cash dividend paid when no shares are held is recorded against the last
+#: day held only if that full sale was at most this many days before the pay
+#: date (ex-date to pay date is days to a few weeks); otherwise it is an error.
+AFTER_SALE_DAYS = 31
+AFTER_SALE_NOTE = "paid after sale; entitled on ex-date"
+
 
 def _iso_date(value, field: str = "date") -> str:
     """Validate/normalize a date to an ISO-8601 string. Raises ValueError."""
@@ -1184,7 +1190,7 @@ class PortfolioDB:
             # LEDGER COUNTS THEM (same-day trades before distributions), so
             # recorded income equals the broker's cash exactly
             for op, row in zip(ops, rows):
-                if row["status"] == "add" and op.get("_dist_id"):
+                if row["status"] == "add" and op.get("_dist_id") and not op.get("_after_sale"):
                     held = self._shares_on(conn, _symbol(op["symbol"]), _iso_date(op["date"]))
                     if held > _EPS:
                         conn.execute("UPDATE distributions SET amount_per_share=? WHERE id=?",
@@ -1270,6 +1276,8 @@ class PortfolioDB:
                     out.update(status="skip", reason=res)
                     return out
                 out["price"] = op.get("per_share")
+                if op.get("_recorded"):
+                    out["date"], out["note"] = op["_recorded"]
             else:
                 raise ValueError(f"unknown operation {kind!r}")
         except (ValueError, LedgerConflict, TransactionNotFound) as exc:
@@ -1318,23 +1326,67 @@ class PortfolioDB:
                 "symbol=? AND tx_type='DIVIDEND' AND date=? AND abs(amount-?) < 1e-6",
                 (sym, d, cash)):
             return "dividend already recorded (same date and cash amount)"
+        note = op.get("note") or ""
+        op["_after_sale"], op["_recorded"] = False, None
         with self._connect() as conn:
-            held = self._shares_on(conn, sym, d)
+            held, on = self._shares_on(conn, sym, d), d
             if held <= _EPS:
-                raise ValueError(f"no {sym} shares held on {d}, so the per-share amount "
-                                 "cannot be derived; import the buys first")
+                last = self._last_day_held(conn, sym, d)
+                if last is None:
+                    raise ValueError(f"no {sym} shares held on {d}, so the per-share amount "
+                                     "cannot be derived; import the buys first")
+                # paid after a full sale: the payout belongs to the shares
+                # held on the last day held (entitled on the ex-date, which
+                # was on or before it). Dated there; pay date kept.
+                on, held = last
+                note = AFTER_SALE_NOTE
+                op["_after_sale"] = True
+                if self._already_imported(
+                        ("dividend", sym, on, round(cash, 6)),
+                        "symbol=? AND tx_type='DIVIDEND' AND date=? AND abs(amount-?) < 1e-6",
+                        (sym, on, cash)):
+                    return "dividend already recorded (same date and cash amount)"
             per_share = cash / held
             cur = conn.execute(
                 "INSERT INTO distributions (symbol, ex_date, pay_date, amount_per_share, currency, "
                 "dist_type, source) VALUES (?,?,?,?,?,?,?)",
-                (sym, d, d, per_share, "USD", op["dist_type"], op.get("note") or ""))
+                (sym, on, d, per_share, "USD", op["dist_type"], op.get("note") or ""))
             op["_dist_id"] = cur.lastrowid
             conn.execute(
                 "INSERT INTO transactions (symbol, tx_type, quantity, price, amount, fees, date, note) "
                 "VALUES (?,?,?,?,?,?,?,?)",
-                (sym, "DIVIDEND", None, None, cash, 0.0, d, op.get("note") or ""))
+                (sym, "DIVIDEND", None, None, cash, 0.0, on, note))
+        op["_recorded"] = (on, note)
         op["per_share"] = per_share
         return None
+
+    @staticmethod
+    def _last_day_held(conn, sym: str, paid: str):
+        """For a payout on ``paid`` when no shares are held: (date, shares) of
+        the last day shares were held, if a full sale happened at most
+        AFTER_SALE_DAYS before. ``shares`` is the most held during that day
+        (holdings entering it, plus same-day buys before the closing sale).
+        None when there is no such recent sale (then it is not guessed)."""
+        start = (_date.fromisoformat(paid) - timedelta(days=AFTER_SALE_DAYS)).isoformat()
+        shares, last = 0.0, None
+        day, day_peak = None, 0.0
+        for r in conn.execute("SELECT tx_type, quantity, date FROM transactions WHERE symbol=? "
+                              "AND date<=? ORDER BY date, id", (sym, paid)):
+            if r["date"] != day:
+                day, day_peak = r["date"], shares
+            q = r["quantity"] or 0.0
+            if r["tx_type"] == "BUY":
+                shares += q
+            elif r["tx_type"] == "SELL":
+                shares -= q
+            elif r["tx_type"] == "SPLIT" and q > 0:
+                shares *= q
+            day_peak = max(day_peak, shares)
+            if r["tx_type"] == "SELL" and shares <= _EPS and day_peak > _EPS:
+                last = (r["date"], day_peak)
+        if last is None or shares > _EPS or last[0] < start:
+            return None
+        return last
 
     def import_batches(self, limit=20) -> list:
         with self._connect() as conn:
