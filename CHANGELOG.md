@@ -38,6 +38,9 @@ amendments through 2026-12-20). Independent review and its resolution:
 - Provider calls are shared across modules per package (`stocklens/provider.py`):
   an equity package makes 16 Yahoo calls (was 54), each accessor once, and
   fetches each SEC URL once.
+- SEC request limit (contract §1.1, amended 2026-12-20): ≤ 16 SEC requests
+  per company page, ≤ 5 requests/second, cached, User-Agent set (was "≤ 8",
+  below its own itemised list). Measured: 14 per equity package.
 - Chart: no empty pane, lower panes ~20% each, support/resistance zones,
   legend below the plot.
 - Historical prices for multiples and total return are split-adjusted only,
@@ -76,11 +79,6 @@ amendments through 2026-12-20). Independent review and its resolution:
   temp data folder is set.
 
 ### Known issues
-- **SEC request budget headline.** Contract §1.1 says "≤ 8 SEC calls" per
-  package, but its own itemised list (submissions 1, facts 1, primary docs
-  ≤ 5, full-text search ≤ 2 × ≤ 3 pages) already sums to 9–13, and Form 4
-  XML parses (≤ 5) are not listed. Measured per equity package: 14, each URL
-  once. Needs an owner decision: amend the number or drop a feature.
 - Package `generated_at_utc` is a date, not a UTC timestamp (review minor 2).
 - Stale docstrings: `company.py` (compare `dividend_yield`), `valuation.dcf`
   (net-debt source order) (minor 3).

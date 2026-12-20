@@ -117,7 +117,15 @@ Frontend (single owner): `web/static/app.js`, `web/static/style.css` —
   holders ×2, dividends ×1, price history ×1, research/segments ×1) and
   ≤ 8 SEC EDGAR calls (submissions ×1, XBRL facts ×1, primary documents ≤ 5
   [risk-factor diff 2 + guidance scan ≤ 3], full-text search ≤ 2 searches of
-  ≤ 3 pages each). ETF packages skip statement/earnings fetches after
+  ≤ 3 pages each).
+  *Amended 2026-12-20 (owner approval; review R6):* the SEC limit is
+  **≤ 16 SEC EDGAR requests per company page, ≤ 5 requests/second, cached,
+  User-Agent set** — replacing "≤ 8", which was below its own itemised list
+  and did not count Form 4 XML parses (≤ 5). Cached = each URL fetched at
+  most once per package (`stocklens.provider`); rate = ≥ 0.2 s between SEC
+  requests across threads (implemented: 0.25 s); every SEC request sends
+  the declared `SEC_USER_AGENT`. Measured per equity package: 14.
+  Pinned by `tests/test_budget.py`. ETF packages skip statement/earnings fetches after
   `classify_instrument` returns `etf` (provider returns empty anyway — but
   the budget rule still applies). `compare_symbols` builds each symbol's
   full package with the company page's own call (amended 2026-12-19: was

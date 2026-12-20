@@ -1371,13 +1371,14 @@ def filing_intelligence(symbol: str, count=25, as_of=None, fetch=None) -> dict:
     family (default 25). ``as_of`` defaults to today's UTC date; every
     filing_date/filed_date filter is ``<= as_of`` (R5).
 
-    SEC EDGAR call budget (contract §1.1 — ≤ 8 per call), counted:
+    SEC EDGAR calls made here (contract §1.1, amended 2026-12-20: ≤ 16 per
+    company page, ≤ 5/s, cached, User-Agent set), counted:
 
         1×  submissions JSON        (sec.get_json)      — every form family
         1×  XBRL companyfacts       (sec.share_count_history)
         2×  10-K primary documents  (sec.get_text)      — risk-factor diff
         3×  8-K primary documents   (sec.get_text)      — guidance scan (≤ 3)
-        = 7 ≤ 8
+        = 7 (the package adds Form 4 XML ≤ 5 and full-text search; ≤ 16 total)
 
     ``sec.get_cik`` reads the cached ticker→CIK map (a cache miss adds one
     call to company_tickers.json, outside the documented per-call budget).

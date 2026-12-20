@@ -133,3 +133,43 @@ def test_no_memo_outside_a_package(counted):
     provider.ticker("AAPL").info
     provider.ticker("AAPL").info
     assert yahoo[("AAPL", "info")] == 2
+
+
+# -- contract §1.1 as amended 2026-12-20: ≤ 16 SEC requests per company
+#    page, ≤ 5 requests/second, cached, User-Agent set ----------------------- #
+def test_equity_package_sec_total_within_amended_limit(counted):
+    _, sec_calls = counted("EQUITY")
+    company.company_package("AAPL")
+    assert sum(sec_calls.values()) <= 16, dict(sec_calls)
+
+
+def test_sec_requests_paced_to_at_most_five_per_second(monkeypatch):
+    import time
+    monkeypatch.setattr(sec, "_last_request", 0.0)
+    stamps = []
+    for _ in range(3):
+        sec._pace()
+        stamps.append(time.monotonic())
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    assert all(g >= 0.2 for g in gaps), gaps
+
+
+def test_every_sec_request_sends_the_user_agent(monkeypatch):
+    import io
+    import urllib.request
+    from stocklens import config
+    seen = []
+
+    class Resp(io.BytesIO):
+        headers = {}
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req.get_header("User-agent"))
+        return Resp(b"{}")
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sec, "_pace", lambda: None)
+    sec._get_json_raw("https://data.sec.gov/submissions/CIK0000000001.json")
+    sec._get_text_raw("https://www.sec.gov/Archives/x.htm")
+    assert len(seen) == 2 and all(ua == config.SEC_USER_AGENT and ua for ua in seen), seen
