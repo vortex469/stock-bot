@@ -446,8 +446,16 @@ dividend_intelligence(symbol, years=5, fetch=None) -> dict
 #  "frequency": "weekly"|"monthly"|"quarterly"|"annual"|"irregular"|None,
 #      # from median inter-payment interval: ≤9d weekly, ≤40d monthly,
 #      # ≤100d quarterly, ≤400d annual, else irregular
-#  "variable_distributions": bool,     # CV(amounts, last 12) > 0.15
+#  "variable_distributions": bool|None, # CV(amounts, last 12) > 0.15
+#      # *Amended 2026-12-20 (review R5):* None when undetermined (< 2
+#      # payments, or mean amount 0) — a missing input, excluded from the
+#      # ETF score (§3.5), never scored as "stable".
 #  "payout_ratio": float|None,         # companies: latest FY DPS / EPS
+#      # *Clarified 2026-12-20 (review R4):* DPS = ex-dates inside the same
+#      # 12 months as the EPS period (fiscal year ending at the EPS period
+#      # end; trailing 12 months when info.trailingEps is the fallback) —
+#      # never the running calendar year. None (+ note) when no dividends
+#      # fall in that window.
 #  "coverage": float|None,             # companies: TTM FCF / TTM dividends paid,
 #                                     #  BOTH IN DOLLARS (same 4 quarters); fallback
 #                                     #  FCF/share / trailing-365d DPS; |x| > 100 →

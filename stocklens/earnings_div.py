@@ -781,7 +781,7 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
         "yoy_growth": {},
         "cagr": None,
         "frequency": None,
-        "variable_distributions": False,
+        "variable_distributions": None,  # bool when determinable (contract amended 2026-12-20)
         "partial_years": [],
         "trailing_yield": None,         # percent: last year of payments / price
         "trailing_yield_basis": None,
@@ -893,10 +893,10 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
                          f"{len(last_amounts)} payment(s) (threshold 0.15)")
         else:
             notes.append("variable_distributions: mean amount is zero; "
-                         "flag False (undefined CV)")
+                         "None (undefined CV)")
     else:
-        notes.append("variable_distributions: fewer than 2 payments; flag "
-                     "False (undetermined)")
+        notes.append("variable_distributions: fewer than 2 payments; None "
+                     "(undetermined — not scored as stable)")
 
     # -- trailing / forward yield ---------------------------------------------------
     _yields(out, windowed, _info(bundle), today, notes)
@@ -905,9 +905,12 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
     if not is_etf:
         from . import fundamentals as _fundamentals
 
-        latest_year_total = None
-        if years_sorted:
-            latest_year_total = out["annual_totals"][years_sorted[-1]]
+        # Payout = DPS over the SAME 12 months as the EPS denominator (the
+        # latest calendar year is usually still running: review R4).
+        def _dps_for(end):
+            start = end - timedelta(days=365)
+            return round(sum(d["amount"] for d in dists if start < d["ex_date"] <= end), 6)
+        eps_end, eps_basis = None, None
         try:
             ann = _fundamentals.financial_statements(sym, frequency="annual",
                                                      years=2, fetch=fetch)
@@ -926,6 +929,9 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
                                     if isinstance(cells, dict)
                                     for d in cells})
                 eps_val = _num(inc[eps_row].get(eps_dates[-1])) if eps_dates else None
+                if eps_val is not None and eps_val > 0:
+                    eps_end = _to_date(eps_dates[-1])
+                    eps_basis = f"fiscal year ending {eps_dates[-1]}"
             if eps_val is None or eps_val <= 0:
                 # Documented fallback (A4 pattern): Yahoo income statements
                 # often carry no EPS row; info.trailingEps (TTM per share)
@@ -933,13 +939,20 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
                 trail = _num(_info(bundle).get("trailingEps"))
                 if trail is not None and trail > 0:
                     eps_val = trail
+                    eps_end, eps_basis = today, "trailing 12 months"
                     notes.append("payout_ratio: annual EPS unavailable from "
                                  "statements; using info.trailingEps (TTM "
                                  "per share) as denominator — mixed-period "
                                  "approximation")
-            if latest_year_total is not None and eps_val is not None and eps_val > 0:
-                out["payout_ratio"] = round(latest_year_total / eps_val, 4)
-            elif latest_year_total is not None:
+            dps = _dps_for(eps_end) if (dists and eps_end is not None) else None
+            if dps is not None and dps > 0 and eps_val is not None and eps_val > 0:
+                out["payout_ratio"] = round(dps / eps_val, 4)
+                notes.append(f"payout_ratio: dividends per share with ex-dates in the "
+                             f"{eps_basis} ({dps:g}) / EPS ({eps_val:g})")
+            elif dists and dps == 0:
+                notes.append(f"payout_ratio: no dividends with ex-dates in the "
+                             f"{eps_basis}; None (not zero)")
+            elif dists:
                 notes.append("payout_ratio: no positive annual EPS from "
                              "provider; None (not zero)")
         if isinstance(ttm, dict) and dists:

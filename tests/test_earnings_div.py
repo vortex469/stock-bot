@@ -422,16 +422,18 @@ class TestDividendIntelligence:
         out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
         assert out["variable_distributions"] is False
 
-    def test_variable_flag_false_with_fewer_than_two(self, eq_bundle):
+    def test_variable_flag_none_with_fewer_than_two(self, eq_bundle):
         eq_bundle["dividends"] = pd.Series({_ts("2026-06-15"): 0.25})
         out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
-        assert out["variable_distributions"] is False
+        assert out["variable_distributions"] is None      # undetermined, not "stable" (review R5)
         assert any("variable_distributions" in n for n in out["notes"])
 
     def test_payout_ratio_native(self, eq_bundle):
         out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
-        # latest annual total 1.03 / latest annual EPS 6.0
-        assert out["payout_ratio"] == pytest.approx(1.03 / 6.0, abs=1e-4)
+        # review R4: DPS over the EPS fiscal year (ex-dates 2025-10-01..
+        # 2026-09-30 = 1.02), not the running calendar year / FY EPS 6.0
+        assert out["payout_ratio"] == pytest.approx(1.02 / 6.0, abs=1e-4)
+        assert any("fiscal year ending 2026-09-30" in n for n in out["notes"])
 
     def test_payout_ratio_trailing_eps_fallback(self, eq_bundle):
         # Yahoo reality (amendment A4): income statements often carry no EPS
@@ -440,8 +442,10 @@ class TestDividendIntelligence:
             cells.pop("Diluted EPS", None)
         eq_bundle["info"]["trailingEps"] = 7.5
         out = E.dividend_intelligence("TEST", fetch=_fetch(eq_bundle))
-        # latest annual total 1.03 / 7.5 trailing EPS
-        assert out["payout_ratio"] == pytest.approx(1.03 / 7.5, abs=1e-4)
+        # trailing EPS -> trailing-12-month dividends (same window)
+        ttm = sum(v for d, v in _div_series().items()
+                  if TODAY - timedelta(days=365) < d.date() <= TODAY)
+        assert out["payout_ratio"] == pytest.approx(ttm / 7.5, abs=1e-4)
         assert any("trailingEps" in n for n in out["notes"])
 
     def test_payout_ratio_none_noted_without_eps(self):
@@ -516,7 +520,7 @@ class TestDividendIntelligence:
         assert out["yoy_growth"] == {}
         assert out["cagr"] is None
         assert out["frequency"] is None
-        assert out["variable_distributions"] is False
+        assert out["variable_distributions"] is None
         assert out["payout_ratio"] is None
         assert out["coverage"] is None
         assert out["errors"] == []
@@ -693,3 +697,26 @@ def test_eps_yoy_from_sec_when_yahoo_has_no_eps_row(eq_bundle, monkeypatch):
     assert any(n.startswith("eps_yoy: Yahoo has no EPS row; computed from SEC") for n in out["notes"])
     assert pytest.approx(22.6974, abs=1e-3) in [v for v in eps.values() if v is not None]
     assert set(eps) <= set(stmts_periods) | {"2024-09-28", "2025-09-27"}
+
+
+def test_payout_ratio_ignores_the_running_calendar_year():
+    # review R4 repro: $0.50 quarterly; FY (Sep) EPS 4.00 -> 2.00 / 4.00 = 0.50,
+    # however few payments the current calendar year has had so far
+    divs = pd.Series({**{_ts(f"{y}-{m:02d}-15"): 0.5 for y in (2025, 2026) for m in (1, 4, 7, 10)},
+                      _ts("2027-01-15"): 0.5})          # a new calendar year, 1 payment so far
+    bundle = {"info": {"quoteType": "EQUITY"}, "dividends": divs,
+              "statements_annual": _frames(A_PERIODS, eps0=4.0),
+              "statements_quarterly": _frames(Q_PERIODS)}
+    out = E.dividend_intelligence("TEST", fetch=_fetch(bundle))
+    assert out["payout_ratio"] == pytest.approx(0.50)
+
+
+def test_etf_without_distributions_is_not_scored_stable():
+    # review R5 repro: no distribution data must not score 100/100
+    from stocklens import fundamental_score as fs
+    d = E.dividend_intelligence("NEWETF", fetch=_fetch({
+        "info": {"quoteType": "ETF", "regularMarketPrice": 25.0}, "dividends": {}}))
+    assert d["variable_distributions"] is None
+    s = fs.score_etf(dividends=d)
+    assert s["total"] is None
+    assert "distribution_stability" in s["missing_components"]
