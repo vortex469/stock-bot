@@ -68,3 +68,22 @@ def test_payload_strings_have_no_trade_language(tmp_path):
                                   PI.opening_balance_limitation("2026-01-02")])
 def test_constant_texts(text):
     assert banned_hits(text) == []
+
+
+def test_cli_text_has_no_trade_language(tmp_path):
+    from stocklens.portfolio_intel_text import render
+    db = F.build(tmp_path)
+    hits = []
+    for name, snap in _scenarios(db):
+        for lb in ("1y", "3y"):
+            text = render(PI.compose(snap, lookback=lb, generated_at_utc="2026-06-30T21:00Z"))
+            hits += [(name, h) for h in banned_hits(text)]
+    assert hits == []
+
+
+def test_cli_help_for_intel_commands_has_no_trade_language():
+    from stocklens import cli
+    sp = cli.build_parser()._subparsers._group_actions[0].choices["portfolio"]
+    intel_help = " ".join(a.help or "" for a in sp._actions
+                          if a.help and ("'intel" in a.help))
+    assert intel_help and banned_hits(intel_help) == []

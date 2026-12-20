@@ -12,19 +12,18 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 | 0 Setup (worktree, venv symlink, progress doc) | done |
 | 1 Fixture + `portfolio_intel.py` (pure, §3.1–§3.7) | done — full suite 977 passed / 42 deselected (node on) |
 | 2 `portfolio_intel_data.py` + `portfolio.py` read-only helpers | done |
-| 3 API routes + CLI (§5.1, §5.2) | in progress |
-| 4 `#/intel` page (desktop, 412×915, 390×844, 915×412; More sheet) | — |
+| 3 API routes + CLI (§5.1, §5.2) | done |
+| 4 `#/intel` page (desktop, 412×915, 390×844, 915×412; More sheet) | in progress |
 | 5 Hermes SKILL.md read-only section (diff to owner first) | — |
 | 6 Acceptance (§6.1 fixture, §6.2 live read-only copy, screenshots) | — |
 | 7 Independent review + fixes | — |
 
 ## Next
 
-Phase 3: `GET /api/portfolio/intelligence` (sections, lookback, start; 422
-on bad params; session auth), `GET/PUT /api/portfolio/intelligence/config`
-(400 on invalid); CLI `portfolio intel` (text + --json) and
-`portfolio intel-config [--set k=v]`; P1 scan of CLI text; verify --offline
-intelligence composition check on the fixture.
+Phase 4: `#/intel` view in web/static/app.js + style.css (sidebar + More
+sheet entry, limitations banner, panels per §5.3, inline SVG bars/line, no
+Plotly), JS tests in the node harness (D3), structural phone checks (D4),
+P1 scan of the view source.
 
 ## Interpretations (contract ambiguous, not contradictory — recorded here,
 ## open for the owner; amend the contract if any is wrong)

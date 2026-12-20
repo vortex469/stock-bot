@@ -186,10 +186,60 @@ def _portfolio_change(db, args) -> int:
         return 1
 
 
+def _portfolio_intel(db, args) -> int:
+    """v0.8 `portfolio intel` (read-only report) and `portfolio intel-config`
+    (show; --set writes the threshold file — owner only). Usage errors exit 2."""
+    from . import portfolio_intel as PI
+    from . import portfolio_intel_data as PID
+
+    if args.portfolio_cmd == "intel":
+        from .portfolio_intel_text import render
+
+        secs = None
+        if args.sections is not None:
+            secs = [s.strip() for s in args.sections.split(",") if s.strip()]
+        try:
+            payload = PI.portfolio_intelligence(db, sections=secs, lookback=args.lookback,
+                                                start=args.start)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            _out(payload)
+        else:
+            print(render(payload), end="")
+        return 0
+    if args.set_values:
+        changes = {}
+        for item in args.set_values:
+            key, sep, value = item.partition("=")
+            try:
+                if not sep:
+                    raise ValueError
+                changes[key.strip()] = float(value)
+            except ValueError:
+                print(f"error: --set expects KEY=NUMBER, got {item!r}", file=sys.stderr)
+                return 2
+        try:
+            saved = PID.save_thresholds(changes)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        _out({"ok": True, "thresholds": saved, "file": str(PID.config_path())})
+        return 0
+    raw, _ = PID.load_thresholds()
+    thresholds, notes = PI.thresholds_from(raw)
+    _out({"thresholds": thresholds, "defaults": PI.DEFAULT_THRESHOLDS, "notes": notes,
+          "file": str(PID.config_path())})
+    return 0
+
+
 def cmd_portfolio(args) -> int:
     from .portfolio import PortfolioDB
 
     db = PortfolioDB(args.db)
+    if args.portfolio_cmd in ("intel", "intel-config"):
+        return _portfolio_intel(db, args)
     if args.portfolio_cmd == "add":
         tx_id = db.add_transaction(
             args.symbol, args.tx_type,
@@ -1011,6 +1061,38 @@ def cmd_verify(args) -> int:
 
     check("company_package wiring (offline, v0.5 modules stubbed — "
           "not a module test)", _company_composition)
+
+    def _intel_composition():
+        """v0.8 §6.3 gate 3: compose Portfolio Intelligence on the §4 fixture
+        (synthetic ledger in a temp dir, injected fetch — no network, never the
+        real ledger) and check hand-computed values."""
+        import importlib.util
+        import tempfile
+        from pathlib import Path
+
+        from . import config as _cfg
+        from . import portfolio_intel as PI
+
+        fx = Path(_cfg.PROJECT_DIR) / "tests" / "fixtures" / "portfolio_v08.py"
+        if not fx.exists():
+            raise FileNotFoundError(f"fixture missing: {fx}")
+        spec = importlib.util.spec_from_file_location("_stocklens_fixture_v08", fx)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory(prefix="stocklens-verify-") as d:
+            db = mod.build(Path(d))
+            out = PI.portfolio_intelligence(db, as_of=mod.AS_OF, fetch=mod.FixtureFetch())
+        missing = [s for s in PI.SECTIONS if not isinstance(out.get(s), dict)]
+        if missing or out["holdings_count"] != 4:
+            raise AssertionError(f"sections not composed: {missing}")
+        got = (out["allocation"]["total_value"], out["concentration"]["hhi_points"],
+               round(out["performance"]["portfolio"]["twr_pct"], 2),
+               out["income"]["forward"]["point"])
+        if got != (19660.0, 3403, 25.06, 5600.0):
+            raise AssertionError(f"fixture values differ from hand values: {got}")
+        return "fixture composed: 4 holdings, 6 sections, hand values match"
+
+    check("portfolio intelligence composition (offline fixture)", _intel_composition)
     if not args.offline:
         from . import data as D
 
@@ -1103,7 +1185,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("portfolio", help="portfolio database management")
     sp.add_argument("portfolio_cmd", choices=["add", "dividend", "list", "positions", "dividends", "import",
                                               "edit", "delete", "undo", "history",
-                                              "imports", "undo-import"])
+                                              "imports", "undo-import",
+                                              "intel", "intel-config"])
     sp.add_argument("--opening-date", dest="opening_date", default=None,
                     help="'import' of a Schwab Positions export: date for the opening BUYs")
     sp.add_argument("--dry-run", dest="dry_run", action="store_true",
@@ -1128,6 +1211,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--fees", type=float, default=None)
     sp.add_argument("--note", default=None)
     sp.add_argument("--prices", default=None, help="csv of symbols to fetch live prices for positions valuation")
+    sp.add_argument("--sections", default=None,
+                    help="'intel': csv subset of allocation,concentration,income,performance,risk,quality")
+    sp.add_argument("--lookback", default="3y", choices=["1y", "3y", "5y"],
+                    help="'intel': risk lookback (default 3y)")
+    sp.add_argument("--start", default=None, help="'intel': performance window start YYYY-MM-DD")
+    sp.add_argument("--json", action="store_true", help="'intel': JSON payload instead of text")
+    sp.add_argument("--set", dest="set_values", action="append", default=None, metavar="KEY=VALUE",
+                    help="'intel-config': set a threshold (owner only; repeatable)")
     sp.set_defaults(fn=cmd_portfolio)
 
     sp = sub.add_parser("screen", help="screen symbols with rules like rsi_below:35")

@@ -99,6 +99,7 @@ class _ProviderGuard(BaseHTTPMiddleware):
     _CHEAP_PATHS = frozenset({
         "/api/login", "/api/logout", "/api/health",
         "/api/monitor", "/api/monitor/config",
+        "/api/portfolio/intelligence/config",      # local file only
     })
     _CHEAP_DELETE = re.compile(r"^/api/alerts/\d+$")
 
@@ -577,6 +578,63 @@ def create_app() -> FastAPI:
             "as_of_utc": _now_utc(),
             "prices_source": "yahoo" if prices else None,
         })
+
+    # -- v0.8 portfolio intelligence (read-only; contract §5.1) ----------- #
+    @app.get("/api/portfolio/intelligence")
+    def portfolio_intelligence_view(sections: str | None = None, lookback: str = "3y",
+                                    start: str | None = None,
+                                    _: str = Depends(require_session)):
+        from stocklens import portfolio_intel as PI
+        from stocklens import portfolio_intel_data as PID
+
+        secs = None
+        if sections is not None:
+            secs = [s.strip() for s in sections.split(",") if s.strip()]
+            bad = [s for s in secs if s not in PI.SECTIONS]
+            if not secs or bad:
+                return _err(f"sections must be a comma-separated subset of "
+                            f"{list(PI.SECTIONS)}", status=422)
+        if lookback not in PI.LOOKBACK_YEARS:
+            return _err(f"lookback must be one of {sorted(PI.LOOKBACK_YEARS)}", status=422)
+        if start is not None:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", start):
+                return _err("start must be an ISO date (YYYY-MM-DD)", status=422)
+            try:
+                datetime.strptime(start, "%Y-%m-%d")
+            except ValueError:
+                return _err("start must be an ISO date (YYYY-MM-DD)", status=422)
+        try:
+            payload = PI.portfolio_intelligence(sections=secs, lookback=lookback, start=start)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        held = {r.get("symbol") for r in (payload.get("allocation") or {}).get("by_holding", [])}
+        ages = PID.package_cache_age_seconds()
+        payload["package_cache_age_seconds"] = {s: a for s, a in sorted(ages.items())
+                                                if not held or s in held}
+        return _json(payload)
+
+    @app.get("/api/portfolio/intelligence/config")
+    def portfolio_intelligence_config(_: str = Depends(require_session)):
+        from stocklens import portfolio_intel as PI
+        from stocklens import portfolio_intel_data as PID
+
+        raw, _notes = PID.load_thresholds()
+        thresholds, notes = PI.thresholds_from(raw)
+        return _json({"thresholds": thresholds, "defaults": PI.DEFAULT_THRESHOLDS,
+                      "notes": notes})
+
+    @app.put("/api/portfolio/intelligence/config")
+    def portfolio_intelligence_config_put(payload=Body(...),
+                                          _: str = Depends(require_session)):
+        from stocklens import portfolio_intel_data as PID
+
+        if not isinstance(payload, dict):
+            return _err("threshold config must be a JSON object", status=400)
+        try:
+            saved = PID.save_thresholds(payload)
+        except ValueError as exc:
+            return _err(str(exc), status=400)
+        return _json({"ok": True, "thresholds": saved})
 
     @app.post("/api/portfolio/transaction")
     def portfolio_add_transaction(payload: dict = Body(...),
