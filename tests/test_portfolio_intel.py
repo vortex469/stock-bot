@@ -414,3 +414,89 @@ def test_carry_forward_within_five_days(snap):
     p = PI.performance(snap)
     assert p["window"]["end"] == "2026-06-30"
     assert p["portfolio"]["twr_pct"] == approx(25.0586)       # FXA flat at 50 there
+
+
+# ----------------------------------------------------------------- §3.5 --- #
+def test_risk_hand_values_1y(snap):                           # R1
+    k = PI.risk(snap, lookback="1y")
+    assert k["window"] == {"start": "2025-06-30", "end": "2026-06-30", "days": 262}
+    # weights 3,960 / 8,900 / 6,000 over 18,860 (FXB excluded, renormalized)
+    assert k["weights"] == {"FXA": approx(0.209968, abs_=1e-6), "FXE1": approx(0.471898, abs_=1e-6),
+                            "FXE2": approx(0.318134, abs_=1e-6)}
+    # independent pandas check of the fixture series (ddof 1, √252)
+    assert k["volatility_annual_pct"] == approx(12.7837)
+    assert k["beta_vs_spy"] == approx(0.8218)
+    assert k["max_drawdown"] == {"pct": approx(-15.8658), "peak": "2026-02-26",
+                                 "trough": "2026-03-13", "recovery": None}
+    assert k["worst_month"] == {"period": "2026-03", "return_pct": approx(-14.6289)}
+    assert k["worst_quarter"] == {"period": "2026-Q1", "return_pct": approx(-11.594)}
+    assert "not the realized history" in k["method"]
+
+
+def _solo(snap, sym):
+    s = copy.deepcopy(snap)
+    s["holdings"] = [h for h in s["holdings"] if h["symbol"] == sym]
+    return s
+
+
+def test_beta_sanity_exact(snap):
+    # FXE1's daily return is exactly 0.8 × SPY's -> beta 0.8, vol 0.8 × SPY vol
+    assert PI.risk(_solo(snap, "FXE1"), "1y")["beta_vs_spy"] == 0.8
+    s = _solo(snap, "FXE1")
+    s["histories"]["FXE1"] = copy.deepcopy(s["histories"]["SPY"])    # SPY itself
+    assert PI.risk(s, "1y")["beta_vs_spy"] == 1.0
+
+
+def test_drawdown_recovery_date(snap):
+    s = _solo(snap, "FXE1")
+    adj = s["histories"]["FXE1"]["adj_close"]
+    lvl = adj["2026-02-26"]
+    for d in F.bdays("2026-06-01", "2026-06-30"):
+        adj[d] = lvl * 1.01                                         # back above the peak
+    k = PI.risk(s, "1y")
+    assert k["max_drawdown"]["recovery"] == "2026-06-01"
+
+
+def test_correlation_symmetric_diag_and_overlap(snap):        # R2
+    k = PI.risk(snap, "1y")
+    c = k["correlation"]
+    n = len(c["symbols"])
+    assert c["symbols"] == ["FXA", "FXB", "FXE1", "FXE2"] and c["min_overlap"] == 60
+    for i in range(n):
+        assert c["matrix"][i][i] == 1.0
+        for j in range(n):
+            assert c["matrix"][i][j] == c["matrix"][j][i]
+    i, j = c["symbols"].index("FXA"), c["symbols"].index("FXE1")
+    assert c["matrix"][i][j] == approx(0.964658, abs_=1e-6)
+    # FXB has 101 days (>= 60): correlated despite exclusion from the mix
+    assert c["matrix"][1][2] is not None
+    short = copy.deepcopy(snap)
+    adj = short["histories"]["FXB"]["adj_close"]
+    for d in [d for d in sorted(adj)][:50]:
+        adj.pop(d)                                            # 51 days -> 50 returns < 60
+    c2 = PI.risk(short, "1y")["correlation"]
+    b = c2["symbols"].index("FXB")
+    assert c2["matrix"][b][b] is None
+    assert all(c2["matrix"][b][x] is None for x in range(n) if x != b)
+
+
+def test_short_history_excluded_renormalized(snap):           # R3
+    k = PI.risk(snap, "1y")
+    assert k["excluded"] == [{"symbol": "FXB", "reason":
+                              "101 trading days of history in the 1y lookback (< 126)"}]
+    assert sum(k["weights"].values()) == approx(1.0, abs_=1e-6)
+    assert any("renormalized" in n and "FXB" in n for n in k["notes"])
+
+
+def test_risk_window_too_short_all_none(snap):
+    s = _solo(snap, "FXB")
+    k = PI.risk(s, "1y")
+    assert k["volatility_annual_pct"] is None and k["beta_vs_spy"] is None
+    assert any("fewer than 126" in n for n in k["notes"])
+
+
+def test_risk_default_lookback_3y_and_validation(snap):
+    k = PI.risk(snap)
+    assert k["lookback"] == "3y" and k["window"]["start"] == "2023-06-30"
+    with pytest.raises(ValueError):
+        PI.risk(snap, "2y")

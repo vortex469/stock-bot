@@ -882,3 +882,172 @@ def performance(snapshot, start=None) -> dict:
         series={"dates": days, "portfolio_index": pidx, "benchmark_index": bidx},
         history_limited=present, limitations=limitations,
         sources=sources, errors=errors, notes=notes)
+
+
+# --------------------------------------------------------------------------- #
+# §3.5 Risk (current mix)
+# --------------------------------------------------------------------------- #
+RISK_METHOD = (
+    "Current mix: today's market-value weights applied to each included "
+    "holding's historical daily total returns (dividend-adjusted closes), "
+    "rebalanced daily to constant weights. This describes how the current "
+    "holdings moved together; it is not the realized history of the account.")
+
+
+def lookback_start(as_of: str, lookback: str) -> str:
+    if lookback not in LOOKBACK_YEARS:
+        raise ValueError(f"lookback must be one of {sorted(LOOKBACK_YEARS)}, got {lookback!r}")
+    d = date.fromisoformat(as_of)
+    y = d.year - LOOKBACK_YEARS[lookback]
+    try:
+        return d.replace(year=y).isoformat()
+    except ValueError:                       # 29 Feb -> 28 Feb
+        return d.replace(year=y, day=28).isoformat()
+
+
+def _mean(xs):
+    return math.fsum(xs) / len(xs)
+
+
+def _cov(xs, ys):
+    mx, my = _mean(xs), _mean(ys)
+    return math.fsum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (len(xs) - 1)
+
+
+def _returns_on(series: dict, dates: list) -> list:
+    return [series[dates[i]] / series[dates[i - 1]] - 1.0 for i in range(1, len(dates))]
+
+
+def _pearson(a: dict, b: dict, lo: str, hi: str):
+    common = sorted(d for d in a if lo <= d <= hi and d in b)
+    if len(common) - 1 < MIN_CORR_OVERLAP:
+        return None
+    ra, rb = _returns_on(a, common), _returns_on(b, common)
+    va, vb = _cov(ra, ra), _cov(rb, rb)
+    if va <= 0 or vb <= 0:
+        return None
+    return _r(_cov(ra, rb) / math.sqrt(va * vb), 6)
+
+
+def _period_returns(dates, rets, key, lo, hi):
+    """Compounded mix return per COMPLETE period (all of its calendar days
+    inside [lo, hi]); key(d) -> (label, period_first_day, period_last_day)."""
+    acc: dict = {}
+    for d, r in zip(dates, rets):
+        label, first, last = key(d)
+        if first < lo or last > hi:
+            continue
+        acc[label] = acc.get(label, 1.0) * (1.0 + r)
+    return {k: v - 1.0 for k, v in acc.items()}
+
+
+def _month_key(d):
+    y, m = int(d[:4]), int(d[5:7])
+    nxt = date(y + (m == 12), m % 12 + 1, 1)
+    return f"{y:04d}-{m:02d}", f"{y:04d}-{m:02d}-01", (nxt - timedelta(days=1)).isoformat()
+
+
+def _quarter_key(d):
+    y, q = int(d[:4]), (int(d[5:7]) - 1) // 3 + 1
+    first = date(y, 3 * q - 2, 1)
+    nxt = date(y + (q == 4), (3 * q) % 12 + 1, 1)
+    return f"{y:04d}-Q{q}", first.isoformat(), (nxt - timedelta(days=1)).isoformat()
+
+
+def risk(snapshot, lookback="3y") -> dict:
+    as_of = snapshot["as_of"]
+    lo = lookback_start(as_of, lookback)
+    bench = snapshot.get("benchmark") or "SPY"
+    holdings = snapshot.get("holdings") or []
+    notes: list = []
+    errors: list = []
+    sources = {"returns": "yahoo:history (dividend-adjusted closes)",
+               "weights": "ledger × yahoo:quote", "benchmark": f"yahoo:history ({bench})"}
+    none = dict(lookback=lookback, window=None, weights={}, excluded=[],
+                volatility_annual_pct=None, beta_vs_spy=None, max_drawdown=None,
+                worst_month=None, worst_quarter=None,
+                correlation={"symbols": [], "matrix": [], "min_overlap": MIN_CORR_OVERLAP},
+                method=RISK_METHOD)
+    if not holdings:
+        return _section(as_of, **none, sources=sources, notes=["No holdings in the portfolio"])
+    spy = {d: v for d, v in _series(snapshot, bench, "adj_close", as_of).items() if d >= lo}
+    series = {h["symbol"]: {d: v for d, v in
+                            _series(snapshot, h["symbol"], "adj_close", as_of).items() if d >= lo}
+              for h in holdings}
+    excluded, incl = [], {}
+    for h in sorted(holdings, key=lambda x: x["symbol"]):
+        s = h["symbol"]
+        if h.get("market_value") is None:
+            excluded.append({"symbol": s, "reason": "no price (weight unknown)"})
+        elif len(series[s]) < MIN_RISK_DAYS:
+            excluded.append({"symbol": s, "reason": f"{len(series[s])} trading days of history "
+                             f"in the {lookback} lookback (< {MIN_RISK_DAYS})"})
+        else:
+            incl[s] = h["market_value"]
+    corr_syms = sorted(s for s in series if series[s])
+    matrix = []
+    for a in corr_syms:
+        row = []
+        for b in corr_syms:
+            row.append((1.0 if len(series[a]) - 1 >= MIN_CORR_OVERLAP else None) if a == b
+                       else _pearson(series[a], series[b], lo, as_of))
+        matrix.append(row)
+    corr = {"symbols": corr_syms, "matrix": matrix, "min_overlap": MIN_CORR_OVERLAP}
+    total = sum(h["market_value"] for h in holdings if h.get("market_value") is not None)
+    weights = {s: _r(v / sum(incl.values()), 6) for s, v in incl.items()} if incl else {}
+    if excluded and total:
+        cov_pct = _pct(sum(incl.values()), total)
+        notes.append(f"weights renormalized over included holdings ({cov_pct}% of priced "
+                     "value); excluded: " + ", ".join(e["symbol"] for e in excluded))
+    if not spy:
+        errors.append(f"benchmark {bench} history unavailable")
+    dates = sorted(d for d in spy if all(d in series[s] for s in incl))
+    if not incl or len(dates) < MIN_RISK_DAYS or not spy:
+        return _section(as_of, **dict(none, weights=weights, excluded=excluded,
+                                      correlation=corr),
+                        sources=sources, errors=errors,
+                        notes=notes + [f"risk window has fewer than {MIN_RISK_DAYS} common "
+                                       "trading days; metrics None"])
+    tw = sum(incl.values())
+    rets = {s: _returns_on(series[s], dates) for s in incl}
+    mix = [math.fsum(incl[s] / tw * rets[s][i] for s in incl) for i in range(len(dates) - 1)]
+    spy_r = _returns_on(spy, dates)
+    vol = math.sqrt(_cov(mix, mix)) * math.sqrt(252.0)
+    var_spy = _cov(spy_r, spy_r)
+    beta = _cov(mix, spy_r) / var_spy if var_spy > 0 else None
+    # drawdown on the cumulative mix index
+    level, peak, peak_d = 1.0, 1.0, dates[0]
+    mdd, mdd_peak, mdd_trough = 0.0, dates[0], dates[0]
+    levels = {dates[0]: 1.0}
+    for d, r in zip(dates[1:], mix):
+        level *= 1.0 + r
+        levels[d] = level
+        if level > peak:
+            peak, peak_d = level, d
+        dd = level / peak - 1.0
+        if dd < mdd:
+            mdd, mdd_peak, mdd_trough = dd, peak_d, d
+    recovery = None
+    if mdd < 0:
+        peak_level = levels[mdd_peak]
+        recovery = next((d for d in dates if d > mdd_trough and levels[d] >= peak_level), None)
+    months = _period_returns(dates[1:], mix, _month_key, dates[0], dates[-1])
+    quarters = _period_returns(dates[1:], mix, _quarter_key, dates[0], dates[-1])
+
+    def worst(per):
+        if not per:
+            return None
+        k = min(per, key=lambda x: (per[x], x))
+        return {"period": k, "return_pct": _r(per[k] * 100.0)}
+
+    if not months:
+        notes.append("no complete calendar month inside the risk window")
+    return _section(
+        as_of, lookback=lookback,
+        window={"start": dates[0], "end": dates[-1], "days": len(dates)},
+        weights=weights, excluded=excluded,
+        volatility_annual_pct=_r(vol * 100.0), beta_vs_spy=_r(beta, 4),
+        max_drawdown={"pct": _r(mdd * 100.0), "peak": mdd_peak if mdd < 0 else None,
+                      "trough": mdd_trough if mdd < 0 else None, "recovery": recovery},
+        worst_month=worst(months), worst_quarter=worst(quarters), correlation=corr,
+        method=RISK_METHOD, sources=sources, errors=errors, notes=notes)
