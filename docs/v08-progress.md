@@ -20,7 +20,25 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 
 ## Next
 
-Phase 7: gates (§6.3 1–6), then independent review + fixes.
+Phase 7: independent review (docs/reviews/v0.8-review.md), fixes with
+regression tests, gates re-run.
+
+Phase 7 gates, first run (at f656b5e + scripts/smoke/intel_smoke.py):
+1. Offline suite: PASS, 1048 passed / 42 deselected (node on, guard on).
+2. Network suite: **FAIL, 41/42.** `tests/acceptance/test_v05_walkthrough.py::
+   test_4_aapl_buybacks_not_dilution`. PRE-EXISTING: it fails identically on
+   the v0.5.0 tag (checked in a throwaway worktree), and sec_intel.py is
+   unchanged since main. Cause: SEC's newer filings restate 2013-Q2 AAPL
+   shares for the 2014 7:1 split while 2013-Q1 stays unadjusted; the split
+   date is after both periods, so `_split_ratio` over the interval is 1 and
+   the ×6.84 step is reported as dilution. v0.5 code + provider drift,
+   outside the v0.8 contract: owner decision (open question 2).
+3. `stocklens verify --offline`: PASS, 38/38 incl. the intelligence fixture check.
+4. Integration smoke (scripts/smoke/intel_smoke.py, temp server on a free
+   port, synthetic 10-symbol public ledger): 25/25 PASS live; cold 29.9 s
+   (≤ 90), warm 1.8 s (≤ 10). Offline (fixture) 23/23.
+5. Live acceptance: 26/26 PASS (docs/reviews/v0.8-acceptance.md).
+6. D4: 4/4 viewports PASS; screenshots in docs/reviews/v0.8-screens/.
 
 Phase 6 notes: acceptance record docs/reviews/v0.8-acceptance.md. Live F4
 found a real bug: a window with < 2 SPY trading days returned
@@ -109,3 +127,5 @@ open deviation. If rejected, `093f868` is reverted and A1 is restated.
 ## Open questions
 
 1. Amendment A-2026-12-20-1 above: approve or reject (owner).
+2. Gate 2 pre-existing failure (v0.5 SEC split restatement, see Next):
+   fix in v0.8 as a scoped v0.5 bug fix, or defer and record (owner).
