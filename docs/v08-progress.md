@@ -16,12 +16,25 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 | 4 `#/intel` page (desktop, 412×915, 390×844, 915×412; More sheet) | done |
 | 5 Hermes SKILL.md read-only section (diff to owner first) | done |
 | 6 Acceptance (§6.1 fixture, §6.2 live read-only copy, screenshots) | done — fixture 31/31, live 26/26 (first live run 25/26: F4, fixed), screenshots taken; docs/reviews/v0.8-acceptance.md |
-| 7 Independent review + fixes | — |
+| 7 Independent review + fixes | done — 2 MAJOR + 1 SIGNIFICANT found and fixed (0f21f65, 8 regression tests); 6 minor logged; gates re-run (docs/reviews/v0.8-review.md) |
 
 ## Next
 
-Phase 7: independent review (docs/reviews/v0.8-review.md), fixes with
-regression tests, gates re-run.
+**All build phases (0–7) are done. Stopped here, as instructed.** Nothing
+is merged, tagged or version-bumped: `__version__` is still 0.5.0, there is
+no `v0.8.0` tag, and `v0.8-wip` is not merged into `main`. Remaining before
+the tag (§6.3 gates 8–9, P12) are owner decisions:
+- open questions 1–2 below (amendment A-2026-12-20-1; gate 2 v0.5 failure),
+- the K6 SKILL.md wording fix (owner-approved skill diff),
+- version bump to 0.8.0, then merge + annotated tag, on owner approval.
+
+Phase 7 notes: the independent reviewer read only the contract, the diff
+and the tests. Findings V1 (split basis), V2 (same-flows oversell) and V3
+(opening balance after as_of, P5) were fixed in 0f21f65 with
+tests/test_portfolio_intel_review.py. K1 = the proposed amendment; K2–K6
+are logged in the review. Gates after the fixes: offline 1056 passed;
+network 41/42 (same pre-existing failure); verify PASS; smoke 25/25 live
+(cold 28.4 s, warm 1.7 s); live 26/26; fixture 31/31; D4 4/4.
 
 Phase 7 gates, first run (at f656b5e + scripts/smoke/intel_smoke.py):
 1. Offline suite: PASS, 1048 passed / 42 deselected (node on, guard on).
