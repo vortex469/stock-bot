@@ -1177,3 +1177,59 @@ def test_insider_4a_amendment_is_not_counted_twice(monkeypatch):
     assert [f["form"] for f in out["filings"]] == ["4/A", "4"]
     assert out["net_insider_shares_90d"] == 500.0          # once, not 1000
     assert any("amended by a later 4/A" in n for n in out["notes"])
+
+
+# -- v0.5 bug, fixed in v0.8: share points older than the split history ---- #
+# Network gate 2 (test_4_aapl_buybacks_not_dilution) began failing: Yahoo's
+# 10-year monthly bars carry only the 2020 4:1 split, not the 2014 7:1, while
+# SEC's diluted-share series reaches back to 2008. 2013-Q1 (filed before the
+# 7:1) was adjusted x4 only; 2013-Q2 (restated x7 in a filing after it) x4
+# too, so a x6.84 step showed as +584% "dilution".
+_AAPL_LIKE = (("2013-01-01", "2013-03-30", "2013-04-24", 946.035e6),    # pre-7:1, as filed
+              ("2013-03-31", "2013-06-29", "2014-07-23", 6.469854e9),   # restated x7 (partial)
+              ("2017-01-01", "2017-04-01", "2017-05-03", 5.26e9),       # pre-4:1
+              ("2017-04-02", "2017-07-01", "2017-08-02", 5.21e9),       # buyback -1%
+              ("2017-07-02", "2017-09-30", "2017-11-03", 5.08e9))       # buyback -2.5%
+
+
+def test_points_before_split_coverage_dropped_partial_restatement_7_for_1(monkeypatch):
+    # split source covers 2016-12-01 onward: the 2014 7:1 is NOT in it
+    monkeypatch.setattr(SI, "_load_splits", lambda symbol, fetch=None:
+                        SI.SplitHistory([("2020-08-31", 4.0)], since="2016-12-01"))
+    fakes = SecFakes(submissions=_submissions(BASE_FILINGS), diluted_history=_dil_points(*_AAPL_LIKE))
+    fakes.install(monkeypatch)
+    out = SI.offerings_and_dilution("TEST", as_of="2026-06-30")
+    assert out["dilution_events"] == []                        # was +584% on 2013-Q1 -> Q2
+    assert [e["from_period"] for e in out["buyback_events"]] == ["2017-07-01"]
+    assert min(p["period_end"] for p in out["share_count_history"]) >= "2016-12-01"
+    assert all(p["split_factor"] == 4.0 for p in out["share_count_history"])
+    assert any("2 point(s) filed before 2016-12-01 dropped" in n for n in out["notes"])
+
+
+def test_full_split_coverage_keeps_old_points_and_adjusts_them(monkeypatch):
+    # the same series with a source that knows the 7:1: nothing dropped
+    monkeypatch.setattr(SI, "_load_splits", lambda symbol, fetch=None:
+                        SI.SplitHistory([("2014-06-09", 7.0), ("2020-08-31", 4.0)], since="1990-01-01"))
+    fakes = SecFakes(submissions=_submissions(BASE_FILINGS), diluted_history=_dil_points(*_AAPL_LIKE))
+    fakes.install(monkeypatch)
+    out = SI.offerings_and_dilution("TEST", as_of="2026-06-30")
+    assert out["dilution_events"] == []
+    assert len(out["share_count_history"]) == 5
+    assert out["share_count_history"][0]["split_factor"] == 28.0
+
+
+def test_unknown_split_coverage_trims_nothing():
+    notes = []
+    pts = _share_points(("2013-03-30", "2013-04-24", 1.0), ("2017-04-01", "2017-05-03", 1.0))
+    assert SI._trim_to_split_coverage(pts, [("2020-08-31", 4.0)], notes) == pts   # plain list
+    assert SI._trim_to_split_coverage(pts, SI.SplitHistory([], since=None), notes) == pts
+    assert notes == []
+
+
+_REAL_LOAD_SPLITS = SI._load_splits      # captured before the autouse stub replaces it
+
+
+def test_load_splits_since_from_bundle_and_list_compatible():
+    s = _REAL_LOAD_SPLITS("X", lambda _s: {"splits": [("2020-08-31", 4.0)], "splits_since": "2016-12-01"})
+    assert s == [("2020-08-31", 4.0)] and s.since == "2016-12-01"
+    assert _REAL_LOAD_SPLITS("X", lambda _s: {"splits": None}).since is None

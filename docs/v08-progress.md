@@ -24,9 +24,16 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 is merged, tagged or version-bumped: `__version__` is still 0.5.0, there is
 no `v0.8.0` tag, and `v0.8-wip` is not merged into `main`. Remaining before
 the tag (§6.3 gates 8–9, P12) are owner decisions:
-- open questions 1–2 below (amendment A-2026-12-20-1; gate 2 v0.5 failure),
-- the K6 SKILL.md wording fix (owner-approved skill diff),
+- ~~open questions 1–2~~ (amendment approved; gate 2 fixed), ~~K6~~ (fixed,
+  skill installed 2026-12-20),
 - version bump to 0.8.0, then merge + annotated tag, on owner approval.
+
+Owner decisions 2026-12-20 (all done): amendment A-2026-12-20-1 in the
+contract + "% of ETF value" labels; gate-2 fix; K6 fixed + skill installed
+(backup SKILL.md.bak-20261220T153547Z); v0.8-wip pushed (no merge, no tag).
+Gates now: offline 1062 passed; network 42/42; verify PASS; fixture 31/31.
+Preview: v0.8-wip on 127.0.0.1 with a fresh copy of the real data folder
+(launcher in the session scratchpad, not in the repo).
 
 Phase 7 notes: the independent reviewer read only the contract, the diff
 and the tests. Findings V1 (split basis), V2 (same-flows oversell) and V3
@@ -38,14 +45,20 @@ network 41/42 (same pre-existing failure); verify PASS; smoke 25/25 live
 
 Phase 7 gates, first run (at f656b5e + scripts/smoke/intel_smoke.py):
 1. Offline suite: PASS, 1048 passed / 42 deselected (node on, guard on).
-2. Network suite: **FAIL, 41/42.** `tests/acceptance/test_v05_walkthrough.py::
-   test_4_aapl_buybacks_not_dilution`. PRE-EXISTING: it fails identically on
-   the v0.5.0 tag (checked in a throwaway worktree), and sec_intel.py is
-   unchanged since main. Cause: SEC's newer filings restate 2013-Q2 AAPL
-   shares for the 2014 7:1 split while 2013-Q1 stays unadjusted; the split
-   date is after both periods, so `_split_ratio` over the interval is 1 and
-   the ×6.84 step is reported as dilution. v0.5 code + provider drift,
-   outside the v0.8 contract: owner decision (open question 2).
+2. Network suite: FAIL, 41/42 at first (`test_4_aapl_buybacks_not_dilution`,
+   pre-existing: it failed identically on the v0.5.0 tag). **Fixed
+   2026-12-20 on owner decision (trim to split coverage); now 42/42.**
+   CORRECTED DIAGNOSIS: the first note here said "SEC restates 2013-Q2 while
+   2013-Q1 stays unadjusted; the split is after both periods". That was
+   wrong. The actual cause: the split history comes from Yahoo's 10-year
+   monthly bars, which carry only the 2020 4:1 split and not the 2014 7:1,
+   while SEC's share series reaches back to 2008. 2013-Q1 was adjusted ×4
+   only, so the step to the ×7-restated 2013-Q2 read as +584%. Fix:
+   share points filed before the split history's first date are dropped
+   with a note (`_trim_to_split_coverage`, `SplitHistory.since`), with no
+   extra provider call. CHANGELOG: "v0.5 bug, fixed in v0.8". A first
+   attempt (a restatement matcher against known splits) could not catch
+   this, because the 7:1 is not in the known history; it was not committed.
 3. `stocklens verify --offline`: PASS, 38/38 incl. the intelligence fixture check.
 4. Integration smoke (scripts/smoke/intel_smoke.py, temp server on a free
    port, synthetic 10-symbol public ledger): 25/25 PASS live; cold 29.9 s
@@ -141,5 +154,5 @@ to "% of ETF value" (text report, source label) on approval.
 ## Open questions
 
 1. ~~Amendment A-2026-12-20-1~~: approved 2026-12-20.
-2. Gate 2 pre-existing failure (v0.5 SEC split restatement, see Next):
-   fix in v0.8 as a scoped v0.5 bug fix, or defer and record (owner).
+2. ~~Gate 2 pre-existing failure~~: fixed 2026-12-20 (owner chose "trim to
+   split coverage").

@@ -3,6 +3,21 @@
 All notable changes to StockLens. Versions before 0.5.0 are recorded in
 their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 
+## [0.8.0] — unreleased
+
+Portfolio Intelligence. Contract: `docs/v08-contract.md` (frozen, with dated
+amendments). Acceptance: `docs/reviews/v0.8-acceptance.md`; independent
+review and its resolution: `docs/reviews/v0.8-review.md`.
+
+### Fixed
+- **SEC share-count history older than the split history (v0.5 bug, fixed
+  in v0.8).** Splits come from the 10-year monthly price bars, but SEC's
+  share series reaches further back. A point filed before that window could
+  miss a split (AAPL 2013 was adjusted for the 2020 4:1 split but not the
+  2014 7:1), and a partially restated step showed as +584% dilution. Share
+  points filed before the split history's first date are now dropped with
+  a note; no extra provider call.
+
 ## [0.5.0] — unreleased
 
 Fundamental research, portfolio editing and import, and a phone-ready
