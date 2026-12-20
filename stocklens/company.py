@@ -149,7 +149,7 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
     if active("statements"):
         if skip_for_etf("statements", "funds have no corporate financial "
                         "statements"):
-            statements = {"annual": None, "quarterly": None, "ttm": None}
+            statements = None          # contract: ETF sections are None, not a dict of Nones
         else:
             statements = {}
             for freq in ("annual", "quarterly", "ttm"):

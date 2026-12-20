@@ -43,7 +43,7 @@ check("company AAPL equity package", eq.get("quote_type") == "equity" and eq.get
       and eq.get("not_applicable") == [], f"{eq.get('quote_type')} {eq.get('not_applicable')}")
 et = s.get(B + "/api/company/SCHD").json()
 check("company SCHD ETF: company sections not applicable", set(et.get("not_applicable") or []) >=
-      {"statements", "health", "dcf", "historical", "sec", "earnings"} and all(v is None for v in (et.get("statements") or {}).values()), et.get("not_applicable"))
+      {"statements", "health", "dcf", "historical", "sec", "earnings"} and et.get("statements") is None, et.get("not_applicable"))
 check("ETF errors empty", et.get("errors") == [], et.get("errors"))
 r = s.get(B + "/api/company/AAPL?sections=valuation,dcf&dcf_growth=0.05&dcf_discount=0.09&dcf_terminal=0.02&dcf_years=5")
 d = r.json().get("dcf") or {}

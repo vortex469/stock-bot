@@ -23,7 +23,7 @@ def test_1_statements_annual_quarterly_ttm(packages, sym):
 
 def test_1_etf_has_no_statements(packages):
     st = packages["SCHD"]["statements"]
-    assert st == {"annual": None, "quarterly": None, "ttm": None}
+    assert st is None
     assert any("statements: not applicable to ETFs" in n for n in packages["SCHD"]["notes"])
 
 

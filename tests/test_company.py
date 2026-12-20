@@ -489,7 +489,7 @@ def test_etf_skips_company_sections(stubs, monkeypatch):
                         lambda sym, fetch=None: {"quote_type": "etf", "errors": [], "notes": []})
     pkg = company.company_package("TEST")
     assert pkg["not_applicable"] == list(company.ETF_NOT_APPLICABLE)
-    for name in ("health", "dcf", "scenarios", "historical", "sec", "earnings"):
+    for name in ("statements", "health", "dcf", "scenarios", "historical", "sec", "earnings"):
         assert pkg[name] is None, name
     assert pkg["errors"] == []
     for name in ("health", "dcf", "sec", "earnings", "statements", "historical"):
@@ -510,3 +510,16 @@ def test_etf_valuation_holdings_pe_only():
 
 def test_equity_has_empty_not_applicable(stubs):
     assert company.company_package("TEST")["not_applicable"] == []
+
+
+def test_etf_statements_none_and_never_fetched(stubs, monkeypatch):
+    # contract §5: an ETF's statements block is None, not {"annual": None, ...}
+    monkeypatch.setattr(fundamentals, "classify_instrument",
+                        lambda sym, fetch=None: {"quote_type": "etf", "errors": [], "notes": []})
+    calls = []
+    monkeypatch.setattr(fundamentals, "financial_statements",
+                        lambda sym, frequency=None, fetch=None: calls.append(frequency))
+    pkg = company.company_package("TEST", sections=("statements",))
+    assert pkg["statements"] is None
+    assert calls == []
+    assert "statements" in pkg["not_applicable"]
