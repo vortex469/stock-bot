@@ -991,7 +991,10 @@ def create_app() -> FastAPI:
         scenarios_out: dict = {}
         for name in ("bullish", "neutral", "bearish"):
             deltas = valuation.SCENARIO_DELTAS[name]
-            scen_overrides = {k: base[k] + d for k, d in deltas.items()}
+            # centred on the user's case: every override carries through
+            # (years, terminal too); the frozen deltas shift from there, so
+            # neutral == the base DCF (review R7)
+            scen_overrides = {**overrides, **{k: base[k] + d for k, d in deltas.items()}}
             derivations = {k: f"assumption {k!r} {d:+} ({name})"
                            for k, d in deltas.items()}
             try:

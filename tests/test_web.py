@@ -1052,3 +1052,35 @@ def test_compare_view_periods_na_and_issue_summary():
     cell = js[js.index("function cmpCell("):]
     cell = cell[:cell.index("\n}\n")]
     assert "not_applicable" in cell and "'n/a'" in cell
+
+
+def test_company_dcf_route_scenarios_centre_on_user_assumptions(client, monkeypatch):
+    # review R7: neutral == the user's base DCF; years/terminal carry through
+    from stocklens import valuation
+    from tests.test_valuation import _po, _recent_quarter_ends
+    qends = _recent_quarter_ends(4)
+    bundle = {"info": {"sharesOutstanding": 100, "totalDebt": 0.0, "totalCash": 0.0,
+                       "currentPrice": 50.0},
+              "statements": {"cashflow": _po({q.isoformat(): {"Free Cash Flow": 250.0}
+                                              for q in qends})}}
+    monkeypatch.setattr(valuation, "_get_bundle", lambda *a, **k: (bundle, []))
+    _set_password(client)
+    r = client.get("/api/company/TEST/dcf?growth=0.02&years=5&terminal=0.01&discount=0.12")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    base, sc = body["dcf"], body["scenarios"]
+    assert base["per_share"] is not None
+    assert sc["neutral"]["per_share"] == pytest.approx(base["per_share"])
+    for name in ("bullish", "neutral", "bearish"):
+        used = sc[name]["assumptions_used"]
+        assert used["years"] == 5 and used["terminal_growth"] == pytest.approx(0.01), name
+    assert sc["bullish"]["per_share"] >= sc["neutral"]["per_share"] >= sc["bearish"]["per_share"]
+
+
+def test_dcf_panel_shows_route_errors_and_labels_fcf_growth():
+    js = _app_js()
+    i = js.index("function paintDcf(data)")
+    body = js[i:js.index("const num = (label, id, value, step)", i)]
+    assert "data.errors" in body and "'Scenario notes'" in body     # review R7
+    assert "'FCF growth %/yr'" in js and "Revenue growth %/yr" not in js
+    assert "yrs > 20" in js and "yrs > 30" not in js               # server allows 1–20

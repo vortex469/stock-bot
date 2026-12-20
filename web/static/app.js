@@ -4700,6 +4700,10 @@ function coValuationCard(pkg, sym) {
     dcfOut.appendChild(table(
       [{ label: 'Scenario' }, { label: 'Per share', num: true }, { label: 'Equity value', num: true }, { label: 'Enterprise value', num: true }],
       sRows));
+    /* why a scenario is blank (e.g. ordering withheld, guard): route-level errors/notes */
+    if (data && Array.isArray(data.errors)) for (const e of data.errors) dcfOut.appendChild(el('div', { class: 'co-err' }, '⚠ ' + e));
+    const scDisc = data && Array.isArray(data.notes) && data.notes.length ? coDisclosure('Scenario notes', [], data.notes) : null;
+    if (scDisc) dcfOut.appendChild(scDisc);
     const dcfDisc = coDisclosure('DCF notes', d.errors, d.notes);
     if (dcfDisc) dcfOut.appendChild(dcfDisc);
   }
@@ -4707,7 +4711,7 @@ function coValuationCard(pkg, sym) {
   const num = (label, id, value, step) => el('div', { class: 'form-field' },
     el('label', { for: id }, label),
     el('input', { class: 'input', id, type: 'number', value: String(value), step: String(step), min: '0' }));
-  const gIn = num('Revenue growth %/yr', 'co-dcf-g', 10, 0.5);
+  const gIn = num('FCF growth %/yr', 'co-dcf-g', 10, 0.5);
   const dIn = num('Discount rate %/yr', 'co-dcf-d', 10, 0.5);
   const tIn = num('Terminal growth %/yr', 'co-dcf-t', 2.5, 0.25);
   const yIn = num('Years', 'co-dcf-y', 10, 1);
@@ -4717,7 +4721,7 @@ function coValuationCard(pkg, sym) {
     const dr = Number($('#co-dcf-d').value) / 100;
     const tg = Number($('#co-dcf-t').value) / 100;
     const yrs = Math.round(Number($('#co-dcf-y').value));
-    if (!isFinite(g) || !isFinite(dr) || !isFinite(tg) || !isFinite(yrs) || yrs < 1 || yrs > 30) {
+    if (!isFinite(g) || !isFinite(dr) || !isFinite(tg) || !isFinite(yrs) || yrs < 1 || yrs > 20) {
       toast('Enter valid DCF assumptions', 'warn');
       return;
     }
