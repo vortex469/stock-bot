@@ -241,3 +241,13 @@ def test_preview_of_a_missing_database_creates_no_file(tmp_path):
     with PortfolioDB.for_preview(path) as (db, copied):
         assert copied is True
     assert not path.exists()
+
+
+# -- closed positions need no quote ---------------------------------------- #
+def test_closed_position_has_zero_market_value_without_a_price(db):
+    _run(db, AFTER_SALE)                                  # ABCD bought and fully sold
+    db.add_transaction("WXYZ", "BUY", quantity=2, price=10, date="2026-01-05")
+    pos = db.positions({"WXYZ": 12.0})                    # no quote for ABCD
+    assert pos["ABCD"]["market_value"] == 0.0 and pos["ABCD"]["total_pnl"] is not None
+    assert pos["WXYZ"]["market_value"] == pytest.approx(24.0)
+    assert db.positions({})["WXYZ"]["market_value"] is None   # open + unpriced: still None

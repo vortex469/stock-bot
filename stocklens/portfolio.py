@@ -641,7 +641,8 @@ class PortfolioDB:
 
         See module docstring for the returns math. ``price_map`` maps
         symbol -> current price; symbols missing from it get ``None`` for
-        market-dependent components. ``annualize_income`` annualizes
+        market-dependent components, except closed positions (0 shares),
+        whose market value is 0 without a price. ``annualize_income`` annualizes
         ``income_yield_pct`` over the holding period.
         """
         price_map = price_map or {}
@@ -661,7 +662,13 @@ class PortfolioDB:
                 except (TypeError, ValueError):
                     price = None
                 shares = r["shares"]
-                mv = shares * price if price is not None else None
+                # a closed position (no shares) is worth 0 with or without a
+                # quote (same rule as portfolio_intel.dollar_gain), so one
+                # unquotable sold ticker cannot blank the portfolio totals
+                if abs(shares) <= 1e-12:
+                    mv = 0.0
+                else:
+                    mv = shares * price if price is not None else None
                 unrealized = (mv - r["total_cost"]) if mv is not None else None
                 income = r["dividends_received"] + r["roc_received"]
                 total_return = None
