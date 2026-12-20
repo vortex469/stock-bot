@@ -1133,3 +1133,67 @@ def quality(snapshot) -> dict:
                     coverage_pct=_pct(scored_v, total) if total else None,
                     by_methodology=by_meth, holdings=rows, distress=distress,
                     sources=sources, notes=notes)
+
+
+# --------------------------------------------------------------------------- #
+# §3.7 Composer (pure part)
+# --------------------------------------------------------------------------- #
+def compose(snapshot, sections=None, lookback="3y", start=None,
+            generated_at_utc=None) -> dict:
+    """The §3.7 payload from a Snapshot. ``generated_at_utc`` is a label
+    attached by the caller (P4: no clock here). Unrequested sections are
+    None; a section that raises becomes None + an error, never a failure."""
+    lookback_start(snapshot["as_of"], lookback)          # validate early (ValueError)
+    wanted = set(SECTIONS) if sections is None else set(sections)
+    unknown = wanted - set(SECTIONS)
+    if unknown:
+        raise ValueError(f"unknown sections {sorted(unknown)}; valid: {list(SECTIONS)}")
+    holdings = snapshot.get("holdings") or []
+    out = {"as_of": snapshot["as_of"], "generated_at_utc": generated_at_utc,
+           "holdings_count": len(holdings), "benchmark": snapshot.get("benchmark") or "SPY"}
+    errors, notes, limitations = list(snapshot.get("errors") or []), [], []
+    if not holdings:
+        out.update({s: None for s in SECTIONS})
+        out.update(limitations=[], errors=errors, notes=["No holdings in the portfolio"])
+        return out
+    alloc_cache: dict = {}
+
+    def alloc():
+        if "a" not in alloc_cache:
+            alloc_cache["a"] = allocation(snapshot)
+        return alloc_cache["a"]
+
+    builders = {
+        "allocation": alloc,
+        "concentration": lambda: concentration(snapshot, alloc()),
+        "income": lambda: income(snapshot),
+        "performance": lambda: performance(snapshot, start=start),
+        "risk": lambda: risk(snapshot, lookback=lookback),
+        "quality": lambda: quality(snapshot),
+    }
+    for name in SECTIONS:
+        if name not in wanted:
+            out[name] = None
+            continue
+        try:
+            sec = builders[name]()
+        except Exception as exc:  # noqa: BLE001 — one section never fails the payload
+            sec = None
+            errors.append(f"{name}: {type(exc).__name__}: {exc}")
+            notes.append(f"{name}: section could not be computed; None")
+        out[name] = sec
+        if isinstance(sec, dict):
+            errors.extend(f"{name}: {e}" for e in sec.get("errors") or [])
+            notes.extend(f"{name}: {n}" for n in sec.get("notes") or [])
+    txs, _ = _ledger(snapshot)
+    present, when = opening_balance(snapshot, txs)
+    if present:
+        limitations.append(opening_balance_limitation(when))
+    unpriced = [h["symbol"] for h in holdings if h.get("market_value") is None]
+    if unpriced:
+        limitations.append(f"No price for {len(unpriced)} holding(s): value-weighted figures "
+                           "are partial (with coverage) or None.")
+    if any(h.get("quote_type") == "etf" for h in holdings):
+        limitations.append(LOWER_BOUND_NOTE)
+    out.update(limitations=limitations, errors=errors, notes=notes)
+    return out

@@ -528,3 +528,43 @@ def test_distress_debt_rising_chip(snap):
     q = PI.quality(snap)
     assert {"symbol": "FXA", "flags": ["debt rising"], "as_of_period": "2026-03-31",
             "weight_pct": approx(20.1424)} in q["distress"]
+
+
+# ----------------------------------------------------------------- §3.7 --- #
+def test_compose_all_sections(snap):
+    out = PI.compose(snap, generated_at_utc="2026-06-30T21:00:00+00:00")
+    assert out["holdings_count"] == 4 and out["benchmark"] == "SPY"
+    assert all(isinstance(out[s], dict) for s in PI.SECTIONS)
+    assert out["limitations"][0].startswith("Performance starts on the opening-balance date")
+    assert PI.LOWER_BOUND_NOTE in out["limitations"]
+    assert any(n.startswith("concentration: Small portfolio") for n in out["notes"])
+
+
+def test_compose_lazy_sections(snap):
+    out = PI.compose(snap, sections=["concentration"])
+    assert out["allocation"] is None and out["income"] is None
+    assert out["concentration"]["hhi"] == approx(0.340301, abs_=1e-6)
+    with pytest.raises(ValueError):
+        PI.compose(snap, sections=["nope"])
+    with pytest.raises(ValueError):
+        PI.compose(snap, lookback="10y")
+
+
+def test_compose_section_failure_isolated(snap, monkeypatch):
+    monkeypatch.setattr(PI, "risk", lambda *a, **k: 1 / 0)
+    out = PI.compose(snap)
+    assert out["risk"] is None and out["income"] is not None
+    assert any(e.startswith("risk: ZeroDivisionError") for e in out["errors"])
+
+
+def test_compose_empty_portfolio(snap):
+    snap["holdings"] = []
+    out = PI.compose(snap)
+    assert all(out[s] is None for s in PI.SECTIONS)
+    assert out["notes"] == ["No holdings in the portfolio"]
+
+
+def test_partial_prices_limitation(db):
+    snap = F.hand_snapshot(db, fetch=F.FixtureFetch(missing_quotes={"FXB"}))
+    out = PI.compose(snap)
+    assert any(l.startswith("No price for 1 holding(s)") for l in out["limitations"])
