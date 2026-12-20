@@ -14,15 +14,19 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 | 2 `portfolio_intel_data.py` + `portfolio.py` read-only helpers | done |
 | 3 API routes + CLI (§5.1, §5.2) | done |
 | 4 `#/intel` page (desktop, 412×915, 390×844, 915×412; More sheet) | done |
-| 5 Hermes SKILL.md read-only section (diff to owner first) | — |
+| 5 Hermes SKILL.md read-only section (diff to owner first) | diff shown, awaiting owner approval |
 | 6 Acceptance (§6.1 fixture, §6.2 live read-only copy, screenshots) | — |
 | 7 Independent review + fixes | — |
 
 ## Next
 
-Phase 5: Hermes SKILL.md read-only intel section — draft the diff, SHOW IT
-TO THE OWNER, wait for approval before writing (file is outside git:
-~/.hermes/profiles/recipe/skills/productivity/stock-analyst/SKILL.md).
+Phase 5: proposed SKILL.md diff shown to the owner on 2026-12-20 (command-map
+row, "Portfolio intelligence (v0.8) — read-only" workflow after the existing
+owner-only paragraph, which is unchanged; v0.8 API line). Added lines: 0
+banned-phrase hits. On approval: apply it, then add the D5 skill-text test
+(reads the live SKILL.md, skips if absent: banned scan of the intel section,
+owner-only paragraph byte-identical, `intel-config --set` listed as
+do-not-run). Then phase 6.
 
 Phase 4 notes: view block in app.js between "INTEL VIEW START/END"
 (tests/test_intel_view.py extracts it). D4 checks + screenshots:
