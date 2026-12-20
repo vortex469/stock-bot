@@ -289,6 +289,7 @@ def build(tmp_path):
     """Write the fixture ledger into tmp_path; returns the PortfolioDB."""
     from stocklens.portfolio import PortfolioDB
 
+    tmp_path.mkdir(parents=True, exist_ok=True)
     db = PortfolioDB(tmp_path / "portfolio_v08.db")
     csv = tmp_path / "positions_v08.csv"
     csv.write_text(POSITIONS_CSV)

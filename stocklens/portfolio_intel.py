@@ -255,10 +255,13 @@ def allocation(snapshot) -> dict:
     for h in sorted(priced, key=lambda x: (-x["market_value"], x["symbol"])):
         by_holding.append({"symbol": h["symbol"], "market_value": _r(h["market_value"], 2),
                            "weight_pct": _pct(h["market_value"], base),
-                           "quote_type": h.get("quote_type"), "category": _category(h)})
+                           "quote_type": h.get("quote_type"), "category": _category(h),
+                           "price": h.get("price"), "price_source": h.get("price_source"),
+                           "price_time_utc": h.get("price_time_utc")})
     for h in sorted(unpriced, key=lambda x: x["symbol"]):
         by_holding.append({"symbol": h["symbol"], "market_value": None, "weight_pct": None,
-                           "quote_type": h.get("quote_type"), "category": _category(h)})
+                           "quote_type": h.get("quote_type"), "category": _category(h),
+                           "price": None, "price_source": None, "price_time_utc": None})
 
     by_type = {"equity": 0.0, "etf": 0.0, "unknown": 0.0}
     by_cat: dict = {}
@@ -564,7 +567,8 @@ def income(snapshot) -> dict:
         row = {"symbol": sym, "frequency": None, "variable": False, "last_amount": None,
                "last_ex_date": None, "forward_point": None, "forward_low": None,
                "forward_high": None, "ttm_market": None,
-               "ttm_recorded": _r(sum(rec.get(sym, {}).values()), 2) if sym in rec else 0.0,
+               # nothing recorded in the window -> None (not 0), as for non-payers
+               "ttm_recorded": _r(sum(rec.get(sym, {}).values()), 2) or None,
                "yoc_forward_pct": None, "current_yield_pct": None, "roc_status": None,
                "notes": hn}
         mv = h.get("market_value")
@@ -582,7 +586,6 @@ def income(snapshot) -> dict:
                     key=lambda x: x["ex_date"])
         if not ds:
             hn.append("no distributions in market data (non-payer); income fields None")
-            row["ttm_recorded"] = row["ttm_recorded"] or None    # nothing recorded: None, not 0
             if mv is not None:
                 cov_fwd += mv
                 cov_mkt += mv
