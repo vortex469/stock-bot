@@ -637,12 +637,19 @@ def test_dcf_net_debt_falls_back_to_info():
 def test_historical_prices_not_dividend_adjusted(monkeypatch):
     seen = {}
 
+    idx = pd.date_range(end="2026-12-01", periods=120, freq="MS")
+    df = pd.DataFrame({"close": range(120)}, index=idx)
+
     def fake(symbol, tf, period=None, auto_adjust=True):
         seen.update(tf=tf, period=period, auto_adjust=auto_adjust)
-        return {"df": None}
+        return {"df": df}
     monkeypatch.setattr(V._data, "fetch_history", fake)
-    V._fetch_history("AAPL", 5)
-    assert seen == {"tf": "1mo", "period": "5y", "auto_adjust": False}
+    out = V._fetch_history("AAPL", 5)
+    # split-adjusted, not dividend-adjusted; the default (10y) monthly request
+    # is the one the dividends module makes too (one call per package), then
+    # trimmed to the 5 years asked for
+    assert seen == {"tf": "1mo", "period": None, "auto_adjust": False}
+    assert len(out["df"]) == 60 and out["df"].index[-1] == idx[-1]
 
 
 def test_ttm_fcf_never_spans_a_missing_quarter():

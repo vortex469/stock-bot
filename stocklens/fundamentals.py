@@ -81,6 +81,7 @@ from datetime import date, datetime, timezone
 
 # Shared infrastructure per contract §1.1 — fundamentals may import data/sec;
 # nothing else may import fundamentals except earnings_div/valuation (allowed).
+from . import provider as _provider
 from . import data as _data
 from . import sec as _sec
 
@@ -412,14 +413,14 @@ def _ratio(num, den):
 def _fetch_info(symbol):
     import yfinance as yf
 
-    info = yf.Ticker(symbol).info
+    info = _provider.ticker(symbol).info
     return info if isinstance(info, dict) else {}
 
 
 def _fetch_funds_data(symbol):
     import yfinance as yf
 
-    fd = yf.Ticker(symbol).funds_data
+    fd = _provider.ticker(symbol).funds_data
     if fd is None:
         return None
     out: dict = {}
@@ -1079,13 +1080,17 @@ def company_research(symbol, fetch=None) -> dict:
     sym = _clean_symbol(symbol)
     notes: list = []
     errors: list = []
-    bundle, berrors = _get_bundle(
-        sym, fetch,
-        parts=("info", "entity_name", "fts_backlog", "fts_gov"))
+    bundle, berrors = _get_bundle(sym, fetch, parts=("info",))
     errors.extend(berrors)
     info = _bundle_info(bundle)
     if not info:
         errors.append("info: unavailable")
+    if fetch is None and str(info.get("quoteType") or "").strip().upper() != "ETF":
+        # SEC entity name + full-text searches describe a company; a fund
+        # (SPY has a CIK) would spend 3 SEC calls for nothing (§1.1 budget)
+        more, merrors = _get_bundle(sym, None, parts=("entity_name", "fts_backlog", "fts_gov"))
+        bundle.update(more)
+        errors.extend(merrors)
 
     name = info.get("longName") or info.get("shortName") or bundle.get("entity_name")
     if not name:

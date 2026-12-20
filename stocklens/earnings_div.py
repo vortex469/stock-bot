@@ -73,6 +73,7 @@ from datetime import date, datetime, timedelta, timezone
 
 # Shared infrastructure per contract §1.1 — earnings_div may import
 # fundamentals (contract §1.1 dependency table) and data.
+from . import provider as _provider
 from . import data as _data
 from .fundamentals import (_clean_symbol, _find_row, _normalize_frame, _num,
                            _parse_period_end, _today_utc, _yoy_pct)
@@ -437,33 +438,33 @@ def _norm_top_holdings(src):
 def _fetch_earnings_dates(symbol):
     import yfinance as yf
 
-    return yf.Ticker(symbol).earnings_dates
+    return _provider.ticker(symbol).earnings_dates
 
 
 def _fetch_calendar(symbol):
     import yfinance as yf
 
-    cal = yf.Ticker(symbol).calendar
+    cal = _provider.ticker(symbol).calendar
     return cal if isinstance(cal, dict) and cal else None
 
 
 def _fetch_recommendations(symbol):
     import yfinance as yf
 
-    return yf.Ticker(symbol).recommendations
+    return _provider.ticker(symbol).recommendations
 
 
 def _fetch_price_targets(symbol):
     import yfinance as yf
 
-    pt = yf.Ticker(symbol).analyst_price_targets
+    pt = _provider.ticker(symbol).analyst_price_targets
     return pt if isinstance(pt, dict) else None
 
 
 def _fetch_dividends(symbol):
     import yfinance as yf
 
-    return yf.Ticker(symbol).dividends
+    return _provider.ticker(symbol).dividends
 
 
 def _fetch_monthly_closes(symbol):
@@ -767,11 +768,17 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
     errors: list = []
     bundle, berrors = _get_bundle(
         sym, fetch,
-        parts=("info", "dividends", "funds_data", "monthly_closes", "calendar"))
+        parts=("info", "dividends", "monthly_closes", "calendar"))
     errors.extend(berrors)
 
     qt = _quote_type(bundle)
     is_etf = qt == "ETF"
+    if is_etf and fetch is None and bundle.get("funds_data") is None:
+        # ETF-only part: not fetched for companies (contract §1.1 budget)
+        try:
+            bundle["funds_data"] = _default_part(sym, "funds_data", bundle)
+        except Exception as exc:  # noqa: BLE001 — degrade, never fatal
+            errors.append(f"funds_data: {type(exc).__name__}: {exc}")
 
     out: dict = {
         "symbol": sym,
@@ -942,8 +949,7 @@ def dividend_intelligence(symbol, years=5, fetch=None) -> dict:
                     eps_end, eps_basis = today, "trailing 12 months"
                     notes.append("payout_ratio: annual EPS unavailable from "
                                  "statements; using info.trailingEps (TTM "
-                                 "per share) as denominator — mixed-period "
-                                 "approximation")
+                                 "per share) with trailing-12-month dividends")
             dps = _dps_for(eps_end) if (dists and eps_end is not None) else None
             if dps is not None and dps > 0 and eps_val is not None and eps_val > 0:
                 out["payout_ratio"] = round(dps / eps_val, 4)

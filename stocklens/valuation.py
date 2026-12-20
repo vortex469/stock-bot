@@ -75,6 +75,7 @@ from datetime import date, datetime, timezone
 
 import pandas as pd
 
+from . import provider as _provider
 from . import data as _data
 
 __all__ = [
@@ -254,14 +255,14 @@ def _parse_period_end(key):
 def _fetch_info(symbol: str) -> dict:
     import yfinance as yf
 
-    info = yf.Ticker(symbol).info
+    info = _provider.ticker(symbol).info
     return dict(info) if isinstance(info, dict) else {}
 
 
 def _fetch_calendar(symbol: str) -> dict:
     import yfinance as yf
 
-    cal = yf.Ticker(symbol).calendar
+    cal = _provider.ticker(symbol).calendar
     return dict(cal) if isinstance(cal, dict) else {}
 
 
@@ -273,7 +274,7 @@ def _fetch_estimates(symbol: str) -> dict:
     """
     import yfinance as yf
 
-    df = yf.Ticker(symbol).earnings_estimate
+    df = _provider.ticker(symbol).earnings_estimate
     if df is None or getattr(df, "empty", True) or "avg" not in df.columns:
         return {}
     return {str(k): _num(v) for k, v in df["avg"].items()}
@@ -313,7 +314,18 @@ def _fetch_history(symbol: str, years: int) -> dict:
     # the price actually paid that month. Dividend-adjusted closes shrink
     # past prices by every later distribution and understate past P/E, P/S
     # and P/B (more for high yielders and the further back the month).
-    return _data.fetch_history(symbol, "1mo", period=f"{years}y", auto_adjust=False)
+    # The package's other monthly reader (dividends) asks for the default
+    # 10y; asking for the same and trimming keeps it to ONE provider call
+    # per package (contract §1.1 budget: price history ×1).
+    if years > 10:
+        return _data.fetch_history(symbol, "1mo", period=f"{years}y", auto_adjust=False)
+    hist = _data.fetch_history(symbol, "1mo", auto_adjust=False)
+    df = hist.get("df")
+    if df is not None and not df.empty:
+        import pandas as pd
+        cutoff = df.index[-1] - pd.DateOffset(years=years)
+        hist = dict(hist, df=df[df.index > cutoff])
+    return hist
 
 
 def _get_bundle(fetch, symbol: str, parts: tuple, years: int = 5):

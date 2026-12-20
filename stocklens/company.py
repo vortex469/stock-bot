@@ -84,7 +84,19 @@ def company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
     ``sections`` optionally limits work to a subset of ``SECTIONS``;
     ``dcf_assumptions`` overrides the frozen DCF defaults (keys per §3.2);
     ``fetch`` is the injectable data source threaded into every module.
+
+    All modules share one provider scope (stocklens.provider): each Yahoo
+    accessor and each SEC URL is fetched once per package (contract §1.1
+    request budget, R8).
     """
+    from .provider import package_scope
+    with package_scope():
+        return _company_package(symbol, sections=sections,
+                                dcf_assumptions=dcf_assumptions, as_of=as_of, fetch=fetch)
+
+
+def _company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
+                     fetch=None) -> dict:
     sym = _validate_symbol(symbol)
     wanted = None
     if sections is not None:

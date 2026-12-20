@@ -63,6 +63,12 @@ def _pace() -> None:
 
 
 def _get_json(url: str) -> dict | list | None:
+    """SEC JSON, once per URL inside a package scope (stocklens.provider)."""
+    from .provider import sec_cached
+    return sec_cached("json", url, lambda: _get_json_raw(url))
+
+
+def _get_json_raw(url: str) -> dict | list | None:
     global LAST_ERROR
     # Be polite: SEC asks for <= 10 requests/second (we space them 0.25 s,
     # across threads: compare builds packages in parallel).
@@ -236,7 +242,13 @@ def get_json(url: str) -> dict | list | None:
 
 
 def get_text(url: str, max_bytes: int = 5_000_000) -> str | None:
-    """Public rate-limited text fetch with a hard size cap (None on failure)."""
+    """Public rate-limited text fetch with a hard size cap (None on failure);
+    once per URL inside a package scope (stocklens.provider)."""
+    from .provider import sec_cached
+    return sec_cached(f"text:{max_bytes}", url, lambda: _get_text_raw(url, max_bytes))
+
+
+def _get_text_raw(url: str, max_bytes: int = 5_000_000) -> str | None:
     global LAST_ERROR
     _pace()
     req = urllib.request.Request(url, headers={"User-Agent": SEC_USER_AGENT})

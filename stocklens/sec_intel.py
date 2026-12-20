@@ -75,7 +75,20 @@ import re
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 
+from . import provider as _provider
 from . import sec
+
+
+def _sec_json(url):
+    """sec.get_json once per URL per package (contract §1.1 budget)."""
+    from .provider import sec_cached
+    return sec_cached("json", url, lambda: sec.get_json(url))
+
+
+def _sec_text(url):
+    """sec.get_text once per URL per package (contract §1.1 budget)."""
+    from .provider import sec_cached
+    return sec_cached("text", url, lambda: sec.get_text(url))
 
 # --------------------------------------------------------------------------- #
 # constants
@@ -225,7 +238,7 @@ def _clip(text: str, cap: int = _EXCERPT_CAP) -> str:
 def _load_submissions(symbol: str, cik: str, errors: list, notes: list):
     """Fetch the submissions JSON once. Returns dict or ``None`` (+errors)."""
     url = f"{sec.BASE}/submissions/CIK{cik}.json"
-    sub = sec.get_json(url)  # SEC call — submissions ×1
+    sub = _sec_json(url)  # SEC call — submissions ×1
     if sub is None:
         errors.append("SEC submissions fetch failed")
         notes.append("filing list unavailable — EDGAR submissions request failed")
@@ -447,8 +460,16 @@ def _load_splits(symbol: str, fetch=None) -> list:
             raw = None
     else:
         try:
-            import yfinance as yf
-            raw = yf.Ticker(symbol).splits
+            # The monthly bars carry a "Stock Splits" column; asking with the
+            # same arguments as data.fetch_history's monthly call reuses the
+            # package's one history fetch (contract §1.1 budget). 10 years
+            # covers every split after a filing in the 5-year window.
+            from .config import TIMEFRAMES
+            interval, period = TIMEFRAMES["1mo"]
+            df = _provider.ticker(symbol.upper()).history(
+                interval=interval, period=period, auto_adjust=False)
+            col = next((c for c in getattr(df, "columns", []) if str(c).lower() == "stock splits"), None)
+            raw = df[col][df[col] > 0] if col is not None else None
         except Exception:  # noqa: BLE001
             raw = None
     out = []
@@ -643,7 +664,7 @@ def _risk_diff_from_entries(ten_ks: list) -> dict:
     docs = {}
     for label, entry in (("latest", latest), ("previous", previous)):
         url = entry.get("primary_document_url")
-        text = sec.get_text(url) if url else None  # SEC calls (≤ 2)
+        text = _sec_text(url) if url else None  # SEC calls (≤ 2)
         if text is None:
             notes.append(
                 f"{label} 10-K primary document unavailable "
@@ -765,7 +786,7 @@ def _guidance_block(eight_ks: list) -> dict:
         url = entry.get("primary_document_url")
         text = None
         if url:
-            text = sec.get_text(url)  # SEC call (≤ 3 total)
+            text = _sec_text(url)  # SEC call (≤ 3 total)
             if text is None:
                 notes.append(
                     f"8-K {entry.get('accession')}: primary document fetch "
@@ -862,7 +883,7 @@ def _load_yahoo_holders(symbol: str):
             pass
         return v
 
-    t = yf.Ticker(symbol)
+    t = _provider.ticker(symbol)
     payload: dict = {}
     try:
         ih = t.institutional_holders
@@ -1055,7 +1076,7 @@ def _form4_xml_via_index(cik: str, entry: dict, notes: list):
     if not acc:
         return None
     base = f"https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc}"
-    idx = sec.get_json(f"{base}/index.json")  # SEC call (fallback path)
+    idx = _sec_json(f"{base}/index.json")  # SEC call (fallback path)
     if idx is None:
         notes.append(
             f"Form 4 {entry.get('accession')}: filing index fetch failed"
@@ -1078,7 +1099,7 @@ def _form4_xml_via_index(cik: str, entry: dict, notes: list):
         if name.rsplit("/", 1)[-1].lower() == "primary_doc.xml":
             pick = name
             break
-    text = sec.get_text(_raw_form4_url(f"{base}/{pick}"))  # SEC call (fallback path)
+    text = _sec_text(_raw_form4_url(f"{base}/{pick}"))  # SEC call (fallback path)
     if text is None:
         notes.append(
             f"Form 4 {entry.get('accession')}: could not fetch XML exhibit {pick}"
@@ -1101,7 +1122,7 @@ def _parse_form4_transactions(cik: str, entry: dict, notes: list, meta=None):
     url = _raw_form4_url(entry.get("primary_document_url"))
     xml_text = None
     if url:
-        text = sec.get_text(url)  # SEC call per parsed filing
+        text = _sec_text(url)  # SEC call per parsed filing
         if text is not None and _looks_like_xml(text):
             xml_text = text
         elif text is not None:
