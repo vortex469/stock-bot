@@ -237,7 +237,15 @@ def _portfolio_intel(db, args) -> int:
 def cmd_portfolio(args) -> int:
     from .portfolio import PortfolioDB
 
-    db = PortfolioDB(args.db)
+    if args.portfolio_cmd == "import" and args.dry_run:
+        # a dry run never migrates the real file: with a migration pending it
+        # previews on a temporary migrated copy
+        with PortfolioDB.for_preview(args.db) as (db, migrated_copy):
+            return _cmd_portfolio(args, db, migrated_copy)
+    return _cmd_portfolio(args, PortfolioDB(args.db), False)
+
+
+def _cmd_portfolio(args, db, migrated_copy: bool) -> int:
     if args.portfolio_cmd in ("intel", "intel-config"):
         return _portfolio_intel(db, args)
     if args.portfolio_cmd == "add":
@@ -311,7 +319,10 @@ def cmd_portfolio(args) -> int:
               "format": planned["format_label"], "batch_id": res["batch_id"],
               "replaces": res["replaces"], "replaced_removed": res["replaced_removed"],
               "added": res["added"], "skipped": res["skipped"], "errors": res["errors"],
-              "unmapped": planned["unmapped"], "rows": res["rows"]})
+              "unmapped": planned["unmapped"], "rows": res["rows"],
+              **({"note": "a schema migration is pending: this preview ran on a temporary "
+                          "migrated copy; the real database was not changed"}
+                 if migrated_copy else {})})
         return 0 if res["added"] > 0 or args.dry_run else 1
     if args.portfolio_cmd == "imports":
         _out({"batches": db.import_batches(limit=args.limit or 20)})

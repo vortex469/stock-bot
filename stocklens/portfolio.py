@@ -224,6 +224,58 @@ class PortfolioDB:
         finally:
             conn.close()
 
+    @staticmethod
+    def pending_migration(path=None) -> bool:
+        """True when opening ``path`` would change its schema (new file,
+        older user_version, or a missing table/column). Read-only."""
+        from pathlib import Path as _P
+
+        from . import config
+        path = _P(path or config.data_path("PORTFOLIO_DB"))
+        if not path.exists():
+            return True
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+                return True
+            tables = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"transactions", "distributions", "import_batches",
+                    "transaction_audit"} <= tables:
+                return True
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(import_batches)")}
+            return "replaces_batch" not in cols
+        finally:
+            conn.close()
+
+    @classmethod
+    @contextmanager
+    def for_preview(cls, path=None):
+        """A PortfolioDB for a dry run that never changes the schema of the
+        real file: if a migration is pending, the database is copied (SQLite
+        backup API, read-only source) into a temporary directory and the copy
+        is migrated and used; the copy is deleted afterwards. Yields
+        (db, migrated_copy: bool)."""
+        import tempfile
+        from pathlib import Path as _P
+
+        from . import config
+        path = _P(path or config.data_path("PORTFOLIO_DB"))
+        if not cls.pending_migration(path):
+            yield cls(path), False
+            return
+        with tempfile.TemporaryDirectory(prefix="stocklens-preview-") as tmp:
+            copy = _P(tmp) / "portfolio.db"
+            if path.exists():
+                src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+                dst = sqlite3.connect(copy)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                    src.close()
+            yield cls(copy), True
+
     def init_schema(self) -> None:
         """Create tables if they do not exist, migrate the audit table to v2
         and stamp the schema version. Idempotent. transactions and

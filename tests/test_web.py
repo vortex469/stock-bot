@@ -1084,3 +1084,31 @@ def test_dcf_panel_shows_route_errors_and_labels_fcf_growth():
     assert "data.errors" in body and "'Scenario notes'" in body     # review R7
     assert "'FCF growth %/yr'" in js and "Revenue growth %/yr" not in js
     assert "yrs > 20" in js and "yrs > 30" not in js               # server allows 1–20
+
+
+def test_import_preview_never_migrates_the_real_db(client, tmp_path):
+    """v0.8.1: a preview with a schema migration pending runs on a temp copy;
+    the confirm (digest from that preview) still writes to the real file."""
+    import sqlite3
+
+    from stocklens.portfolio import PortfolioDB
+    _set_password(client)
+    path = tmp_path / "portfolio.db"
+    PortfolioDB(str(path))
+    with sqlite3.connect(path) as c:                 # make it a v2 database
+        c.executescript("""
+            DROP TABLE import_batches;
+            CREATE TABLE import_batches (batch_id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+              format TEXT NOT NULL, rows_added INTEGER NOT NULL, rows_skipped INTEGER NOT NULL,
+              source TEXT NOT NULL DEFAULT '', undone_at TEXT);
+            PRAGMA user_version = 2;""")
+    before = path.read_bytes()
+    csv = b"date,symbol,tx_type,quantity,price,fees,note\n2026-01-15,SCHD,BUY,2.5,33.17,,core\n"
+    files = {"file": ("p.csv", csv, "text/csv")}
+    pv = client.post("/api/portfolio/import/preview", files=files)
+    assert pv.status_code == 200, pv.text
+    assert pv.json()["added"] == 1
+    assert path.read_bytes() == before
+    r = client.post("/api/portfolio/import", files=files, data={"digest": pv.json()["digest"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["added"] == 1 and PortfolioDB.pending_migration(path) is False

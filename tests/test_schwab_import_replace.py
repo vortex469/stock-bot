@@ -187,3 +187,57 @@ def test_v2_database_gains_replaces_batch_column_with_rows_kept(tmp_path):
     b = db.import_batches()
     assert len(b) == 1 and b[0]["batch_id"] == "abc" and b[0]["replaces_batch"] is None
     PortfolioDB(str(path))                           # idempotent
+
+
+# -- dry run never migrates the real file ---------------------------------- #
+def _make_v2(path):
+    import sqlite3
+    PortfolioDB(str(path))
+    with sqlite3.connect(path) as c:
+        c.executescript("""
+            DROP TABLE import_batches;
+            CREATE TABLE import_batches (batch_id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+              format TEXT NOT NULL, rows_added INTEGER NOT NULL, rows_skipped INTEGER NOT NULL,
+              source TEXT NOT NULL DEFAULT '', undone_at TEXT);
+            PRAGMA user_version = 2;""")
+
+
+def test_cli_dry_run_previews_on_a_temp_copy_when_migration_pending(tmp_path, capsys):
+    import json
+    import sqlite3
+
+    from stocklens.cli import main
+    path = tmp_path / "v2.db"
+    _make_v2(path)
+    before = path.read_bytes()
+    assert PortfolioDB.pending_migration(path) is True
+    csv = tmp_path / "t.csv"
+    csv.write_bytes(DRIP)
+    rc = main(["portfolio", "import", "--file", str(csv), "--dry-run", "--db", str(path)])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["added"] == 6 and "migration is pending" in out["note"]
+    assert path.read_bytes() == before                       # not a byte changed
+    with sqlite3.connect(path) as c:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 2
+    # a real import migrates as before
+    main(["portfolio", "import", "--file", str(csv), "--db", str(path)])
+    capsys.readouterr()
+    assert PortfolioDB.pending_migration(path) is False
+
+
+def test_preview_on_current_schema_uses_the_real_file_and_writes_nothing(tmp_path):
+    path = tmp_path / "v3.db"
+    PortfolioDB(str(path))
+    before = path.read_bytes()
+    with PortfolioDB.for_preview(path) as (db, copied):
+        assert copied is False
+        p = pim.plan(DRIP)
+        assert db.run_import(p["ops"], commit=False, fmt=p["format"])["added"] == 6
+    assert path.read_bytes() == before
+
+
+def test_preview_of_a_missing_database_creates_no_file(tmp_path):
+    path = tmp_path / "none.db"
+    with PortfolioDB.for_preview(path) as (db, copied):
+        assert copied is True
+    assert not path.exists()
