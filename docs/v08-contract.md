@@ -196,6 +196,14 @@ Rules (frozen):
   Wherever shown, the field is labelled "% of ETF value" (text report,
   source label). Every other §3.1 percentage stays a share of portfolio
   value.
+- *Amended 2026-12-20 (owner browser review, A-2026-12-20-2, item 1):*
+  every `lookthrough.stocks` entry carries `"kind": "stock" | "fund"`. A
+  disclosed holding is a **fund** when it is a held ETF or its provider name
+  says ETF / ETN / Fund (no extra fetch; §1.1 budget unchanged). Funds are
+  listed with `"note": "nested fund, not looked through"`, shown in their own
+  group (never mixed in as stocks), and do not count for
+  `max_single_stock_lookthrough`. The undisclosed remainder is labelled
+  "Fund value beyond disclosed holdings: X% of portfolio".
 
 ### §3.2 Concentration
 
@@ -284,6 +292,13 @@ Rules (frozen):
   12% inclusive) the note reads: *"Return-of-capital share unknown: market
   data does not classify these distributions; the fund's Section 19a
   notices and year-end tax forms do."*
+- *Amended 2026-12-20 (owner browser review, A-2026-12-20-2, items 3–4):*
+  `yield_on_cost_pct` adds `"coverage_pct": {"forward", "ttm_market"}`
+  (share of priced holdings' cost basis included) and
+  `"excluded": {"forward": [{"symbol", "reason"}], "ttm_market": [...]}`.
+  `ttm_market` adds `"counts_from": date|None`: when an opening-balance
+  import falls inside the window, only ex-dates on/after that date count
+  (the ledger holds no shares before it) and a note says so.
 
 ### §3.4 Performance
 
@@ -358,6 +373,11 @@ Rules (frozen):
 - correlation: pairwise Pearson of daily total returns over each pair's
   overlapping days within the lookback; < 60 overlapping days → `None`.
 - No Sharpe/Sortino/VaR (§8).
+- *Amended 2026-12-20 (owner browser review, A-2026-12-20-2, item 2):*
+  `window` adds `"lookback_start"` and `"limited_by": [symbol, ...]`. When
+  the window starts after the lookback start because an included holding's
+  history begins later, `limited_by` names it and a note says
+  "window starts <date>: limited by <SYM> history".
 
 ### §3.6 Quality
 
@@ -453,6 +473,12 @@ point/range, TWR, beta, drawdown, worst month, weighted score).
 - Phone (412×915 / 390×844): single column, 2-column tiles, tables in
   scroll wrappers, correlation matrix collapsible; landscape (915×412) uses
   the width (v0.5 G rules). Zero horizontal page overflow.
+- *Amended 2026-12-20 (owner browser review, A-2026-12-20-2, item 5):* a
+  range with no bounds renders a single "—" (never "— – —"); 0% bar rows
+  (e.g. asset type "unknown" at 0%) are hidden; bar labels are not
+  truncated (they wrap, full text in a tooltip); the income Notes column
+  wraps. The YoC tile shows its coverage and exclusions, the TTM-market
+  tile its `counts_from` date, the Risk window its `limited_by` holdings.
 
 ### §5.4 Hermes skill — read-only section
 
