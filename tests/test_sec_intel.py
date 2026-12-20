@@ -1139,3 +1139,41 @@ def test_insider_budget_is_one_note(monkeypatch):
     budget = [n for n in out["notes"] if "request budget" in n]
     assert len(budget) == 1
     assert budget[0].startswith("3 older Form 4 filing(s) (2026-06-17 to 2026-06-19)")
+
+
+# -- v0.5 review R9: derivative rows and 4/A amendments ---------------------- #
+FORM4_DERIV_XML = FORM4_XML.replace("<nonDerivativeTable>", """<derivativeTable>
+    <derivativeTransaction>
+      <securityTitle><value>Stock Option (right to buy)</value></securityTitle>
+      <transactionCoding><transactionCode>A</transactionCode></transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>500000</value></transactionShares>
+        <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+    </derivativeTransaction>
+  </derivativeTable>
+  <nonDerivativeTable>""")
+
+
+def test_insider_net_excludes_derivative_rows(monkeypatch):
+    fakes, _ = _insider_fakes([("2026-02-10", "form4.xml", FORM4_DERIV_XML)])
+    fakes.install(monkeypatch)
+    out = SI.insider_transactions("TEST", as_of="2026-03-15")
+    rows = out["filings"][0]["transactions"]
+    assert len(rows) == 3                                  # option row still listed
+    assert set(rows[0]) == {"insider", "transaction", "shares", "price", "acquired_disposed"}
+    assert out["net_insider_shares_90d"] == 500.0          # +1000 − 500; not +500,500
+    assert any("derivative row(s)" in n for n in out["notes"])
+
+
+def test_insider_4a_amendment_is_not_counted_twice(monkeypatch):
+    filings = [_filing("4/A", "2026-02-12", accession="0000000001-26-000002",
+                       primary_document="form4a.xml", title="Form 4/A"),
+               _filing("4", "2026-02-10", accession="0000000001-26-000001",
+                       primary_document="form4.xml", title="Form 4")]
+    SecFakes(submissions=_submissions(filings),
+             texts={"form4.xml": FORM4_XML, "form4a.xml": FORM4_XML}).install(monkeypatch)
+    out = SI.insider_transactions("TEST", as_of="2026-03-15")
+    assert [f["form"] for f in out["filings"]] == ["4/A", "4"]
+    assert out["net_insider_shares_90d"] == 500.0          # once, not 1000
+    assert any("amended by a later 4/A" in n for n in out["notes"])

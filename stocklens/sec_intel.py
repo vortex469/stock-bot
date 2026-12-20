@@ -1086,8 +1086,12 @@ def _form4_xml_via_index(cik: str, entry: dict, notes: list):
     return text
 
 
-def _parse_form4_transactions(cik: str, entry: dict, notes: list):
+def _parse_form4_transactions(cik: str, entry: dict, notes: list, meta=None):
     """Best-effort Form 4 XML parse. Returns row list, ``[]``, or ``None``.
+
+    ``meta`` (optional dict) receives what netting needs but the frozen
+    §3.3 row does not carry: ``derivative`` (one bool per row), ``owner``
+    and ``period`` (periodOfReport, to pair a 4/A with what it amends).
 
     ``None`` + note on fetch failure, malformed XML, or structural mismatch
     (root not ``ownershipDocument``). ``[]`` + note when the XML is valid but
@@ -1133,10 +1137,17 @@ def _parse_form4_transactions(cik: str, entry: dict, notes: list):
         if _local_name(el.tag) == "rptOwnerName" and (el.text or "").strip():
             owner = el.text.strip()
             break
-    rows = []
+    rows, derivative = [], []
+    period = None
     for el in root.iter():
-        if _local_name(el.tag) in ("nonDerivativeTransaction", "derivativeTransaction"):
+        name = _local_name(el.tag)
+        if name == "periodOfReport" and period is None and (el.text or "").strip():
+            period = el.text.strip()
+        if name in ("nonDerivativeTransaction", "derivativeTransaction"):
             rows.append(_transaction_row(el, owner))
+            derivative.append(name == "derivativeTransaction")
+    if meta is not None:
+        meta.update(derivative=derivative, owner=owner, period=period)
     if not rows:
         notes.append(f"Form 4 {acc}: no transaction rows found in the XML")
     return rows
@@ -1203,10 +1214,12 @@ def insider_transactions(symbol: str, count=25, as_of=None) -> dict:
             f"as links only — transactions parsed for the "
             f"{_MAX_FORM4_PARSE} most recent (SEC request budget)"
         )
+    in_window = []   # (entry, rows, meta), newest filing first
     for i, entry in enumerate(out["filings"]):
         if i >= _MAX_FORM4_PARSE:
             continue
-        transactions = _parse_form4_transactions(cik, entry, notes)
+        meta: dict = {}
+        transactions = _parse_form4_transactions(cik, entry, notes, meta)
         entry["transactions"] = transactions
         if transactions is None:
             continue
@@ -1214,7 +1227,26 @@ def insider_transactions(symbol: str, count=25, as_of=None) -> dict:
         fd = entry.get("filing_date")
         if not fd or fd < window_start:
             continue  # outside the 90-day window — parsed but not netted
-        for row in transactions:
+        in_window.append((entry, transactions, meta))
+    # A 4/A restates the whole table of the filing it amends (same owner,
+    # same period of report): net only the newest 4/A of such a group.
+    amended = {(m.get("owner"), m.get("period")) for e, _, m in in_window
+               if str(e.get("form") or "").upper() == "4/A" and m.get("period")}
+    superseded = derivative_rows = 0
+    seen_amend: set = set()
+    for entry, transactions, meta in in_window:
+        key = (meta.get("owner"), meta.get("period"))
+        if key in amended:
+            if str(entry.get("form") or "").upper() != "4/A" or key in seen_amend:
+                superseded += 1
+                continue
+            seen_amend.add(key)
+        flags = meta.get("derivative") or [False] * len(transactions)
+        for row, is_deriv in zip(transactions, flags):
+            if is_deriv:
+                # options/RSUs count underlying units, not shares traded
+                derivative_rows += 1
+                continue
             shares = row.get("shares")
             ad = (row.get("acquired_disposed") or "").strip().upper()
             if shares is None or ad not in ("A", "D"):
@@ -1229,6 +1261,12 @@ def insider_transactions(symbol: str, count=25, as_of=None) -> dict:
             "no parsed Form 4 transactions inside the 90-day window — "
             "net_insider_shares_90d unavailable"
         )
+    if derivative_rows:
+        notes.append(f"{derivative_rows} derivative row(s) (options/RSUs) listed but not "
+                     "netted in net_insider_shares_90d — common-stock rows only")
+    if superseded:
+        notes.append(f"{superseded} Form 4 filing(s) amended by a later 4/A (same owner and "
+                     "period) not netted — the 4/A restates them")
     if excluded_rows:
         notes.append(
             f"{excluded_rows} transaction row(s) excluded from "
