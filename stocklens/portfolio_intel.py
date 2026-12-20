@@ -341,10 +341,25 @@ def allocation(snapshot) -> dict:
         errors=errors, notes=notes)
 
 
+NESTED_FUND_NOTE = "nested fund, not looked through"
+_FUND_NAME = re.compile(r"\b(ETF|ETN|FUND)S?\b", re.IGNORECASE)
+
+
+def _is_fund(sym, name, held_etfs, held_equities) -> bool:
+    """A disclosed holding that is itself a fund: a held ETF, or a provider
+    name saying ETF / ETN / Fund (A-2026-12-20-2; no extra fetch). A held
+    equity is always a stock."""
+    if sym in held_equities:
+        return False
+    return sym in held_etfs or bool(isinstance(name, str) and _FUND_NAME.search(name))
+
+
 def _lookthrough(priced, base, notes) -> dict | None:
     if not base:
         return None
     stocks: dict = {}
+    held_etfs = {norm_symbol(h["symbol"]) for h in priced if h.get("quote_type") == "etf"}
+    held_eq = {norm_symbol(h["symbol"]) for h in priced if h.get("quote_type") == "equity"}
 
     def entry(key, name):
         if key not in stocks:
@@ -381,11 +396,17 @@ def _lookthrough(priced, base, notes) -> dict | None:
                          "ticker; names are not matched, so their weight stays undisclosed")
         undisclosed += v * max(0.0, 1.0 - attributed)
     out = []
+    funds = []
     for e in stocks.values():
         via_total = sum(x[1] for x in e["via"])
         eff = e["direct"] + via_total
+        fund = _is_fund(e["symbol"], e["name"], held_etfs, held_eq)
+        if fund:
+            funds.append(e["symbol"])
         out.append({
             "symbol": e["symbol"], "name": e["name"],
+            "kind": "fund" if fund else "stock",
+            "note": NESTED_FUND_NOTE if fund else None,
             "effective_value": _r(eff, 2), "effective_pct": _pct(eff, base),
             "direct_pct": _pct(e["direct"], base),
             "via": [{"etf": etf, "pct_of_portfolio": _pct(val, base)}
@@ -395,6 +416,9 @@ def _lookthrough(priced, base, notes) -> dict | None:
     out.sort(key=lambda s: (-s["_eff"], s["symbol"]))
     for s in out:
         s.pop("_eff")
+    if funds:
+        notes.append(f"look-through: {len(funds)} disclosed holding(s) are themselves funds "
+                     f"({', '.join(sorted(funds))}); listed as funds, {NESTED_FUND_NOTE}")
     return {"stocks": out, "undisclosed_pct": _pct(undisclosed, base),
             "funds_without_holdings": sorted(without),
             "lower_bound_note": LOWER_BOUND_NOTE}
@@ -458,7 +482,8 @@ def concentration(snapshot, alloc=None) -> dict:
     sink: list = []
     buckets = _lookthrough_buckets(priced, total, sink)
     lt_hhi = sum((b / total) ** 2 for b in buckets)
-    stocks = (alloc.get("lookthrough") or {}).get("stocks") or []
+    stocks = [s for s in (alloc.get("lookthrough") or {}).get("stocks") or []
+              if s.get("kind", "stock") == "stock"]
     max_stock = ({"symbol": stocks[0]["symbol"], "effective_pct": stocks[0]["effective_pct"],
                   "lower_bound": True} if stocks else None)
     secs = {k: v for k, v in (alloc.get("by_sector_lookthrough") or {}).items()

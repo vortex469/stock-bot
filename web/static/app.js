@@ -5624,16 +5624,25 @@ function intelAllocation(a, state) {
 function intelLookthrough(a) {
   const lt = (a || {}).lookthrough;
   if (!lt) return intelMissing('Look-through stocks', 'no look-through data');
-  const rows = (lt.stocks || []).map((s) => [
+  const via = (s) => (s.via || []).map((v) => v.etf + ' ' + intelPct(v.pct_of_portfolio)).join(', ') || '—';
+  const all = lt.stocks || [];
+  const rows = all.filter((s) => (s.kind || 'stock') === 'stock').map((s) => [
     el('b', {}, s.symbol), s.name || '—',
     el('span', { class: 'mono' }, intelPct(s.effective_pct)),
     el('span', { class: 'mono' }, intelPct(s.direct_pct)),
-    (s.via || []).map((v) => v.etf + ' ' + intelPct(v.pct_of_portfolio)).join(', ') || '—',
+    via(s),
     s.overlap ? el('span', { class: 'chip co-flag', title: 'held directly and via a fund, or via two or more funds' }, '◆ overlap') : '']);
+  const funds = all.filter((s) => s.kind === 'fund').map((s) => [
+    el('b', {}, s.symbol), s.name || '—', 'fund',
+    el('span', { class: 'mono' }, intelPct(s.effective_pct)),
+    via(s), el('span', { class: 'co-note intel-wrap' }, s.note || 'nested fund, not looked through')]);
   return intelPanel('Look-through stocks', a,
     el('div', { class: 'co-note' }, lt.lower_bound_note || ''),
-    table(['Symbol', 'Name', { label: 'Effective %', num: true }, { label: 'Direct %', num: true }, 'Via', 'Overlap'], rows),
-    el('div', { class: 'co-note' }, 'Fund value beyond disclosed holdings: ' + intelPct(lt.undisclosed_pct)
+    rows.length ? table(['Symbol', 'Name', { label: 'Effective %', num: true }, { label: 'Direct %', num: true }, 'Via', 'Overlap'], rows)
+      : el('div', { class: 'co-note' }, 'No stocks disclosed.'),
+    funds.length ? el('div', { class: 'section-title', dataset: { group: 'nested-funds' } }, 'Nested funds (not looked through)') : null,
+    funds.length ? table(['Symbol', 'Name', 'Type', { label: '% of portfolio', num: true }, 'Via', 'Note'], funds) : null,
+    el('div', { class: 'co-note' }, 'Fund value beyond disclosed holdings: ' + intelPct(lt.undisclosed_pct) + ' of portfolio'
       + ((lt.funds_without_holdings || []).length ? ' · no holdings disclosed: ' + lt.funds_without_holdings.join(', ') : '')));
 }
 

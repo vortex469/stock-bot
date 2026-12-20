@@ -57,15 +57,24 @@ def render(payload: dict) -> str:
             if d:
                 L.append(f"  {label}: " + " · ".join(f"{k} {_pct(v)}" for k, v in d.items()))
         lt = a.get("lookthrough") or {}
-        if lt.get("stocks"):
-            L.append("  Look-through stocks (lower bounds):")
-            for s in lt["stocks"][:15]:
+        rows = lt.get("stocks") or []
+        groups = (("Look-through stocks (lower bounds):",
+                   [s for s in rows if s.get("kind", "stock") == "stock"]),
+                  ("Nested funds (nested fund, not looked through):",
+                   [s for s in rows if s.get("kind") == "fund"]))
+        for title, group in groups:
+            if not group:
+                continue
+            L.append(f"  {title}")
+            for s in group[:15]:
                 via = ", ".join(f"via {v['etf']} {_pct(v['pct_of_portfolio'])}"
                                 for v in s.get("via") or [])
                 L.append(f"    {s['symbol']:<8} {_pct(s.get('effective_pct')):>8}  "
                          f"(direct {_pct(s.get('direct_pct'))}{'; ' + via if via else ''})"
                          f"{'  overlap' if s.get('overlap') else ''}")
-            L.append(f"  Fund value beyond disclosed holdings: {_pct(lt.get('undisclosed_pct'))}"
+        if rows:
+            L.append(f"  Fund value beyond disclosed holdings: "
+                     f"{_pct(lt.get('undisclosed_pct'))} of portfolio"
                      + (f" · no holdings disclosed: {', '.join(lt['funds_without_holdings'])}"
                         if lt.get("funds_without_holdings") else ""))
 

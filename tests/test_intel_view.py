@@ -185,3 +185,34 @@ def test_view_has_no_plotly_and_no_trade_language():
 def test_view_uses_only_the_intelligence_api():
     src = view_source()
     assert re.findall(r"api\('([^'?]+)", src) == ["/portfolio/intelligence"]
+
+
+# ---- owner browser review (A-2026-12-20-2) ---------------------------------- #
+TABLES = r"""
+const panel = (name) => all(host, (n) => n.dataset && n.dataset.panel === name)[0];
+const tablesIn = (p) => all(p, (n) => n.tag === 'table').map((tb) => ({
+  head: all(tb, (n) => n.tag === 'th').map(text),
+  rows: all(tb, (n) => n.tag === 'tr').slice(1).map((tr) => tr.children.map(text)) }));
+"""
+
+
+@needs_node
+def test_nested_funds_shown_as_their_own_group(tmp_path):
+    p = payload_for(tmp_path)
+    p["allocation"]["lookthrough"]["stocks"].insert(0, {
+        "symbol": "TSLY", "name": "YieldMax TSLA Option Income Strategy ETF", "kind": "fund",
+        "note": "nested fund, not looked through", "effective_value": 900.0,
+        "effective_pct": 4.58, "direct_pct": 0.0,
+        "via": [{"etf": "FXE2", "pct_of_portfolio": 4.58}], "overlap": False})
+    out = run_view(tmp_path, p, PAINT + TABLES + r"""
+const lt = panel('look-through stocks');
+const groups = all(lt, (n) => n.dataset && n.dataset.group).map(text);
+console.log(JSON.stringify({ tables: tablesIn(lt), groups, t: text(lt) }));
+""")
+    stocks, funds = out["tables"]
+    assert stocks["head"][0] == "Symbol" and all(r[0] != "TSLY" for r in stocks["rows"])
+    assert funds["head"] == ["Symbol", "Name", "Type", "% of portfolio", "Via", "Note"]
+    assert funds["rows"] == [["TSLY", "YieldMax TSLA Option Income Strategy ETF", "fund",
+                              "4.58%", "FXE2 4.58%", "nested fund, not looked through"]]
+    assert out["groups"] == ["Nested funds (not looked through)"]
+    assert "Fund value beyond disclosed holdings:" in out["t"] and "% of portfolio" in out["t"]
