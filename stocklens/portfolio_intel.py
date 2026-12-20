@@ -766,10 +766,29 @@ def performance(snapshot, start=None) -> dict:
         notes.append(f"start {start} is before the first ledger transaction; clamped to {first}")
     spy = _series(snapshot, bench, "close", as_of)
     cal = sorted(d for d in spy if win_start <= d <= as_of)
-    if len(cal) < 2:
-        errors.append(f"benchmark {bench} closes unavailable for the window")
+
+    def too_short(trading_days: int, why: list) -> dict:
+        # Returns need >= 2 trading days; dollar_gain does not (it is the
+        # /api/portfolio total P&L), so it is still reported (§3.4, P2).
+        dg_, dg_notes_ = dollar_gain(snapshot)
+        return _section(
+            as_of, window={"start": win_start, "end": as_of, "trading_days": trading_days},
+            portfolio={"twr_pct": None, "twr_annualized_pct": None,
+                       "dollar_gain": _r(dg_, 2), "distributions_received": None},
+            benchmark={"symbol": bench, "twr_pct": None, "twr_annualized_pct": None,
+                       "same_flows_value": None, "same_flows_gain": None},
+            difference_pct_points=None, series=None,
+            history_limited=present, limitations=limitations,
+            sources=sources, errors=errors, notes=notes + why + dg_notes_)
+
+    if not spy:
+        errors.append(f"benchmark {bench} closes unavailable")
         return _section(as_of, **empty, sources=sources, errors=errors,
                         notes=notes + ["performance needs the benchmark trading calendar; None"])
+    if len(cal) < 2:
+        return too_short(len(cal), [
+            f"window {win_start} → {as_of} has fewer than 2 {bench} trading days; "
+            "returns, distributions received and comparisons None"])
     syms = sorted({t["symbol"] for t in trades})
     closes = {s: _series(snapshot, s, "close", as_of) for s in syms}
     dist = {s: _series(snapshot, s, "distributions", as_of) for s in syms}
@@ -850,8 +869,8 @@ def performance(snapshot, start=None) -> dict:
         notes.append(f"window cut at {cut[0]}: no close for {cut[1]} within "
                      f"{MAX_CARRY_DAYS} trading days")
     if len(days) < 2:
-        return _section(as_of, **empty, sources=sources, errors=errors,
-                        notes=notes + ["window has fewer than 2 trading days; None"])
+        return too_short(len(days), ["window has fewer than 2 trading days; returns, "
+                                     "distributions received and comparisons None"])
     end = days[-1]
     span = (date.fromisoformat(end) - date.fromisoformat(days[0])).days
     twr = level - 1.0

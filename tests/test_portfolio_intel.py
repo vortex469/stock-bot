@@ -568,3 +568,44 @@ def test_partial_prices_limitation(db):
     snap = F.hand_snapshot(db, fetch=F.FixtureFetch(missing_quotes={"FXB"}))
     out = PI.compose(snap)
     assert any(l.startswith("No price for 1 holding(s)") for l in out["limitations"])
+
+
+# --- phase 6 regression: a ledger younger than 2 SPY trading days ---------- #
+# Live acceptance F4 failed on a ledger whose opening balance was dated the
+# day before a weekend as_of: 0 trading days in the window. performance()
+# reported "benchmark closes unavailable" (false) and dropped dollar_gain,
+# which §3.4 defines as the /api/portfolio total P&L — computable without
+# any trading day.
+def _spy_closes_before(snap, cutoff):
+    import copy
+    s = copy.deepcopy(snap)
+    spy = s["histories"]["SPY"]
+    spy["close"] = {d: v for d, v in spy["close"].items() if d < cutoff}
+    return s
+
+
+def test_window_with_no_trading_days_keeps_dollar_gain(snap):
+    s = _spy_closes_before(snap, "2026-01-02")          # SPY present, none in the window
+    p = PI.performance(s)
+    assert p["errors"] == []                             # SPY is not "unavailable"
+    assert p["portfolio"]["dollar_gain"] == 2518.0       # same as test F4
+    assert p["portfolio"]["twr_pct"] is None and p["portfolio"]["distributions_received"] is None
+    assert p["benchmark"]["twr_pct"] is None and p["difference_pct_points"] is None
+    assert p["window"]["trading_days"] == 0
+    assert any("fewer than 2 SPY trading days" in n for n in p["notes"])
+    assert p["history_limited"] is True and p["limitations"]
+
+
+def test_window_with_one_trading_day_keeps_dollar_gain(snap):
+    p = PI.performance(snap, start=F.AS_OF)
+    assert p["window"]["trading_days"] == 1
+    assert p["portfolio"]["dollar_gain"] == 2518.0
+    assert p["portfolio"]["twr_pct"] is None
+    assert p["errors"] == [] and any("fewer than 2" in n for n in p["notes"])
+
+
+def test_benchmark_truly_missing_is_an_error(snap):
+    s = _spy_closes_before(snap, "0000")                 # no SPY closes at all
+    p = PI.performance(s)
+    assert p["errors"] == ["benchmark SPY closes unavailable"]
+    assert p["portfolio"] is None
