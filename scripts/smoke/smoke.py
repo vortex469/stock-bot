@@ -72,11 +72,12 @@ for path in ["/api/market", "/api/quote/SPY", "/api/ta/SPY", "/api/options/SPY",
 tx = s.post(B + "/api/portfolio/transaction", json={"symbol": "SPY", "tx_type": "BUY", "quantity": 2, "price": 500, "date": "2026-01-05"}).json()
 tid = tx.get("transaction_id"); check("portfolio add", tid, tx)
 check("portfolio edit", s.put(B + f"/api/portfolio/transactions/{tid}", json={"quantity": 3}).status_code == 200)
-check("oversell edit refused", s.post(B + "/api/portfolio/transaction", json={"symbol": "SPY", "tx_type": "SELL", "quantity": 99, "price": 1, "date": "2026-02-01"}).status_code == 400)
+check("oversell SELL refused", s.post(B + "/api/portfolio/transaction", json={"symbol": "SPY", "tx_type": "SELL", "quantity": 99, "price": 1, "date": "2026-02-01"}).status_code == 400)
 check("portfolio delete", s.delete(B + f"/api/portfolio/transactions/{tid}").status_code == 200)
 aud = s.get(B + "/api/portfolio/audit").json(); last = (aud.get("audit") or aud.get("rows") or [{}])[0]
 check("audit records delete", last.get("action") == "DELETE", last.get("action"))
-check("undo delete", s.post(B + f"/api/portfolio/audit/{last.get('id')}/undo").status_code == 200)
+u = s.post(B + f"/api/portfolio/audit/{last.get('audit_id')}/undo")   # rows are keyed audit_id, not id
+check("undo delete", u.status_code == 200 and (u.json().get("transaction") or {}).get("id") == tid, u.text[:120])
 files = {"file": ("fake.csv", FAKE_POSITIONS, "text/csv")}
 check("import confirm without preview refused", s.post(B + "/api/portfolio/import", files=files, data={"opening_date": "2026-01-02"}).status_code in (400, 409))
 pv = s.post(B + "/api/portfolio/import/preview", files=files, data={"opening_date": "2026-01-02"}).json()
