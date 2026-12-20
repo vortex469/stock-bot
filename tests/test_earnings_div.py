@@ -720,3 +720,28 @@ def test_etf_without_distributions_is_not_scored_stable():
     s = fs.score_etf(dividends=d)
     assert s["total"] is None
     assert "distribution_stability" in s["missing_components"]
+
+
+class TestTopHoldingsSymbol:
+    """v0.8 contract §1: etf_extras.top_holdings[] gains "symbol"."""
+
+    def test_dataframe_index_symbols(self):
+        df = pd.DataFrame({"Name": ["Apple Inc", "Berkshire B"],
+                           "Holding Percent": [0.06, 0.04]}, index=["AAPL", "BRK.B"])
+        rows = E._norm_top_holdings(df)
+        assert rows == [{"symbol": "AAPL", "name": "Apple Inc", "pct": pytest.approx(0.06)},
+                        {"symbol": "BRK.B", "name": "Berkshire B", "pct": pytest.approx(0.04)}]
+
+    def test_to_dict_column_outer_symbols(self):
+        rows = E._norm_top_holdings({"Name": {"MSFT": "Microsoft"},
+                                     "Holding Percent": {"MSFT": 0.05}})
+        assert rows == [{"symbol": "MSFT", "name": "Microsoft", "pct": pytest.approx(0.05)}]
+
+    def test_range_index_gives_none_never_a_name(self):
+        rows = E._norm_top_holdings(pd.DataFrame({"Name": ["AAPL"], "Holding Percent": [0.06]}))
+        assert rows[0]["symbol"] is None and rows[0]["name"] == "AAPL"
+
+    def test_every_row_has_the_three_keys(self, etf_bundle):
+        out = E.dividend_intelligence("SCHDTEST", fetch=_fetch(etf_bundle))
+        for r in out["etf_extras"]["top_holdings"]:
+            assert set(r) == {"symbol", "name", "pct"}

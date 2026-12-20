@@ -10,8 +10,8 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 | Phase | State |
 |---|---|
 | 0 Setup (worktree, venv symlink, progress doc) | done |
-| 1 Fixture + `portfolio_intel.py` (pure, §3.1–§3.7) | in progress |
-| 2 `portfolio_intel_data.py` + `portfolio.py` read-only helpers | — |
+| 1 Fixture + `portfolio_intel.py` (pure, §3.1–§3.7) | done — full suite 977 passed / 42 deselected (node on) |
+| 2 `portfolio_intel_data.py` + `portfolio.py` read-only helpers | in progress (earnings_div top_holdings symbol done) |
 | 3 API routes + CLI (§5.1, §5.2) | — |
 | 4 `#/intel` page (desktop, 412×915, 390×844, 915×412; More sheet) | — |
 | 5 Hermes SKILL.md read-only section (diff to owner first) | — |
@@ -20,8 +20,11 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 
 ## Next
 
-Phase 1: `sectors.py`, fixture `tests/fixtures/portfolio_v08.py`, then one
-commit per section §3.1 → §3.7 with hand-computed tests.
+Phase 2: `portfolio.py` helpers (holdings_on, share_series, income_events,
+opening_balance_info), `portfolio_intel_data.py` (DefaultFetch: quote,
+15-min package cache, one history call per symbol; build_snapshot; threshold
+config file), `portfolio_intelligence()` entry point; test that the builder
+reproduces `tests/fixtures/portfolio_v08.hand_snapshot`.
 
 ## Interpretations (contract ambiguous, not contradictory — recorded here,
 ## open for the owner; amend the contract if any is wrong)
