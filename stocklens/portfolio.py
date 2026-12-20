@@ -499,6 +499,15 @@ class PortfolioDB:
             "SELECT * FROM transactions WHERE symbol=? ORDER BY date, id", (sym,))]
         dists = [dict(r) for r in conn.execute(
             "SELECT * FROM distributions WHERE symbol=? ORDER BY ex_date, id", (sym,))]
+        return PortfolioDB._replay_rows(txs, dists)
+
+    @staticmethod
+    def _replay_rows(txs: list, dists: list) -> dict:
+        """The ledger replay over one symbol's rows (pure: no I/O). Shared by
+        ``positions()`` and the v0.8 intelligence reducers, so both compute
+        shares, cost basis and income with the same rules."""
+        txs = sorted(txs, key=lambda r: (r["date"], r["id"]))
+        dists = sorted(dists, key=lambda r: (r["ex_date"] or "9999-12-31", r["id"]))
         # events: transactions (tie 0) processed BEFORE distributions (tie 1)
         # on the same date, so a same-day buy counts toward shares-at-ex-date
         # (keeps record_dividend's cash amount consistent with the replay).
