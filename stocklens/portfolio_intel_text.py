@@ -111,8 +111,14 @@ def render(payload: dict) -> str:
         L.append(f"  Forward estimate: {_money(fw.get('point'))} (range {_money(fw.get('low'))}"
                  f" – {_money(fw.get('high'))}; coverage {_pct(fw.get('coverage_pct'), 1)})")
         y = i.get("yield_on_cost_pct") or {}
-        L.append(f"  Yield on cost: forward {_pct(y.get('forward'))} · TTM market "
-                 f"{_pct(y.get('ttm_market'))}")
+        yc = y.get("coverage_pct") or {}
+        L.append(f"  Yield on cost: forward {_pct(y.get('forward'))} "
+                 f"(coverage {_pct(yc.get('forward'), 1)} of cost) · TTM market "
+                 f"{_pct(y.get('ttm_market'))} (coverage {_pct(yc.get('ttm_market'), 1)} of cost)")
+        ex = (y.get("excluded") or {}).get("forward") or []
+        if ex:
+            L.append("    excluded from forward yield on cost: "
+                     + ", ".join(f"{e['symbol']} ({e['reason']})" for e in ex))
         L.append("  By holding:")
         for r in i.get("by_holding") or []:
             rng = (f"{_money(r.get('forward_low'))}–{_money(r.get('forward_high'))}"

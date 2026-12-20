@@ -120,3 +120,54 @@ def test_risk_window_not_limited_has_no_note():
     k = PI.risk(_risk_snapshot(None), "1y")
     assert k["window"]["limited_by"] == []
     assert not any("limited by" in n for n in k["notes"])
+
+
+# ------------------------------------------------------------------ item 3 --- #
+def _payer(sym, value, cost, freq, ex_dates, amount=1.0, price=True):
+    return {"symbol": sym, "shares": 10.0, "cost_basis": cost,
+            "market_value": value if price else None, "price": 1.0 if price else None,
+            "quote_type": "etf",
+            "package": {"symbol": sym, "quote_type": "etf", "dividends": {
+                "distributions": [{"ex_date": d, "amount": amount} for d in ex_dates],
+                "frequency": freq, "variable_distributions": False, "upcoming": {}}}}
+
+
+def _income_snapshot():
+    monthly = ["2026-04-15", "2026-05-15", "2026-06-15"]
+    holdings = [
+        _payer("PAY", 1000.0, 800.0, "monthly", monthly),
+        _payer("OLD", 1000.0, 400.0, "monthly", ["2026-01-15"]),          # overdue
+        _payer("IRR", 1000.0, 400.0, "irregular", monthly),
+        {"symbol": "NOD", "shares": 1.0, "cost_basis": 200.0, "market_value": 500.0,
+         "price": 500.0, "quote_type": "equity", "package": {"symbol": "NOD"}},
+        _payer("UNP", None, 200.0, "monthly", monthly, price=False),
+    ]
+    txs = [{"id": n, "symbol": h["symbol"], "tx_type": "BUY", "quantity": h["shares"],
+            "price": 1.0, "fees": 0.0, "date": "2025-01-02"}
+           for n, h in enumerate(holdings, 1)]
+    return {"as_of": AS_OF, "holdings": holdings,
+            "ledger": {"transactions": txs, "distributions": []}}
+
+
+def test_yield_on_cost_states_coverage_and_exclusions():
+    y = PI.income(_income_snapshot())["yield_on_cost_pct"]
+    # forward covers only PAY (800 of 2,000 cost)
+    assert y["coverage_pct"]["forward"] == 40.0
+    assert y["forward"] == 15.0                       # 1.0 × 12 × 10 / 800
+    assert y["excluded"]["forward"] == [
+        {"symbol": "IRR", "reason": "payment frequency irregular"},
+        {"symbol": "NOD", "reason": "distribution data unavailable"},
+        {"symbol": "OLD", "reason": "payment overdue/suspended"},
+        {"symbol": "UNP", "reason": "no price"}]
+    # TTM market: every priced payer counts (PAY, OLD, IRR = 1,600 of 2,000)
+    assert y["coverage_pct"]["ttm_market"] == 80.0
+    assert [e["symbol"] for e in y["excluded"]["ttm_market"]] == ["NOD", "UNP"]
+
+
+def test_yield_on_cost_coverage_in_notes_and_text():
+    i = PI.income(_income_snapshot())
+    assert any(n.startswith("yield on cost (forward): covers 40.0% of cost basis; excluded: "
+                            "IRR (payment frequency irregular)") for n in i["notes"])
+    txt = PT.render({"as_of": AS_OF, "holdings_count": 5, "income": i})
+    assert "(coverage 40.0% of cost)" in txt
+    assert "excluded from forward yield on cost: IRR (payment frequency irregular)" in txt

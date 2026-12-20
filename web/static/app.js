@@ -5688,7 +5688,11 @@ function intelIncome(i) {
       intelTile('TTM from market data', fmtUsd(tm.total), 'coverage ' + intelPct(tm.coverage_pct, 1), i, 'ttm_market'),
       intelTile('Forward estimate', fmtUsd(fw.point),
         fw.point == null ? null : 'range ' + fmtUsd(fw.low) + ' – ' + fmtUsd(fw.high) + ' · coverage ' + intelPct(fw.coverage_pct, 1), i, 'forward'),
-      intelTile('Yield on cost', intelPct(y.forward), 'TTM market ' + intelPct(y.ttm_market), i, 'yield_on_cost')),
+      intelTile('Yield on cost', intelPct(y.forward), 'TTM market ' + intelPct(y.ttm_market)
+        + ' · coverage ' + intelPct((y.coverage_pct || {}).forward, 1) + ' of cost'
+        + (((y.excluded || {}).forward || []).length
+          ? ' · excluded: ' + y.excluded.forward.map((e) => e.symbol + ' (' + e.reason + ')').join(', ') : ''),
+        i, 'yield_on_cost')),
     el('div', { class: 'section-title' }, 'Return of capital'),
     el('div', { class: 'grid grid-4' },
       intelTile('Ordinary (ledger)', fmtUsd(tr.ordinary), null, i, 'ttm_recorded'),

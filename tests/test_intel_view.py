@@ -227,3 +227,19 @@ const w = all(host, (n) => n.dataset && n.dataset.role === 'risk-window').map(te
 console.log(JSON.stringify({ w }));
 """)
     assert out["w"] and out["w"][0].endswith("window starts 2024-01-17: limited by YMAX history")
+
+
+@needs_node
+def test_yield_on_cost_tile_shows_coverage_and_exclusions(tmp_path):
+    p = payload_for(tmp_path)
+    p["income"]["yield_on_cost_pct"].update(
+        coverage_pct={"forward": 62.5, "ttm_market": 100.0},
+        excluded={"forward": [{"symbol": "YMAX", "reason": "payment overdue/suspended"}],
+                  "ttm_market": []})
+    out = run_view(tmp_path, p, PAINT + r"""
+const t = all(host, hasCls('stat')).find((x) => text(x.children[0]) === 'Yield on cost');
+console.log(JSON.stringify({ sub: text(t.children[2]) }));
+""")
+    assert "coverage 62.50% of cost" not in out["sub"]           # one decimal, like other coverage
+    assert "coverage 62.5% of cost" in out["sub"]
+    assert "excluded: YMAX (payment overdue/suspended)" in out["sub"]

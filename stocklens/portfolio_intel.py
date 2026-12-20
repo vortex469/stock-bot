@@ -608,6 +608,9 @@ def income(snapshot) -> dict:
     cov_fwd = cov_mkt = 0.0
     sum_pt = sum_lo = sum_hi = sum_mkt = 0.0
     cost_fwd = cost_mkt = 0.0
+    cost_all = sum(h.get("cost_basis") or 0.0 for h in holdings)
+    exc_fwd: list = []          # A-2026-12-20-2 item 3: who is outside yield on cost
+    exc_mkt: list = []
     any_roc_unknown_note = False
     for h in sorted(holdings, key=lambda x: x["symbol"]):
         sym = h["symbol"]
@@ -625,6 +628,8 @@ def income(snapshot) -> dict:
         if block is None:
             hn.append("distribution data unavailable (company package dividends block "
                       "missing); income fields None")
+            for lst in (exc_fwd, exc_mkt):
+                lst.append({"symbol": sym, "reason": "distribution data unavailable"})
             by_holding.append(row)
             continue
         ds = sorted(({"ex_date": x["ex_date"], "amount": float(x["amount"])}
@@ -639,6 +644,9 @@ def income(snapshot) -> dict:
                 cov_mkt += mv
                 cost_fwd += cost or 0.0
                 cost_mkt += cost or 0.0
+            else:
+                for lst in (exc_fwd, exc_mkt):
+                    lst.append({"symbol": sym, "reason": "no price"})
             by_holding.append(row)
             continue
         shares = h["shares"]
@@ -658,6 +666,8 @@ def income(snapshot) -> dict:
             cov_mkt += mv
             cost_mkt += cost or 0.0
             sum_mkt += mkt
+        else:
+            exc_mkt.append({"symbol": sym, "reason": "no price"})
         # forward
         ppy = PAYMENTS_PER_YEAR.get(freq)
         variable = block.get("variable_distributions")
@@ -666,10 +676,13 @@ def income(snapshot) -> dict:
         row["variable"] = variable is True
         if ppy is None:
             hn.append(f"forward income: payment frequency {freq or 'undetermined'}; None")
+            exc_fwd.append({"symbol": sym,
+                            "reason": f"payment frequency {freq or 'undetermined'}"})
         elif (date.fromisoformat(as_of) - date.fromisoformat(ds[-1]["ex_date"])).days \
                 > 1.5 * INTERVAL_DAYS[freq]:
             hn.append(f"forward income: last distribution {ds[-1]['ex_date']} is older than "
                       f"1.5 {freq} payment intervals (payment overdue/suspended); None")
+            exc_fwd.append({"symbol": sym, "reason": "payment overdue/suspended"})
         else:
             pt = ds[-1]["amount"] * ppy * shares
             if variable is True:
@@ -687,6 +700,8 @@ def income(snapshot) -> dict:
                 sum_pt += pt
                 sum_lo += low
                 sum_hi += high
+            else:
+                exc_fwd.append({"symbol": sym, "reason": "no price"})
         # calendar: provider-stated dates only
         up = block.get("upcoming") or {}
         ex = up.get("ex_dividend_date")
@@ -718,7 +733,17 @@ def income(snapshot) -> dict:
         notes.append("holdings without a price are excluded from portfolio income sums "
                      "and coverage")
     yoc = {"forward": _pct(sum_pt, cost_fwd) if cov_fwd and cost_fwd else None,
-           "ttm_market": _pct(sum_mkt, cost_mkt) if cov_mkt and cost_mkt else None}
+           "ttm_market": _pct(sum_mkt, cost_mkt) if cov_mkt and cost_mkt else None,
+           # nothing covered -> None (not 0); the excluded lists say why (P2)
+           "coverage_pct": {"forward": _pct(cost_fwd, cost_all) if cost_fwd and cost_all
+                            else None,
+                            "ttm_market": _pct(cost_mkt, cost_all) if cost_mkt and cost_all
+                            else None},
+           "excluded": {"forward": exc_fwd, "ttm_market": exc_mkt}}
+    if exc_fwd and yoc["forward"] is not None:
+        notes.append(f"yield on cost (forward): covers {yoc['coverage_pct']['forward']:.1f}% "
+                     "of cost basis; excluded: " + ", ".join(
+                         f"{e['symbol']} ({e['reason']})" for e in exc_fwd))
     if ob.get("present"):
         notes.append("yield on cost: cost basis from the opening-balance import is the "
                      "broker's basis")

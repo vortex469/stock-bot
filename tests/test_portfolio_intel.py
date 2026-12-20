@@ -268,7 +268,9 @@ def test_yield_on_cost(snap):                                 # I4
     assert rows["FXE2"]["yoc_forward_pct"] == approx(88.1207)   # 5,200 / 5,901
     assert rows["FXE1"]["current_yield_pct"] == approx(4.4944)  # 400 / 8,900
     # portfolio: 5,600 / 17,901 cost; TTM market 2,164 / 17,901
-    assert i["yield_on_cost_pct"] == {"forward": approx(31.2832), "ttm_market": approx(12.0887)}
+    assert i["yield_on_cost_pct"] == {"forward": approx(31.2832), "ttm_market": approx(12.0887),
+                                      "coverage_pct": {"forward": 100.0, "ttm_market": 100.0},
+                                      "excluded": {"forward": [], "ttm_market": []}}
     assert any("broker's basis" in n for n in i["notes"])
 
 
