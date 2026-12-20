@@ -34,3 +34,4 @@ credentials.json
 
 # local scratch work (DB copies, backups of edited files) — never commit
 scratch/
+.venv
