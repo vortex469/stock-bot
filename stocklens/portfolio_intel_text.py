@@ -106,7 +106,9 @@ def render(payload: dict) -> str:
                  f"{_money(tr.get('unknown'))})")
         tm = i.get("ttm_market") or {}
         L.append(f"  TTM from market data: {_money(tm.get('total'))} "
-                 f"(coverage {_pct(tm.get('coverage_pct'), 1)})")
+                 f"(coverage {_pct(tm.get('coverage_pct'), 1)}"
+                 + (f"; only ex-dates on/after the opening date {tm['counts_from']} count"
+                    if tm.get("counts_from") else "") + ")")
         fw = i.get("forward") or {}
         L.append(f"  Forward estimate: {_money(fw.get('point'))} (range {_money(fw.get('low'))}"
                  f" – {_money(fw.get('high'))}; coverage {_pct(fw.get('coverage_pct'), 1)})")

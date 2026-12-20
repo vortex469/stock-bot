@@ -243,3 +243,12 @@ console.log(JSON.stringify({ sub: text(t.children[2]) }));
     assert "coverage 62.50% of cost" not in out["sub"]           # one decimal, like other coverage
     assert "coverage 62.5% of cost" in out["sub"]
     assert "excluded: YMAX (payment overdue/suspended)" in out["sub"]
+
+
+@needs_node
+def test_ttm_market_tile_states_counts_from(tmp_path):
+    out = run_view(tmp_path, payload_for(tmp_path), PAINT + r"""
+const t = all(host, hasCls('stat')).find((x) => text(x.children[0]) === 'TTM from market data');
+console.log(JSON.stringify({ sub: text(t.children[2]) }));
+""")
+    assert out["sub"] == "coverage 100.0% · only ex-dates on/after the opening date 2026-01-02 count"

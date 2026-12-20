@@ -171,3 +171,32 @@ def test_yield_on_cost_coverage_in_notes_and_text():
     txt = PT.render({"as_of": AS_OF, "holdings_count": 5, "income": i})
     assert "(coverage 40.0% of cost)" in txt
     assert "excluded from forward yield on cost: IRR (payment frequency irregular)" in txt
+
+
+# ------------------------------------------------------------------ item 4 --- #
+def _ob_snapshot(ob_date):
+    h = _payer("PAY", 1000.0, 800.0, "monthly",
+               ["2025-12-15", "2026-01-15", "2026-02-15", "2026-03-15"])
+    txs = [{"id": 1, "symbol": "PAY", "tx_type": "BUY", "quantity": 10.0, "price": 80.0,
+            "fees": 0.0, "date": ob_date}]
+    return {"as_of": AS_OF, "holdings": [h],
+            "ledger": {"transactions": txs, "distributions": []},
+            "opening_balance": {"present": True, "date": ob_date}}
+
+
+def test_ttm_market_counts_only_ex_dates_from_the_opening_date():
+    i = PI.income(_ob_snapshot("2026-01-15"))
+    tm = i["ttm_market"]
+    assert tm["counts_from"] == "2026-01-15"
+    assert tm["total"] == 30.0                      # 01-15 (on the date), 02-15, 03-15
+    assert ("ttm_market: only ex-dates on/after the opening-balance date 2026-01-15 count "
+            "(the ledger holds no shares before it)") in i["notes"]
+    txt = PT.render({"as_of": AS_OF, "holdings_count": 1, "income": i})
+    assert "only ex-dates on/after the opening date 2026-01-15 count" in txt
+
+
+def test_ttm_market_no_counts_from_when_opening_is_before_the_window():
+    i = PI.income(_ob_snapshot("2025-01-02"))
+    assert i["ttm_market"]["counts_from"] is None
+    assert i["ttm_market"]["total"] == 40.0
+    assert not any("on/after the opening-balance date" in n for n in i["notes"])

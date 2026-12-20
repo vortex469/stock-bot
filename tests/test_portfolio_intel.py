@@ -223,7 +223,8 @@ def test_ttm_market_credits_only_shares_held_on_ex_date(snap):  # I2
     # 2026-03-02 is NOT credited for the 02-27 ex-date (that would add 20).
     assert rows["FXE2"]["ttm_market"] == 1964.0
     i = PI.income(snap)
-    assert i["ttm_market"] == {"total": 2164.0, "coverage_pct": 100.0}
+    assert i["ttm_market"] == {"total": 2164.0, "coverage_pct": 100.0,
+                               "counts_from": "2026-01-02"}
 
 
 def test_forward_point_range_variable(snap):                  # I3

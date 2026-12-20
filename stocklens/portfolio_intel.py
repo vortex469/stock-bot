@@ -723,7 +723,14 @@ def income(snapshot) -> dict:
     forward = {"point": _r(sum_pt, 2) if cov_fwd else None,
                "low": _r(sum_lo, 2) if cov_fwd else None,
                "high": _r(sum_hi, 2) if cov_fwd else None, "coverage_pct": fwd_cov}
-    ttm_market = {"total": _r(sum_mkt, 2) if cov_mkt else None, "coverage_pct": mkt_cov}
+    # A-2026-12-20-2 item 4: shares exist in the ledger only from the opening import
+    counts_from = ob["date"] if ob.get("present") and ob.get("date") \
+        and lo < ob["date"] <= as_of else None
+    ttm_market = {"total": _r(sum_mkt, 2) if cov_mkt else None, "coverage_pct": mkt_cov,
+                  "counts_from": counts_from}
+    if counts_from:
+        notes.append(f"ttm_market: only ex-dates on/after the opening-balance date "
+                     f"{counts_from} count (the ledger holds no shares before it)")
     if fwd_cov is not None and fwd_cov < 100.0 and cov_fwd:
         notes.append(f"forward: partial sum over {fwd_cov:.1f}% of portfolio value "
                      "(holdings without a usable payment pattern or price excluded)")

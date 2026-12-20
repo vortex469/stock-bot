@@ -5685,7 +5685,8 @@ function intelIncome(i) {
     el('div', { class: 'grid grid-4' },
       intelTile('TTM recorded (ledger)', fmtUsd(tr.total),
         tr.window ? tr.window.from + ' → ' + tr.window.to : null, i, 'ttm_recorded'),
-      intelTile('TTM from market data', fmtUsd(tm.total), 'coverage ' + intelPct(tm.coverage_pct, 1), i, 'ttm_market'),
+      intelTile('TTM from market data', fmtUsd(tm.total), 'coverage ' + intelPct(tm.coverage_pct, 1)
+        + (tm.counts_from ? ' · only ex-dates on/after the opening date ' + tm.counts_from + ' count' : ''), i, 'ttm_market'),
       intelTile('Forward estimate', fmtUsd(fw.point),
         fw.point == null ? null : 'range ' + fmtUsd(fw.low) + ' – ' + fmtUsd(fw.high) + ' · coverage ' + intelPct(fw.coverage_pct, 1), i, 'forward'),
       intelTile('Yield on cost', intelPct(y.forward), 'TTM market ' + intelPct(y.ttm_market)
