@@ -303,19 +303,21 @@ def allocation(snapshot) -> dict:
             notes.append(f"{h['symbol']}: instrument type unknown; "
                          f"{sectors.UNCLASSIFIED}")
 
-    def pcts(d):
-        return {k: _pct(v, base) for k, v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))}
+    def pcts(d, b=None):
+        b = base if b is None else b
+        return {k: _pct(v, b) for k, v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))}
 
     look.setdefault(sectors.UNCLASSIFIED, 0.0)
     lt = _lookthrough(priced, base, notes)
     sources = {"market_value": "ledger × yahoo:quote", "weights": "calculated",
                "category": "company_package", "sector": "company_package",
                "sector_weightings": "company_package (yahoo:funds_data)",
-               "top_holdings": "company_package (yahoo:funds_data)"}
+               "top_holdings": "company_package (yahoo:funds_data)",
+               "by_etf_category": "calculated (share of priced ETF value)"}
     return _section(
         as_of, total_value=total_value, coverage_pct=coverage, by_holding=by_holding,
         by_asset_type={k: _pct(v, base) for k, v in by_type.items()},
-        by_etf_category=pcts(by_cat), by_sector_direct=pcts(direct),
+        by_etf_category=pcts(by_cat, by_type["etf"]), by_sector_direct=pcts(direct),
         by_sector_lookthrough=pcts(look), lookthrough=lt, sources=sources,
         errors=errors, notes=notes)
 

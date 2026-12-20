@@ -62,6 +62,12 @@ Suite at phase-4 end: 1035 passed, 42 deselected.
 5. Uncovered DIVIDEND cash (a DIVIDEND transaction with no distribution
    row) counts as `ordinary`, as the ledger replay counts it in dividends.
 
+6. §3.1 `by_etf_category` ("ETFs only") vs §6.1 A1 ("sums to 100%"):
+   percentages are a **share of priced ETF value**, which satisfies both
+   lines (a share of portfolio value would sum to the ETF weight, failing
+   A1). Source label: "calculated (share of priced ETF value)"; the text
+   report says "(share of ETF value)". Changed in phase 6.
+
 ## Open questions
 
 (none blocking)

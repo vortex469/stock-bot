@@ -46,13 +46,13 @@ def test_allocation_sums_to_100_when_all_priced(snap):        # A1
     a = PI.allocation(snap)
     for key in ("by_asset_type", "by_etf_category", "by_sector_direct", "by_sector_lookthrough"):
         total = sum(v for v in a[key].values() if v is not None)
-        expect = 75.7884 if key == "by_etf_category" else 100.0   # ETF categories: ETFs only
-        assert total == approx(expect, abs_=0.01), key
+        assert total == approx(100.0, abs_=0.01), key      # categories: share of ETF value
     assert sum(r["weight_pct"] for r in a["by_holding"]) == approx(100.0, abs_=0.01)
     assert a["by_asset_type"] == {"equity": approx(24.2116), "etf": approx(75.7884),
                                   "unknown": 0.0}
-    assert a["by_etf_category"] == {"Large Value": approx(45.2696),
-                                    "Derivative Income": approx(30.5188)}
+    # 8900 / 14900 and 6000 / 14900 of the priced ETF value (interpretation 6)
+    assert a["by_etf_category"] == {"Large Value": approx(59.7315),
+                                    "Derivative Income": approx(40.2685)}
     assert a["by_sector_direct"] == {"ETF: Large Value": approx(45.2696),
                                      "ETF: Derivative Income": approx(30.5188),
                                      "Technology": approx(20.1424),
