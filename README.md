@@ -46,6 +46,7 @@ Strata/Qwen4 backend) drives it conversationally.
 │   ├── earnings_div.py     # v0.5 earnings history/estimates + dividend analysis
 │   ├── sec_intel.py        # v0.5 filing intelligence, insiders, offerings, risk diffs
 │   ├── company.py          # v0.5 company package composer (20-key payload)
+│   ├── provider.py         # v0.5 per-package provider memo (request budget)
 │   ├── alerts.py           # SQLite price/indicator alerts + cooldown dedupe
 │   ├── report.py           # markdown market report generator
 │   └── cli.py              # command-line interface
