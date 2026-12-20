@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS import_batches (
     rows_added   INTEGER NOT NULL,
     rows_skipped INTEGER NOT NULL,
     source       TEXT NOT NULL DEFAULT '',
-    undone_at    TEXT
+    undone_at    TEXT,
+    replaces_batch TEXT
 );
 """
 
@@ -107,7 +108,9 @@ _AUDIT_COLUMNS_V1 = ("audit_id, tx_id, action, changed_at, before_json, after_js
 #: 1 = transaction_audit added (2026-12-19).
 #: 2 = audit records imports (action INSERT + batch_id) and import_batches
 #:     (2026-12-19). transactions/distributions are never altered.
-SCHEMA_VERSION = 2
+#: 3 = import_batches.replaces_batch: an import that replaced an earlier
+#:     batch in the same transaction (2026-12-20).
+SCHEMA_VERSION = 3
 
 #: Fields an edit may change. DIVIDEND rows: date and note only (the cash
 #: amount follows from per-share x shares held; to change it, delete and
@@ -251,6 +254,9 @@ class PortfolioDB:
                          "ON transaction_audit (tx_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_transaction_audit_batch "
                          "ON transaction_audit (batch_id)")
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(import_batches)")}
+            if "replaces_batch" not in cols:
+                conn.execute("ALTER TABLE import_batches ADD COLUMN replaces_batch TEXT")
             if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         finally:
@@ -1156,7 +1162,7 @@ class PortfolioDB:
     # imports: one batch, previewed by a rolled-back dry run, audited
     # ------------------------------------------------------------------ #
     def run_import(self, ops: list, *, commit: bool, fmt: str, source: str = "",
-                   expect_digest: str | None = None) -> dict:
+                   expect_digest: str | None = None, replaces: str | None = None) -> dict:
         """Apply planned import operations (see stocklens.portfolio_import) in
         ONE SQLite transaction, each row in its own savepoint.
 
@@ -1167,8 +1173,15 @@ class PortfolioDB:
         outcome differs from the previewed one (the portfolio changed in
         between), nothing is written and LedgerConflict is raised.
 
+        ``replaces``: an earlier batch to undo FIRST, in the same transaction,
+        so the old rows are gone before the new ones are applied (and before
+        dedupe looks). The new batch records it (replaces_batch); one
+        ``undo_import`` of the new batch removes the new rows and restores
+        the old ones. Refused if the old batch is unknown or already undone,
+        or if the import would add nothing (the old rows are kept).
+
         Returns {"rows": [...], "added", "skipped", "errors", "digest",
-        "batch_id" (None unless written)}."""
+        "batch_id" (None unless written), "replaces", "replaced_removed"}."""
         import hashlib
         import json
         import uuid
@@ -1179,6 +1192,10 @@ class PortfolioDB:
         rows = []
         try:
             conn.execute("BEGIN IMMEDIATE")
+            new_batch = uuid.uuid4().hex[:12]
+            replaced = None
+            if replaces:
+                replaced = self.undo_import(replaces, source=source)
             max_tx = conn.execute("SELECT COALESCE(MAX(id), 0) FROM transactions").fetchone()[0]
             # re-import dedupe compares with rows that existed BEFORE this
             # batch, counting multiplicity (two identical fills in one file
@@ -1201,15 +1218,19 @@ class PortfolioDB:
             errors = sum(r["status"] == "error" for r in rows)
             digest = hashlib.sha256(json.dumps(
                 [[r.get("line"), r["status"], r.get("symbol"), r.get("tx_type"), r.get("quantity"),
-                  r.get("price"), r.get("cash"), r.get("date")] for r in rows],
+                  r.get("price"), r.get("cash"), r.get("date")] for r in rows]
+                + [["replaces", str(replaces or ""), replaced and replaced["removed"]]],
                 sort_keys=True, default=str).encode()).hexdigest()[:32]
             batch_id = None
             if commit:
                 if expect_digest is not None and expect_digest != digest:
                     raise LedgerConflict("the portfolio or the file changed since the preview; "
                                          "preview again before confirming")
+                if replaces and not added:
+                    raise ValueError(f"the import adds nothing, so batch {replaces} was not "
+                                     "replaced (nothing written)")
                 if added:
-                    batch_id = uuid.uuid4().hex[:12]
+                    batch_id = new_batch
                     new = [dict(r) for r in conn.execute(
                         "SELECT * FROM transactions WHERE id > ? ORDER BY id", (max_tx,))]
                     for tx in new:
@@ -1220,8 +1241,14 @@ class PortfolioDB:
                                      (batch_id, aid))
                     conn.execute(
                         "INSERT INTO import_batches (batch_id, created_at, format, rows_added, "
-                        "rows_skipped, source) VALUES (?,?,?,?,?,?)",
-                        (batch_id, _utc_now(), fmt, added, skipped + errors, str(source or "")))
+                        "rows_skipped, source, replaces_batch) VALUES (?,?,?,?,?,?,?)",
+                        (batch_id, _utc_now(), fmt, added, skipped + errors, str(source or ""),
+                         str(replaces) if replaces else None))
+                    # the replacement's UNDO entries belong to the NEW batch,
+                    # so undo_import(new) knows exactly which rows to restore
+                    for aid in (replaced["audit_ids"] if replaced else []):
+                        conn.execute("UPDATE transaction_audit SET batch_id=? WHERE audit_id=?",
+                                     (batch_id, aid))
                 conn.execute("COMMIT")
             else:
                 conn.execute("ROLLBACK")
@@ -1234,7 +1261,8 @@ class PortfolioDB:
             self._batch_max_tx, self._dedupe_claims = None, {}
             conn.close()
         return {"rows": rows, "added": added, "skipped": skipped, "errors": errors,
-                "digest": digest, "batch_id": batch_id}
+                "digest": digest, "batch_id": batch_id, "replaces": replaces or None,
+                "replaced_removed": replaced["removed"] if replaced else 0}
 
     def _apply_op(self, op: dict) -> dict:
         """One planned row -> {"status": add|skip|error, "reason", ...}."""
@@ -1398,7 +1426,12 @@ class PortfolioDB:
         """Remove every transaction (and linked distribution) an import batch
         added, as one change. Refused (LedgerConflict, nothing written) if any
         of them was edited since, or removing them breaks a later transaction.
-        Returns {"batch_id", "removed": n, "audit_ids": [...]}."""
+        A batch that replaced another (``run_import(replaces=...)``) also
+        restores the replaced batch's rows, with their original ids, in the
+        same transaction; the replaced batch is live again.
+
+        Returns {"batch_id", "removed": n, "audit_ids": [...], "restored": n,
+        "restored_batch"}."""
         with self._connect() as conn:
             b = conn.execute("SELECT * FROM import_batches WHERE batch_id=?",
                              (str(batch_id),)).fetchone()
@@ -1410,11 +1443,45 @@ class PortfolioDB:
                 "SELECT * FROM transaction_audit WHERE batch_id=? AND action='INSERT' "
                 "AND undone_by IS NULL ORDER BY audit_id DESC", (str(batch_id),))]
             ids = [self._undo_insert(conn, e, source, validate=False) for e in entries]
-            for sym in {e["after"]["symbol"] for e in entries}:
+            syms = {e["after"]["symbol"] for e in entries}
+            old = b["replaces_batch"] if "replaces_batch" in b.keys() else None
+            restored = 0
+            if old:
+                gone = [self._decode_audit(dict(r)) for r in conn.execute(
+                    "SELECT * FROM transaction_audit WHERE batch_id=? AND action='UNDO' "
+                    "ORDER BY audit_id", (str(batch_id),))]
+                gone = [g for g in gone if g["tx_id"] not in
+                        {e["tx_id"] for e in entries}]       # the replaced rows only
+                for g in gone:
+                    row, linked = g["before"], g["linked_distribution"]
+                    if conn.execute("SELECT 1 FROM transactions WHERE id=?",
+                                    (row["id"],)).fetchone():
+                        raise LedgerConflict(f"transaction id {row['id']} exists again; "
+                                             f"cannot restore batch {old}")
+                    conn.execute(
+                        "INSERT INTO transactions (id, symbol, tx_type, quantity, price, amount, "
+                        "fees, date, note) VALUES (?,?,?,?,?,?,?,?,?)",
+                        tuple(row[k] for k in ("id", "symbol", "tx_type", "quantity", "price",
+                                               "amount", "fees", "date", "note")))
+                    if linked is not None:
+                        conn.execute(
+                            "INSERT INTO distributions (id, symbol, ex_date, pay_date, "
+                            "amount_per_share, currency, dist_type, source) VALUES (?,?,?,?,?,?,?,?)",
+                            tuple(linked[k] for k in ("id", "symbol", "ex_date", "pay_date",
+                                                      "amount_per_share", "currency",
+                                                      "dist_type", "source")))
+                    aid = self._audit(conn, row["id"], "INSERT", None, row, linked, source)
+                    conn.execute("UPDATE transaction_audit SET batch_id=? WHERE audit_id=?",
+                                 (old, aid))
+                    syms.add(row["symbol"])
+                    restored += 1
+                conn.execute("UPDATE import_batches SET undone_at=NULL WHERE batch_id=?", (old,))
+            for sym in syms:
                 self._validate_ledger(conn, sym)
             conn.execute("UPDATE import_batches SET undone_at=? WHERE batch_id=?",
                          (_utc_now(), str(batch_id)))
-        return {"batch_id": str(batch_id), "removed": len(ids), "audit_ids": ids}
+        return {"batch_id": str(batch_id), "removed": len(ids), "audit_ids": ids,
+                "restored": restored, "restored_batch": old or None}
 
     def _undo_insert(self, conn, entry, source, validate=True) -> int:
         tx_id, after, linked = entry["tx_id"], entry["after"], entry["linked_distribution"]

@@ -8,7 +8,7 @@ import sqlite3
 import pytest
 
 from stocklens import portfolio_import as pim
-from stocklens.portfolio import LedgerConflict, PortfolioDB, TransactionNotFound
+from stocklens.portfolio import SCHEMA_VERSION, LedgerConflict, PortfolioDB, TransactionNotFound
 
 _POS_HEADER = ('"Symbol","Description","Qty (Quantity)","Price","Price Chng $ (Price Change $)",'
                '"Price Chng % (Price Change %)","Mkt Val (Market Value)","Day Chng $ (Day Change $)",'
@@ -220,7 +220,7 @@ def test_v1_audit_table_migrated_with_rows_kept(tmp_path):
           PRAGMA user_version = 1;""")
     db = PortfolioDB(str(path))
     with sqlite3.connect(path) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         sql = c.execute("SELECT sql FROM sqlite_master WHERE name='transaction_audit'").fetchone()[0]
         assert "'INSERT'" in sql and "batch_id" in sql
     log = db.audit_log()

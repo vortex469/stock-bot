@@ -5,7 +5,7 @@ All data here is FAKE (made-up tickers and amounts); tmp_path databases."""
 import pytest
 
 from stocklens import portfolio_import as pim
-from stocklens.portfolio import AFTER_SALE_NOTE, PortfolioDB
+from stocklens.portfolio import AFTER_SALE_NOTE, LedgerConflict, PortfolioDB, TransactionNotFound
 
 HDR = '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"'
 
@@ -99,3 +99,91 @@ def test_dividend_long_after_sale_is_still_an_error(db):
     _, res = _run(db, raw, commit=False)
     row = next(r for r in res["rows"] if r["source_action"] == "Cash Dividend")
     assert row["status"] == "error" and "no ABCD shares held" in row["reason"]
+
+
+# -- replaces: undo + import as one batch ---------------------------------- #
+OPENING = "\n".join([
+    '"Positions for account Fake ...999 as of 11:50 AM ET, 2026/12/19",', "",
+    '"Symbol","Description","Qty (Quantity)","Price","Cost Basis","Asset Type",',
+    '"WXYZ","FAKE ETF","10.45","$20.00","$209.20","ETFs & Closed End Funds",',
+]).encode()
+
+
+def _opening(db):
+    p = pim.plan(OPENING, opening_date="2026-12-19")
+    return db.run_import(p["ops"], commit=True, fmt=p["format"], source="test")["batch_id"]
+
+
+def _snapshot(db):
+    return ([(t["id"], t["symbol"], t["tx_type"], t["quantity"], t["price"], t["date"])
+             for t in db.list_transactions()], db.distributions())
+
+
+def test_replace_dry_run_writes_nothing(db):
+    old = _opening(db)
+    before = _snapshot(db)
+    _, res = _run(db, DRIP, commit=False, replaces=old)
+    assert res["replaced_removed"] == 1 and res["added"] == 6 and res["batch_id"] is None
+    assert _snapshot(db) == before
+    assert db.import_batches()[0]["undone_at"] is None
+
+
+def test_replace_is_one_batch_and_one_undo_reverses_both(db):
+    old = _opening(db)
+    before = _snapshot(db)
+    _, res = _run(db, DRIP, replaces=old)
+    new = res["batch_id"]
+    assert res["replaced_removed"] == 1
+    b = {x["batch_id"]: x for x in db.import_batches()}
+    assert b[new]["replaces_batch"] == old and b[old]["undone_at"] is not None
+    pos = db.positions()["WXYZ"]
+    assert pos["shares"] == pytest.approx(10.45)             # not double-counted
+    assert pos["total_cost"] == pytest.approx(209.20)
+    assert not any(t["note"] == "Schwab opening balance" for t in db.list_transactions())
+
+    u = db.undo_import(new)
+    assert u["removed"] == 6 and u["restored"] == 1 and u["restored_batch"] == old
+    assert _snapshot(db) == before                           # same rows, same ids
+    b = {x["batch_id"]: x for x in db.import_batches()}
+    assert b[old]["undone_at"] is None and b[new]["undone_at"] is not None
+    with pytest.raises(LedgerConflict, match="already undone"):
+        db.undo_import(new)
+    db.undo_import(old)                                      # old batch is live again
+    assert db.list_transactions() == []
+
+
+def test_replace_refused_cases_write_nothing(db):
+    old = _opening(db)
+    before = _snapshot(db)
+    with pytest.raises(TransactionNotFound):
+        _run(db, DRIP, replaces="nope")
+    # an import that adds nothing must not leave the old batch undone
+    empty = _csv('"04/04/2026","Journal","","FAKE JOURNAL","","","","-$50.00"')
+    with pytest.raises(ValueError, match="adds nothing"):
+        _run(db, empty, replaces=old)
+    assert _snapshot(db) == before and len(db.import_batches()) == 1
+    assert db.import_batches()[0]["undone_at"] is None
+    db.undo_import(old)
+    with pytest.raises(LedgerConflict, match="already undone"):
+        _run(db, DRIP, replaces=old)
+    assert db.list_transactions() == []
+
+
+def test_v2_database_gains_replaces_batch_column_with_rows_kept(tmp_path):
+    import sqlite3
+    path = tmp_path / "v2.db"
+    PortfolioDB(str(path))
+    with sqlite3.connect(path) as c:                 # make it look like v2
+        c.executescript("""
+            DROP TABLE import_batches;
+            CREATE TABLE import_batches (batch_id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+              format TEXT NOT NULL, rows_added INTEGER NOT NULL, rows_skipped INTEGER NOT NULL,
+              source TEXT NOT NULL DEFAULT '', undone_at TEXT);
+            INSERT INTO import_batches VALUES ('abc', '2026-12-19', 'schwab_positions', 3, 2, 'web', NULL);
+            PRAGMA user_version = 2;""")
+    db = PortfolioDB(str(path))
+    with sqlite3.connect(path) as c:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 3
+    b = db.import_batches()
+    assert len(b) == 1 and b[0]["batch_id"] == "abc" and b[0]["replaces_batch"] is None
+    PortfolioDB(str(path))                           # idempotent

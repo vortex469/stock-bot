@@ -300,10 +300,16 @@ def cmd_portfolio(args) -> int:
                   "error": "a Schwab Positions export needs --opening-date YYYY-MM-DD "
                            f"(the export is as of {planned['as_of'] or 'unknown'})"})
             return 2
-        res = db.run_import(planned["ops"], commit=not args.dry_run, fmt=planned["format"],
-                            source="cli")
+        from .portfolio import LedgerConflict, TransactionNotFound
+        try:
+            res = db.run_import(planned["ops"], commit=not args.dry_run, fmt=planned["format"],
+                                source="cli", replaces=args.replaces)
+        except (TransactionNotFound, LedgerConflict, ValueError) as exc:
+            _out({"ok": False, "error": str(exc)})
+            return 1
         _out({"ok": res["added"] > 0, "dry_run": bool(args.dry_run),
               "format": planned["format_label"], "batch_id": res["batch_id"],
+              "replaces": res["replaces"], "replaced_removed": res["replaced_removed"],
               "added": res["added"], "skipped": res["skipped"], "errors": res["errors"],
               "unmapped": planned["unmapped"], "rows": res["rows"]})
         return 0 if res["added"] > 0 or args.dry_run else 1
@@ -1192,6 +1198,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", dest="dry_run", action="store_true",
                     help="'import': show what would be added/skipped; write nothing")
     sp.add_argument("--batch-id", dest="batch_id", default=None, help="import batch for 'undo-import'")
+    sp.add_argument("--replaces", default=None, metavar="BATCH_ID",
+                    help="'import': undo this earlier batch and import, as one batch "
+                         "(one 'undo-import' of the new batch reverses both)")
     sp.add_argument("--id", type=int, default=None, help="transaction id for edit / delete / history")
     sp.add_argument("--audit-id", dest="audit_id", type=int, default=None, help="audit entry for undo")
     sp.add_argument("--yes", action="store_true", help="confirm 'delete'")
