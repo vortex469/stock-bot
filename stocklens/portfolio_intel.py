@@ -767,12 +767,13 @@ def performance(snapshot, start=None) -> dict:
     spy = _series(snapshot, bench, "close", as_of)
     cal = sorted(d for d in spy if win_start <= d <= as_of)
 
-    def too_short(trading_days: int, why: list) -> dict:
+    def too_short(trading_days: int, why: list, end=as_of) -> dict:
         # Returns need >= 2 trading days; dollar_gain does not (it is the
         # /api/portfolio total P&L), so it is still reported (§3.4, P2).
+        # `end` is where the computable window stops (None: cut on day one).
         dg_, dg_notes_ = dollar_gain(snapshot)
         return _section(
-            as_of, window={"start": win_start, "end": as_of, "trading_days": trading_days},
+            as_of, window={"start": win_start, "end": end, "trading_days": trading_days},
             portfolio={"twr_pct": None, "twr_annualized_pct": None,
                        "dollar_gain": _r(dg_, 2), "distributions_received": None},
             benchmark={"symbol": bench, "twr_pct": None, "twr_annualized_pct": None,
@@ -870,7 +871,8 @@ def performance(snapshot, start=None) -> dict:
                      f"{MAX_CARRY_DAYS} trading days")
     if len(days) < 2:
         return too_short(len(days), ["window has fewer than 2 trading days; returns, "
-                                     "distributions received and comparisons None"])
+                                     "distributions received and comparisons None"],
+                         end=days[-1] if days else None)
     end = days[-1]
     span = (date.fromisoformat(end) - date.fromisoformat(days[0])).days
     twr = level - 1.0

@@ -56,7 +56,12 @@ def test_missing_history(db, sym):
         assert out["risk"]["beta_vs_spy"] is None and out["risk"]["errors"]
     else:
         perf = out["performance"]
-        assert perf["portfolio"] is None or perf["window"]["end"] < "2026-06-30"
+        # no return across the gap: TWR None, or the window ends before it
+        assert perf["portfolio"]["twr_pct"] is None or perf["window"]["end"] < "2026-06-30"
+        if perf["portfolio"]["twr_pct"] is None:
+            assert perf["window"]["end"] is None or perf["window"]["end"] < "2026-06-30"
+            assert any(n.startswith("window cut at") for n in perf["notes"])
+        assert perf["portfolio"]["dollar_gain"] == 2518.0   # needs quotes, not history
         assert sym in [e["symbol"] for e in out["risk"]["excluded"]]
 
 
