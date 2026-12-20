@@ -15,12 +15,23 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 | 3 API routes + CLI (§5.1, §5.2) | done |
 | 4 `#/intel` page (desktop, 412×915, 390×844, 915×412; More sheet) | done |
 | 5 Hermes SKILL.md read-only section (diff to owner first) | done |
-| 6 Acceptance (§6.1 fixture, §6.2 live read-only copy, screenshots) | — |
+| 6 Acceptance (§6.1 fixture, §6.2 live read-only copy, screenshots) | done — fixture 31/31, live 26/26 (first live run 25/26: F4, fixed), screenshots taken; docs/reviews/v0.8-acceptance.md |
 | 7 Independent review + fixes | — |
 
 ## Next
 
-Phase 6: acceptance — §6.1 criteria on the fixture (map every A/C/I/P/R/Q/D
+Phase 7: gates (§6.3 1–6), then independent review + fixes.
+
+Phase 6 notes: acceptance record docs/reviews/v0.8-acceptance.md. Live F4
+found a real bug: a window with < 2 SPY trading days returned
+portfolio=None with a false "benchmark unavailable" error and dropped
+dollar_gain. Fixed in c5e7a17 + aa75ccb, with regression tests.
+intel_screens.py no longer hard-codes port 8732 (an ssh forward held it;
+the login went to that listener) and now uses a free port and its own
+started server (15a5bef). Chromium needs LD_LIBRARY_PATH=
+~/projects/proxmox-monitor-benchmark/.tools/pw-browsers/libs/usr/lib/x86_64-linux-gnu.
+
+Old phase 6 plan: acceptance — §6.1 criteria on the fixture (map every A/C/I/P/R/Q/D
 row to a passing test; fill gaps), live read-only copy script
 (scripts/acceptance_v08_live.py: backup-API copy to a temp dir, read-only,
 PASS/FAIL lines only, real file mtime + SHA-256 unchanged), network tests,
@@ -62,12 +73,39 @@ Suite at phase-4 end: 1035 passed, 42 deselected.
 5. Uncovered DIVIDEND cash (a DIVIDEND transaction with no distribution
    row) counts as `ordinary`, as the ledger replay counts it in dividends.
 
-6. §3.1 `by_etf_category` ("ETFs only") vs §6.1 A1 ("sums to 100%"):
-   percentages are a **share of priced ETF value**, which satisfies both
-   lines (a share of portfolio value would sum to the ETF weight, failing
-   A1). Source label: "calculated (share of priced ETF value)"; the text
-   report says "(share of ETF value)". Changed in phase 6.
+6. §3.1 `by_etf_category`: **PROPOSED AMENDMENT, awaiting owner
+   approval. Not settled.** See "Proposed amendment A-2026-12-20-1" below.
+
+## Proposed amendment A-2026-12-20-1 (owner decision pending)
+
+**Status: proposed 2026-12-20, NOT approved.** The implementation landed
+first (`093f868`), which the frozen contract does not allow ("amended
+**before** the implementation lands"). Until the owner decides, this is an
+open deviation. If rejected, `093f868` is reverted and A1 is restated.
+
+- **What the contract says.** §3.1 shape: `"by_etf_category": {category:
+  pct}, # ETFs only`. The only percentage rule in §3.1 is `weight_pct =
+  market_value / total_value × 100`, i.e. a share of *portfolio* value.
+  §6.1 A1: "Allocation by holding / asset type / ETF category / sector
+  sums to 100% (±0.01) when all priced".
+- **What is implemented.** Each ETF category's percentage is its share of
+  the **priced ETF value** (Σ ETF market value), not of portfolio value.
+  Categories therefore sum to 100%. Source label: "calculated (share of
+  priced ETF value)". Text report label: "(share of ETF value)". The
+  `#/intel` page does not display this field. Fixture: FXE1 45.27% and
+  FXE2 30.52% of the portfolio become Large Value 59.73% / Derivative
+  Income 40.27%.
+- **Why.** Read with the portfolio-value base, §3.1 and A1 conflict: ETF
+  categories would sum to the ETF weight (75.79% on the fixture), so A1
+  fails whenever the portfolio holds anything that isn't an ETF. "ETFs
+  only" plus "sums to 100%" fits only an ETF-value base.
+- **Alternative if rejected.** Keep the portfolio-value base (consistent
+  with `by_asset_type`), and amend A1 to "ETF category sums to the ETF
+  asset-type weight (±0.01)".
+- **Proposed contract text (§3.1, dated):** *Amended 2026-12-20 (owner):
+  `by_etf_category` percentages are shares of priced ETF value (they sum
+  to 100% when all ETFs are priced); the source label says so.*
 
 ## Open questions
 
-(none blocking)
+1. Amendment A-2026-12-20-1 above: approve or reject (owner).
