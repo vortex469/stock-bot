@@ -188,15 +188,21 @@ def _plan_stocklens(header, body) -> list:
               "tx_type": t, "date": row.get("date"), "note": row.get("note", "")}
         try:
             if t in ("BUY", "SELL"):
+                fees = _num(row.get("fees")) or 0.0
+                if fees < 0:
+                    raise ValueError(f"fees must be >= 0, got {fees}")
                 op.update(kind="trade", quantity=_req(row, "quantity"), price=_req(row, "price"),
-                          fees=_num(row.get("fees")) or 0.0)
+                          fees=fees)
             elif t == "SPLIT":
                 op.update(kind="split", quantity=_req(row, "quantity"))
             elif t == "DIVIDEND":
                 dt = (row.get("dist_type") or "dividend").lower()
                 if dt not in ("dividend", "return_of_capital"):
                     raise ValueError(f"dist_type must be dividend|return_of_capital, got {dt!r}")
-                op.update(kind="dividend_per_share", per_share=_req(row, "price"), price=_num(row.get("price")),
+                per_share = _req(row, "price")
+                if per_share <= 0:
+                    raise ValueError("DIVIDEND requires price = amount per share > 0")
+                op.update(kind="dividend_per_share", per_share=per_share, price=per_share,
                           dist_type=dt)
             else:
                 raise ValueError(f"unknown tx_type {t!r} (use BUY|SELL|SPLIT|DIVIDEND)")

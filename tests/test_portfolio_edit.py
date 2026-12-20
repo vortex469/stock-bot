@@ -150,13 +150,20 @@ def test_dividend_edit_date_and_note_only(db):
     with pytest.raises(ValueError, match="only"):
         db.update_transaction(div["id"], {"quantity": 3})
     out = db.update_transaction(div["id"], {"date": "2026-06-20", "note": "moved"})
-    # moved past the second BUY: 20 shares now, linked distribution moved too
-    assert out["transaction"]["amount"] == pytest.approx(0.25 * 20)
+    # review R11: the cash received is kept; per-share is re-derived from the
+    # 20 shares held on the new date; the linked distribution moves too
+    assert out["transaction"]["amount"] == pytest.approx(2.5)
     assert db.distributions("SCHD")[0]["ex_date"] == "2026-06-20"
-    assert db.positions()["SCHD"]["dividends_received"] == pytest.approx(5.0)
+    assert db.distributions("SCHD")[0]["amount_per_share"] == pytest.approx(0.125)
+    assert db.positions()["SCHD"]["dividends_received"] == pytest.approx(2.5)
     db.undo(out["audit_id"])
     assert db.distributions("SCHD")[0]["ex_date"] == "2026-03-20"
+    assert db.distributions("SCHD")[0]["amount_per_share"] == pytest.approx(0.25)
     assert db.positions()["SCHD"]["dividends_received"] == pytest.approx(2.5)
+    # a date before any shares were held is refused, never zeroed
+    with pytest.raises(ValueError, match="no SCHD shares held"):
+        db.update_transaction(div["id"], {"date": "2025-12-01"})
+    assert db.get_transaction(div["id"])["amount"] == pytest.approx(2.5)
 
 
 # --------------------------------------------------------------------------- #
@@ -227,3 +234,46 @@ def test_cli_import_dry_run_then_import_and_undo(tmp_path, capsys):
     assert lst["batches"][0]["batch_id"] == out["batch_id"]
     rc, und = _cli(capsys, "undo-import", "--db", path, "--batch-id", out["batch_id"])
     assert rc == 0 and und["removed"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# v0.5 review R1 / R10: dividend cash is the fact; inserts re-validate history
+# --------------------------------------------------------------------------- #
+def test_editing_or_deleting_an_earlier_buy_never_double_counts_dividends(db):
+    b = db.add_transaction("KO", "BUY", quantity=10, price=50, date="2025-01-02")
+    db.record_dividend("KO", "2025-03-01", 0.5)
+    assert db.positions()["KO"]["dividends_received"] == pytest.approx(5.0)
+    db.update_transaction(b, {"quantity": 20})
+    assert db.positions()["KO"]["dividends_received"] == pytest.approx(5.0)   # was 15.0
+    b2 = db.add_transaction("KO", "BUY", quantity=5, price=50, date="2025-01-01")
+    db.delete_transaction(b2)
+    assert db.positions()["KO"]["dividends_received"] == pytest.approx(5.0)
+    # a backdated BUY before the ex-date also leaves the received cash alone
+    db.add_transaction("KO", "BUY", quantity=1, price=50, date="2024-12-01")
+    assert db.positions()["KO"]["dividends_received"] == pytest.approx(5.0)
+
+
+def test_backdated_dividend_uses_shares_held_on_its_ex_date(db):
+    db.add_transaction("KO", "BUY", quantity=10, price=50, date="2025-01-02")
+    db.add_transaction("KO", "BUY", quantity=30, price=50, date="2025-06-01")
+    db.record_dividend("KO", "2025-03-01", 0.5)          # 10 held then, 40 today
+    assert db.dividends("KO")[0]["amount"] == pytest.approx(5.0)
+    assert db.positions()["KO"]["dividends_received"] == pytest.approx(5.0)
+
+
+def test_backdated_sell_before_the_buy_is_refused(db):
+    db.add_transaction("XYZ", "BUY", quantity=10, price=100, date="2025-06-01")
+    with pytest.raises(ValueError, match="SELL"):
+        db.add_transaction("XYZ", "SELL", quantity=5, price=100, date="2025-01-01")
+    assert len(db.list_transactions()) == 1
+    assert db.positions()["XYZ"]["realized_pnl"] == 0
+
+
+def test_negative_fees_and_non_positive_distributions_refused(db):
+    with pytest.raises(ValueError, match="fees"):
+        db.add_transaction("KO", "BUY", quantity=1, price=50, fees=-100, date="2026-01-03")
+    db.add_transaction("KO", "BUY", quantity=10, price=50, date="2026-01-02")
+    for bad in (0, -0.5):
+        with pytest.raises(ValueError, match="amount_per_share"):
+            db.record_dividend("KO", "2026-02-01", bad)
+    assert db.distributions("KO") == []

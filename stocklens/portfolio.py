@@ -278,6 +278,8 @@ class PortfolioDB:
             raise ValueError(f"tx_type must be one of {VALID_TX_TYPES}, got {tx_type!r}")
         iso = _iso_date(date)
         fees = _num(fees, "fees")
+        if fees < 0:
+            raise ValueError(f"fees must be >= 0, got {fees}")
 
         qty = price_val = amount_val = None
         if ttype in ("BUY", "SELL"):
@@ -317,6 +319,9 @@ class PortfolioDB:
                 " VALUES (?,?,?,?,?,?,?,?)",
                 (sym, ttype, qty, price_val, amount_val, fees, iso, str(note or "")),
             )
+            # the current-holdings check above misses a backdated SELL: replay
+            # the symbol in this transaction so an invalid history rolls back
+            self._validate_ledger(conn, sym)
             return int(cur.lastrowid)
 
     def add_distribution(
@@ -337,6 +342,8 @@ class PortfolioDB:
         ex = _iso_date(ex_date, "ex_date")
         pay = _iso_date(pay_date, "pay_date") if pay_date is not None else None
         aps = _num(amount_per_share, "amount_per_share")
+        if aps <= 0:
+            raise ValueError(f"amount_per_share must be > 0, got {aps}")
         dtype = str(dist_type).strip().lower()
         if dtype not in VALID_DIST_TYPES:
             raise ValueError(f"dist_type must be one of {VALID_DIST_TYPES}, got {dist_type!r}")
@@ -367,18 +374,21 @@ class PortfolioDB:
         """Convenience: write a distributions row AND a DIVIDEND transaction.
 
         The DIVIDEND transaction ``amount`` = amount_per_share * shares held
-        at call time. Dedupes on (symbol, ex_date, amount_per_share) via
+        at the end of ``ex_date``. With no shares held then, only the
+        distribution is recorded (history); no zero-cash transaction is written. Dedupes on (symbol, ex_date, amount_per_share) via
         ``add_distribution``; returns the distributions id, or None if the
         distribution already exists (nothing is written in that case).
         """
         sym = _symbol(symbol)
+        ex_iso = _iso_date(ex_date, "ex_date")
+        with self._connect() as conn:
+            shares = self._shares_on(conn, sym, ex_iso)
         dist_id = self.add_distribution(
             sym, ex_date, amount_per_share, pay_date=pay_date,
             currency=currency, dist_type=dist_type, source=source,
         )
-        if dist_id is None:
-            return None
-        shares = self._held_shares(sym)
+        if dist_id is None or shares <= _EPS:
+            return dist_id
         total = float(amount_per_share) * shares
         self.add_transaction(
             sym, "DIVIDEND", amount=total, date=ex_date, note=source or dist_type
@@ -497,12 +507,16 @@ class PortfolioDB:
             + [(d["ex_date"] or "9999-12-31", 1, "D", d) for d in dists],
             key=lambda e: (e[0], e[1]),
         )
+        pairs = PortfolioDB._pair_dividends(txs, dists)        # tx id -> distribution
+        paired = {d["id"] for d in pairs.values()}
         shares = total_cost = realized = dividends = roc = 0.0
         first_date = None
         for _, _, kind, row in events:
             if first_date is None:
                 first_date = row.get("date") or row.get("ex_date")
             if kind == "D":
+                if row["id"] in paired:      # its DIVIDEND transaction carries the cash
+                    continue
                 total = float(row["amount_per_share"]) * shares
                 if row["dist_type"] == "return_of_capital":
                     roc += total
@@ -530,16 +544,14 @@ class PortfolioDB:
                     # total_cost by r, understating avg_cost by r^2 and
                     # overstating total_return.)
             elif ttype == "DIVIDEND":
+                # The stored cash is the fact (what was received). It is not
+                # re-derived from per-share x shares, so editing an earlier
+                # trade can neither double-count nor change received income.
                 amt = row["amount"] or 0.0
-                # Count directly only if no distributions row already covers
-                # this cash (same symbol, same ex-date, matching total amount).
-                covered = any(
-                    d["ex_date"] == row["date"]
-                    and abs(float(d["amount_per_share"]) * shares - amt)
-                    <= max(_EPS, abs(amt) * _EPS)
-                    for d in dists
-                )
-                if not covered:
+                d = pairs.get(row["id"])
+                if d is not None and d["dist_type"] == "return_of_capital":
+                    roc += amt
+                else:
                     dividends += amt
         return {
             "shares": shares,
@@ -749,15 +761,18 @@ class PortfolioDB:
                 "fees=?, date=?, note=? WHERE id=?",
                 (after["symbol"], after["tx_type"], after["quantity"], after["price"],
                  after["amount"], after["fees"], after["date"], after["note"], before["id"]))
-            if linked is not None and after["date"] != before["date"]:
-                # move the linked distribution with it, then re-derive the
-                # cash amount from shares held on the new date
-                conn.execute("UPDATE distributions SET ex_date=? WHERE id=?",
-                             (after["date"], linked["id"]))
+            if before["tx_type"] == "DIVIDEND" and after["date"] != before["date"]:
+                # the cash received is the fact and stays; a date with no
+                # shares held cannot have paid it, so refuse rather than zero it
                 held = self._shares_on(conn, after["symbol"], after["date"])
-                after["amount"] = float(linked["amount_per_share"]) * held
-                conn.execute("UPDATE transactions SET amount=? WHERE id=?",
-                             (after["amount"], before["id"]))
+                if held <= _EPS:
+                    raise ValueError(f"no {after['symbol']} shares held on {after['date']}, "
+                                     "so this dividend cannot be dated there")
+                if linked is not None:
+                    conn.execute("UPDATE distributions SET ex_date=?, amount_per_share=? "
+                                 "WHERE id=?",
+                                 (after["date"], float(after["amount"] or 0.0) / held,
+                                  linked["id"]))
             for sym in {before["symbol"], after["symbol"]}:
                 self._validate_ledger(conn, sym)
             audit_id = self._audit(conn, before["id"], "UPDATE", before, after, linked, source)
@@ -834,8 +849,8 @@ class PortfolioDB:
                     tuple(prev[k] for k in ("symbol", "tx_type", "quantity", "price", "amount",
                                             "fees", "date", "note")) + (tx_id,))
                 if linked is not None:
-                    conn.execute("UPDATE distributions SET ex_date=? WHERE id=?",
-                                 (linked["ex_date"], linked["id"]))
+                    conn.execute("UPDATE distributions SET ex_date=?, amount_per_share=? WHERE id=?",
+                                 (linked["ex_date"], linked["amount_per_share"], linked["id"]))
             for sym in {prev["symbol"]} | ({current["symbol"]} if current else set()):
                 self._validate_ledger(conn, sym)
             restored = self._tx_row(conn, tx_id)
@@ -914,21 +929,40 @@ class PortfolioDB:
                 shares *= q
         return shares
 
+    @staticmethod
+    def _pair_dividends(txs, dists) -> dict:
+        """DIVIDEND transaction id -> the distributions row written with it.
+
+        record_dividend and the cash import write the distribution and the
+        DIVIDEND transaction together, so on one symbol and date the k-th
+        DIVIDEND transaction (by id) pairs with the k-th distribution (by
+        id). The pairing does not look at amounts or share counts, so it
+        survives edits to earlier trades. Distributions beyond the number of
+        DIVIDEND transactions on a date stay unpaired (history-only rows)."""
+        by_date_d: dict = {}
+        for d in sorted(dists, key=lambda r: r["id"]):
+            by_date_d.setdefault(d["ex_date"], []).append(d)
+        out, seen = {}, {}
+        for t in sorted(txs, key=lambda r: r["id"]):
+            if t["tx_type"] != "DIVIDEND":
+                continue
+            k = seen.get(t["date"], 0)
+            seen[t["date"]] = k + 1
+            cands = by_date_d.get(t["date"]) or []
+            if k < len(cands):
+                out[t["id"]] = cands[k]
+        return out
+
     def _linked_distribution(self, conn, tx: dict):
-        """The distributions row record_dividend wrote with this DIVIDEND
-        transaction: same symbol and ex-date. When several share that date,
-        the one whose per-share x shares held matches the cash amount. None
-        for a standalone DIVIDEND row or an ambiguous match."""
-        rows = [dict(d) for d in conn.execute(
-            "SELECT * FROM distributions WHERE symbol=? AND ex_date=? ORDER BY id",
+        """The distributions row written with this DIVIDEND transaction (see
+        _pair_dividends), or None for a standalone DIVIDEND row."""
+        txs = [dict(r) for r in conn.execute(
+            "SELECT id, tx_type, date FROM transactions WHERE symbol=? AND date=? "
+            "AND tx_type='DIVIDEND'", (tx["symbol"], tx["date"]))]
+        dists = [dict(d) for d in conn.execute(
+            "SELECT * FROM distributions WHERE symbol=? AND ex_date=?",
             (tx["symbol"], tx["date"]))]
-        if len(rows) <= 1:
-            return rows[0] if rows else None
-        held = self._shares_on(conn, tx["symbol"], tx["date"])
-        amt = tx["amount"] or 0.0
-        hits = [d for d in rows
-                if abs(float(d["amount_per_share"]) * held - amt) <= max(_EPS, abs(amt) * _EPS)]
-        return hits[0] if len(hits) == 1 else None
+        return self._pair_dividends(txs, dists).get(tx["id"])
 
     @staticmethod
     def _validate_ledger(conn, sym: str) -> None:
@@ -1002,6 +1036,10 @@ class PortfolioDB:
         try:
             conn.execute("BEGIN IMMEDIATE")
             max_tx = conn.execute("SELECT COALESCE(MAX(id), 0) FROM transactions").fetchone()[0]
+            # re-import dedupe compares with rows that existed BEFORE this
+            # batch, counting multiplicity (two identical fills in one file
+            # are two fills; a re-import of that file skips both)
+            self._batch_max_tx, self._dedupe_claims = max_tx, {}
             for op in ops:
                 rows.append(self._apply_op(op))
             # cash dividends: per-share from shares held that day AS THE
@@ -1049,6 +1087,7 @@ class PortfolioDB:
             raise
         finally:
             self._shared = None
+            self._batch_max_tx, self._dedupe_claims = None, {}
             conn.close()
         return {"rows": rows, "added": added, "skipped": skipped, "errors": errors,
                 "digest": digest, "batch_id": batch_id}
@@ -1101,13 +1140,30 @@ class PortfolioDB:
         out.update(status="add", reason=op.get("reason") or "")
         return out
 
-    def _trade_exists(self, op) -> bool:
+    def _already_imported(self, key: tuple, where: str, params: tuple) -> bool:
+        """True when a pre-batch row matching ``where`` is still unclaimed by
+        an earlier identical row of this file (multiplicity-aware dedupe)."""
+        max_tx = getattr(self, "_batch_max_tx", None)
+        sql = f"SELECT COUNT(*) FROM transactions WHERE {where}"
+        if max_tx is not None:
+            sql, params = sql + " AND id <= ?", params + (max_tx,)
         with self._connect() as conn:
-            return conn.execute(
-                "SELECT 1 FROM transactions WHERE symbol=? AND tx_type=? AND date=? "
-                "AND abs(quantity-?) < 1e-9 AND abs(price-?) < 1e-9",
-                (_symbol(op["symbol"]), op["tx_type"], _iso_date(op["date"]),
-                 float(op["quantity"]), float(op["price"]))).fetchone() is not None
+            existing = conn.execute(sql, params).fetchone()[0]
+        claims = getattr(self, "_dedupe_claims", None)
+        if claims is None:
+            claims = self._dedupe_claims = {}
+        if existing > claims.get(key, 0):
+            claims[key] = claims.get(key, 0) + 1
+            return True
+        return False
+
+    def _trade_exists(self, op) -> bool:
+        sym, d = _symbol(op["symbol"]), _iso_date(op["date"])
+        q, px = float(op["quantity"]), float(op["price"])
+        return self._already_imported(
+            ("trade", sym, op["tx_type"], d, round(q, 9), round(px, 9)),
+            "symbol=? AND tx_type=? AND date=? AND abs(quantity-?) < 1e-9 AND abs(price-?) < 1e-9",
+            (sym, op["tx_type"], d, q, px))
 
     def _record_dividend_cash(self, op):
         """A broker dividend gives the CASH received, not per-share: derive
@@ -1117,10 +1173,14 @@ class PortfolioDB:
         cash = float(op["cash"])
         if cash <= 0:
             raise ValueError("dividend cash must be > 0")
+        # dedupe on the cash, not the type: Schwab reports one payout as e.g.
+        # "Qualified Dividend" + "Non-Qualified Div" rows on the same date
+        if self._already_imported(
+                ("dividend", sym, d, round(cash, 6)),
+                "symbol=? AND tx_type='DIVIDEND' AND date=? AND abs(amount-?) < 1e-6",
+                (sym, d, cash)):
+            return "dividend already recorded (same date and cash amount)"
         with self._connect() as conn:
-            if conn.execute("SELECT 1 FROM distributions WHERE symbol=? AND ex_date=? AND dist_type=?",
-                            (sym, d, op["dist_type"])).fetchone():
-                return "dividend already recorded for this date"
             held = self._shares_on(conn, sym, d)
             if held <= _EPS:
                 raise ValueError(f"no {sym} shares held on {d}, so the per-share amount "

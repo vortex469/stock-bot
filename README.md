@@ -45,7 +45,7 @@ Strata/Qwen4 backend) drives it conversationally.
 │   ├── fundamental_score.py# v0.5 deterministic scoring rubric (equity + ETF)
 │   ├── earnings_div.py     # v0.5 earnings history/estimates + dividend analysis
 │   ├── sec_intel.py        # v0.5 filing intelligence, insiders, offerings, risk diffs
-│   ├── company.py          # v0.5 company package composer (18-key payload)
+│   ├── company.py          # v0.5 company package composer (20-key payload)
 │   ├── alerts.py           # SQLite price/indicator alerts + cooldown dedupe
 │   ├── report.py           # markdown market report generator
 │   └── cli.py              # command-line interface
@@ -100,7 +100,7 @@ import is one audited batch that can be undone as a whole. The account name
 and number in a Schwab export are never stored.
 
 Every edit/delete keeps the previous row in the `transaction_audit` table
-(schema v1, `PRAGMA user_version = 1`) and can be undone once. A change that
+(schema v2, `PRAGMA user_version = 2`; v2 added import batches) and can be undone once. A change that
 would leave a later SELL selling more than is held is refused and nothing is
 written. Deleting a DIVIDEND transaction also removes its distribution record
 (both restored by undo); a dividend's date and note are its only editable
@@ -133,6 +133,15 @@ Timeframes: `1m 2m 5m 15m 30m 1h 60m 1d 1wk 1mo` (provider limits apply:
 ```bash
 cd ~/stock-analyst && .venv/bin/python -m pytest        # offline suite (default)
 .venv/bin/python -m pytest -m network                   # live-data smoke tests
+```
+
+Release smoke (live data, isolated temp data/config, throwaway password, port 8731):
+
+```bash
+export SMOKE_DIR=$(mktemp -d)
+.venv/bin/python scripts/smoke/launch.py &   # never touches data/, credentials or dashboard.json
+.venv/bin/python scripts/smoke/smoke.py      # auth, company/ETF/compare, DCF, chart, portfolio edit/undo, import
+kill %1
 ```
 
 ## Scheduled reports (Hermes cron)

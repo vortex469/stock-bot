@@ -226,3 +226,37 @@ def test_v1_audit_table_migrated_with_rows_kept(tmp_path):
     log = db.audit_log()
     assert len(log) == 1 and log[0]["tx_id"] == 7 and log[0]["source"] == "web"
     PortfolioDB(str(path))                                  # idempotent
+
+
+# -- v0.5 review R2 / R3: dedupe only against rows that existed before ----- #
+_HDR = '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"'
+
+
+def test_identical_same_day_fills_are_both_imported_and_reimport_adds_none(db):
+    raw = "\n".join([_HDR,
+                     '"03/10/2026","Buy","ABCD","FAKE ALPHA CORP","10","$200.00","","-$2,000.00"',
+                     '"03/10/2026","Buy","ABCD","FAKE ALPHA CORP","10","$200.00","","-$2,000.00"',
+                     ]).encode()
+    p, prev = _preview(db, raw)
+    assert [r["status"] for r in prev["rows"]] == ["add", "add"]
+    db.run_import(p["ops"], commit=True, fmt=p["format"], expect_digest=prev["digest"])
+    assert db.positions()["ABCD"]["shares"] == 20
+    _, again = _preview(db, raw)
+    assert again["added"] == 0 and again["skipped"] == 2
+    # a file with THREE such fills adds only the one not yet in the ledger
+    p3, prev3 = _preview(db, (raw.decode() + "\n" + raw.decode().split("\n")[1]).encode())
+    assert prev3["added"] == 1
+
+
+def test_same_day_qualified_and_non_qualified_dividends_both_recorded(db):
+    raw = "\n".join([_HDR,
+                     '"01/10/2026","Buy","WXYZ","FAKE DIVIDEND ETF","100","$50.00","","-$5,000.00"',
+                     '"03/31/2026","Qualified Dividend","WXYZ","FAKE DIVIDEND ETF","","","","$12.00"',
+                     '"03/31/2026","Non-Qualified Div","WXYZ","FAKE DIVIDEND ETF","","","","$8.00"',
+                     ]).encode()
+    p, prev = _preview(db, raw)
+    assert prev["added"] == 3, prev["rows"]
+    db.run_import(p["ops"], commit=True, fmt=p["format"], expect_digest=prev["digest"])
+    assert db.positions()["WXYZ"]["dividends_received"] == pytest.approx(20.0)
+    _, again = _preview(db, raw)
+    assert again["added"] == 0

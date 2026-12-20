@@ -217,10 +217,10 @@ def test_trades_dividends_distributions_queries(db):
     db.add_transaction("aapl", "BUY", quantity=1, price=100.0, date="2024-01-02")
     db.add_transaction("MSFT", "BUY", quantity=1, price=300.0, date="2024-02-02")
     db.record_dividend("AAPL", "2024-06-14", 1.0)
-    db.record_dividend("AAPL", "2023-06-14", 0.9)
+    db.record_dividend("AAPL", "2023-06-14", 0.9)   # before the first BUY: history only
     assert db.trades("AAPL")[0]["symbol"] == "AAPL"          # uppercased/stripped
-    assert len(db.trades()) == 4  # 2 BUYs + 2 DIVIDEND cash rows from record_dividend
-    assert len(db.dividends("AAPL")) == 2
+    assert len(db.trades()) == 3  # 2 BUYs + 1 DIVIDEND cash row (none held on 2023-06-14)
+    assert len(db.dividends("AAPL")) == 1
     assert len(db.dividends("AAPL", year=2024)) == 1
     assert len(db.distributions()) == 2
     assert [d["ex_date"] for d in db.distribution_history("AAPL")] == \
