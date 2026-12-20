@@ -323,3 +323,94 @@ def test_missing_dividends_block_uncovered(snap):
     assert i["forward"]["coverage_pct"] == approx(69.4812)   # 100 − 30.5188
     assert i["forward"]["point"] == 400.0
     assert any(n.startswith("forward: partial") for n in i["notes"])
+
+
+# ----------------------------------------------------------------- §3.4 --- #
+def test_twr_hand_checked_with_buys_sell_distributions(snap):   # F1
+    p = PI.performance(snap)
+    assert p["window"] == {"start": "2026-01-02", "end": "2026-06-30", "trading_days": 128}
+    # Π over 127 daily returns (piecewise-constant closes: only step days,
+    # FXE1 / FXE2 ex-dates and flow days move the index) = 1.250586
+    assert p["portfolio"]["twr_pct"] == approx(25.0586)
+    assert p["portfolio"]["twr_annualized_pct"] is None       # window < 365 days
+    # FXE2 25 Fridays after day 0 (1,964 − day-0 60 = 1,904) + FXE1 200 = 2,104
+    assert p["portfolio"]["distributions_received"] == 2104.0
+    assert p["series"]["dates"][0] == "2026-01-02" and p["series"]["portfolio_index"][0] == 100.0
+    assert p["series"]["portfolio_index"][-1] == approx(125.0586)
+    assert len(p["series"]["dates"]) == len(p["series"]["benchmark_index"]) == 128
+
+
+def test_benchmark_twr_and_same_flows(snap):                  # F2
+    b = PI.performance(snap)["benchmark"]
+    # SPY: 500 -> 510 (+2%), ex-dates offset by distributions, 508.2 -> 490 -> 520:
+    # 1.02 × 490/508.2 × 520/490 − 1 = 4.3684%
+    assert b["symbol"] == "SPY" and b["twr_pct"] == approx(4.3684)
+    # same flows: 17,500/500 + 1,000/510 + 1,401/510 − 2,399/490 = 34.811925 SPY;
+    # cash 1.80 × 39.707843 + 1.90 × 34.811925; value at 518.1 = 18,173.67
+    assert b["same_flows_value"] == 18173.67 and b["same_flows_gain"] == 671.67
+    assert PI.performance(snap)["difference_pct_points"] == approx(20.6903)
+
+
+def test_opening_balance_history_limited_frozen_text(snap):   # F3
+    p = PI.performance(snap)
+    assert p["history_limited"] is True
+    assert p["limitations"][0] == (
+        "Performance starts on the opening-balance date 2026-01-02. Returns, distributions "
+        "and trades before that date are not in the ledger, and cost basis comes from the "
+        "broker's export.")
+
+
+def test_opening_balance_detected_from_ledger_note(snap):
+    snap["opening_balance"] = {"present": False, "date": None, "batches": 0}
+    p = PI.performance(snap)
+    assert p["history_limited"] is True and "2026-01-02" in p["limitations"][0]
+
+
+def test_dollar_gain_matches_portfolio_route(db, snap, monkeypatch, tmp_path):   # F4
+    from fastapi.testclient import TestClient
+    from stocklens import config
+    from stocklens.web import app as webapp, auth
+    monkeypatch.setattr(config, "PORTFOLIO_DB", db.path)
+    monkeypatch.setattr(config, "DASHBOARD_CONFIG_FILE", tmp_path / "dash.json")
+    monkeypatch.setattr(webapp, "_price_map", lambda syms: {s: F.PRICES[s] for s in syms})
+    application = webapp.create_app()
+    application.state.sessions = auth.SessionStore(path=tmp_path / "sessions.json")
+    with TestClient(application) as c:
+        auth.set_password("testpass123")
+        assert c.post("/api/login", json={"password": "testpass123"}).status_code == 200
+        route = c.get("/api/portfolio").json()["totals"]["total_pnl"]
+    p = PI.performance(snap)
+    # 19,660 + realized 399 + dividends 160 + ROC 200 − invested 17,901 = 2,518
+    assert p["portfolio"]["dollar_gain"] == 2518.0 == pytest.approx(route)
+
+
+def test_short_window_no_comparison(snap):
+    p = PI.performance(snap, start="2026-06-20")
+    assert p["window"]["trading_days"] == 7
+    assert p["portfolio"]["twr_pct"] is not None
+    assert p["benchmark"]["twr_pct"] is None and p["difference_pct_points"] is None
+    assert any("window too short to compare" in n for n in p["notes"])
+
+
+def test_start_clamped_to_first_transaction(snap):
+    p = PI.performance(snap, start="2025-01-01")
+    assert p["window"]["start"] == "2026-01-02"
+    assert any("clamped" in n for n in p["notes"])
+
+
+def test_carry_forward_gap_cuts_window(snap):
+    c = snap["histories"]["FXE1"]["close"]
+    for d in F.bdays("2026-05-01", "2026-05-11"):            # 7 trading days missing
+        c.pop(d, None)
+    p = PI.performance(snap)
+    assert p["window"]["end"] == "2026-05-07"     # 05-01..05-07 carried (5 days); 6th cuts
+    assert any("window cut at 2026-05-08" in n for n in p["notes"])
+
+
+def test_carry_forward_within_five_days(snap):
+    c = snap["histories"]["FXA"]["close"]
+    for d in F.bdays("2026-02-02", "2026-02-06"):            # 5 days: carried
+        c.pop(d, None)
+    p = PI.performance(snap)
+    assert p["window"]["end"] == "2026-06-30"
+    assert p["portfolio"]["twr_pct"] == approx(25.0586)       # FXA flat at 50 there

@@ -682,3 +682,203 @@ def income(snapshot) -> dict:
     return _section(as_of, ttm_recorded=ttm_recorded, ttm_market=ttm_market, forward=forward,
                     yield_on_cost_pct=yoc, by_holding=by_holding, calendar=calendar,
                     sources=sources, errors=errors, notes=notes)
+
+
+# --------------------------------------------------------------------------- #
+# §3.4 Performance
+# --------------------------------------------------------------------------- #
+def _series(snapshot, sym, key, as_of) -> dict:
+    h = (snapshot.get("histories") or {}).get(sym) or {}
+    s = h.get(key) or {}
+    return {d: float(v) for d, v in s.items()
+            if d <= as_of and isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v) and (key == "distributions" or v > 0)}
+
+
+def opening_balance(snapshot, txs) -> tuple[bool, str | None]:
+    ob = snapshot.get("opening_balance") or {}
+    dates = sorted(t["date"] for t in txs
+                   if t["tx_type"] == "BUY" and (t.get("note") or "") == OPENING_NOTE)
+    present = bool(ob.get("present")) or bool(dates)
+    when = ob.get("date") or (dates[0] if dates else None)
+    return present, when
+
+
+def opening_balance_limitation(when) -> str:
+    return (f"{OPENING_BALANCE_NOTE_PREFIX} {when}. Returns, distributions and trades "
+            "before that date are not in the ledger, and cost basis comes from the "
+            "broker's export.")
+
+
+def dollar_gain(snapshot) -> tuple[float | None, list]:
+    """The /api/portfolio total P&L (market value + realized + distributions
+    + ROC − invested) from the ledger as of as_of and the snapshot prices."""
+    txs, dists = _ledger(snapshot)
+    prices = {h["symbol"]: h.get("price") for h in snapshot.get("holdings") or []}
+    mv = realized = income_ = invested = 0.0
+    missing = []
+    for sym in sorted({r["symbol"] for r in txs} | {r["symbol"] for r in dists}):
+        t, d = _sym_rows(txs, dists, sym)
+        r = PortfolioDB._replay_rows(t, d)
+        invested += r["total_cost"]
+        realized += r["realized_pnl"]
+        income_ += r["dividends_received"] + r["roc_received"]
+        if r["shares"] > 1e-12:
+            p = prices.get(sym)
+            if p is None:
+                missing.append(sym)
+            else:
+                mv += r["shares"] * p
+    if missing:
+        return None, [f"dollar_gain: no price for {', '.join(missing)}; None"]
+    return mv + realized + income_ - invested, []
+
+
+def performance(snapshot, start=None) -> dict:
+    as_of = snapshot["as_of"]
+    bench = snapshot.get("benchmark") or "SPY"
+    notes: list = []
+    errors: list = []
+    sources = {"closes": "yahoo:history (split-adjusted, not dividend-adjusted)",
+               "distributions": "yahoo:history × ledger shares", "flows": "ledger",
+               "dollar_gain": "ledger × yahoo:quote (same formula as /api/portfolio)",
+               "benchmark": f"yahoo:history ({bench})"}
+    txs, _ = _ledger(snapshot)
+    trades = sorted((t for t in txs if t["tx_type"] in ("BUY", "SELL", "SPLIT")),
+                    key=lambda t: (t["date"], t["id"]))
+    present, ob_date = opening_balance(snapshot, txs)
+    limitations = [opening_balance_limitation(ob_date)] if present else []
+    empty = dict(window=None, portfolio=None, benchmark=None, difference_pct_points=None,
+                 series=None, history_limited=present, limitations=limitations)
+    if not trades:
+        return _section(as_of, **empty, sources=sources,
+                        notes=["No holdings in the portfolio"])
+    first = next(t["date"] for t in trades if t["tx_type"] == "BUY")
+    win_start = max(first, start) if start else first
+    if start and start < first:
+        notes.append(f"start {start} is before the first ledger transaction; clamped to {first}")
+    spy = _series(snapshot, bench, "close", as_of)
+    cal = sorted(d for d in spy if win_start <= d <= as_of)
+    if len(cal) < 2:
+        errors.append(f"benchmark {bench} closes unavailable for the window")
+        return _section(as_of, **empty, sources=sources, errors=errors,
+                        notes=notes + ["performance needs the benchmark trading calendar; None"])
+    syms = sorted({t["symbol"] for t in trades})
+    closes = {s: _series(snapshot, s, "close", as_of) for s in syms}
+    dist = {s: _series(snapshot, s, "distributions", as_of) for s in syms}
+    spy_d = _series(snapshot, bench, "distributions", as_of)
+
+    # trades on a non-trading day settle on the next calendar day in `cal`
+    pending = list(trades)
+    shares = {s: 0.0 for s in syms}
+    last_px: dict = {}
+    stale: dict = {}
+
+    def apply_until(day, flows):
+        while pending and pending[0]["date"] <= day:
+            t = pending.pop(0)
+            s, q = t["symbol"], float(t["quantity"] or 0.0)
+            if t["tx_type"] == "BUY":
+                shares[s] += q
+                flows.append(q * float(t["price"]) + float(t["fees"] or 0.0))
+            elif t["tx_type"] == "SELL":
+                shares[s] -= q
+                flows.append(-(q * float(t["price"]) - float(t["fees"] or 0.0)))
+            elif q > 0:
+                shares[s] *= q
+
+    # flows before the window start are part of the starting value
+    pre: list = []
+    apply_until(cal[0], pre)
+    days, pidx, bidx = [], [], []
+    v_prev = None
+    level = blevel = 1.0
+    dist_received = 0.0
+    sf_n = sf_cash = sf_net = 0.0
+    sf_note = False
+    cut = None
+    for i, d in enumerate(cal):
+        flows: list = [] if i else pre
+        if i:
+            apply_until(d, flows)
+        v = 0.0
+        gap = None
+        for s in syms:
+            if d in closes[s]:
+                last_px[s], stale[s] = closes[s][d], 0
+            elif s in last_px:
+                stale[s] = stale.get(s, 0) + 1
+            if shares[s] > 1e-12:
+                if s not in last_px or stale.get(s, 0) > MAX_CARRY_DAYS:
+                    gap = s
+                    break
+                v += shares[s] * last_px[s]
+        if gap:
+            cut = (d, gap)
+            break
+        dd = sum(dist[s].get(d, 0.0) * shares[s] for s in syms)
+        f = sum(flows)
+        px = spy[d]
+        if i == 0:
+            if start and start > first:
+                sf_n, sf_net = v / px, v        # seed the replay with the starting value
+            else:
+                sf_n, sf_net = f / px, f
+        else:
+            r = (v + dd - f) / v_prev - 1.0 if v_prev else 0.0
+            level *= 1.0 + r
+            dist_received += dd
+            blevel *= (px + spy_d.get(d, 0.0)) / spy[cal[i - 1]]
+            if f:
+                sf_n += f / px
+                sf_net += f
+                if sf_n < 0:
+                    sf_n, sf_note = 0.0, True
+            sf_cash += spy_d.get(d, 0.0) * sf_n
+        days.append(d)
+        pidx.append(_r(100.0 * level, 4))
+        bidx.append(_r(100.0 * blevel, 4))
+        v_prev = v
+    if cut:
+        notes.append(f"window cut at {cut[0]}: no close for {cut[1]} within "
+                     f"{MAX_CARRY_DAYS} trading days")
+    if len(days) < 2:
+        return _section(as_of, **empty, sources=sources, errors=errors,
+                        notes=notes + ["window has fewer than 2 trading days; None"])
+    end = days[-1]
+    span = (date.fromisoformat(end) - date.fromisoformat(days[0])).days
+    twr = level - 1.0
+    btwr = blevel - 1.0
+
+    def ann(x):
+        return _r(((1.0 + x) ** (365.0 / span) - 1.0) * 100.0) if span >= 365 else None
+
+    if span < 365:
+        notes.append("returns not annualized: window shorter than 365 days")
+    dg, dg_notes = dollar_gain(snapshot)
+    notes.extend(dg_notes)
+    sf_value = sf_n * spy[end] + sf_cash
+    if sf_note:
+        notes.append(f"same-flows {bench}: a sale exceeded the replayed {bench} position; "
+                     "the position was closed (no short position)")
+    trading_days = len(days)
+    comparable = trading_days >= MIN_COMPARE_DAYS
+    if not comparable:
+        notes.append("window too short to compare (fewer than "
+                     f"{MIN_COMPARE_DAYS} trading days); comparisons None")
+    notes.append("distributions: market-data ex-date amounts × shares held that day; "
+                 "cash, not reinvested unless the ledger records the purchase")
+    return _section(
+        as_of,
+        window={"start": days[0], "end": end, "trading_days": trading_days},
+        portfolio={"twr_pct": _r(twr * 100.0), "twr_annualized_pct": ann(twr),
+                   "dollar_gain": _r(dg, 2), "distributions_received": _r(dist_received, 2)},
+        benchmark={"symbol": bench,
+                   "twr_pct": _r(btwr * 100.0) if comparable else None,
+                   "twr_annualized_pct": ann(btwr) if comparable else None,
+                   "same_flows_value": _r(sf_value, 2) if comparable else None,
+                   "same_flows_gain": _r(sf_value - sf_net, 2) if comparable else None},
+        difference_pct_points=_r((twr - btwr) * 100.0) if comparable else None,
+        series={"dates": days, "portfolio_index": pidx, "benchmark_index": bidx},
+        history_limited=present, limitations=limitations,
+        sources=sources, errors=errors, notes=notes)
