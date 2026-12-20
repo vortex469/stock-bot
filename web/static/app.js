@@ -2,7 +2,7 @@
 
 /* ============================================================================
    StockLens Mission Control — vanilla JS SPA
-   - Hash routing: #/market #/chart #/analyze #/portfolio #/dividends #/screen
+   - Hash routing: #/market #/chart #/analyze #/portfolio #/intel #/dividends #/screen
                   #/options #/fundamentals #/sec #/alerts #/ai
    - All numbers come from the /api JSON payloads; failures render an
      explicit "Unavailable" state with the backend error text (never fake data).
@@ -380,6 +380,7 @@ const NAV = [
   ['analyze', '🔬', 'Analyze'],
   ['ta', '📐', 'TA Dashboard'],
   ['portfolio', '💼', 'Portfolio'],
+  ['intel', '🧭', 'Intelligence'],
   ['dividends', '💰', 'Dividends'],
   ['screen', '🔎', 'Screener'],
   ['options', '🎛️', 'Options'],
@@ -5484,6 +5485,343 @@ VIEWS.compare = {
     if (notes) content.appendChild(notes);
   },
 };
+
+/* ============================================================================
+   VIEW: Portfolio Intelligence (v0.8 §5.3) — INTEL VIEW START
+   Descriptive only: figures, as-of dates, sources, limitations and factual
+   flags. A missing value renders "—" with its note, never 0.
+   ============================================================================ */
+
+function intelSrcText(sec, key) {
+  if (!sec) return '';
+  const src = sec.sources || {};
+  const s = key && src[key] ? src[key] : Object.values(src).filter((v, i, a) => a.indexOf(v) === i).join(', ');
+  return 'as of ' + (sec.as_of || '—') + (s ? ' · source: ' + s : '');
+}
+
+/* Stat tile whose as-of / source shows on hover (title) and on tap. */
+function intelTile(label, value, sub, sec, srcKey, cls) {
+  const missing = value == null || value === '' || value === '—';
+  const tile = stat(label, missing ? '—' : value, sub, cls);
+  const srcLine = intelSrcText(sec, srcKey);
+  tile.setAttribute('title', srcLine);
+  tile.setAttribute('tabindex', '0');
+  const tip = el('div', { class: 'intel-src' }, srcLine);
+  tile.appendChild(tip);
+  tile.addEventListener('click', () => tip.classList.toggle('show'));
+  return tile;
+}
+
+function intelPct(v, d = 2) {
+  if (v == null || !isFinite(Number(v))) return '—';
+  return fmtNum(v, d) + '%';
+}
+
+function intelNotes(list, cls) {
+  return (list || []).map((n) => el('div', { class: 'co-note ' + (cls || '') }, String(n)));
+}
+
+/* Horizontal bars (inline SVG, no Plotly). rows: [[label, pct|null]]. */
+function intelBars(rows) {
+  const valid = rows.filter(([, v]) => v != null && isFinite(Number(v)));
+  if (!valid.length) return el('div', { class: 'co-note faint' }, '—');
+  const rowH = 22, labelW = 118, w = 360, h = rows.length * rowH + 6;
+  const max = Math.max(100, ...valid.map(([, v]) => Number(v)));
+  const svg = opSvg('svg', { viewBox: '0 0 ' + w + ' ' + h, class: 'op-svg intel-bars', role: 'img',
+    'aria-label': 'bars: ' + rows.map(([l, v]) => l + ' ' + intelPct(v)).join(', ') });
+  rows.forEach(([label, v], i) => {
+    const y = 4 + i * rowH;
+    const lab = String(label);
+    svg.appendChild(opSvgText(0, y + 14, lab.length > 16 ? lab.slice(0, 15) + '…' : lab, { class: 'intel-bar-label' }));
+    const bw = v == null ? 0 : Math.max(1, (Number(v) / max) * (w - labelW - 58));
+    if (v != null) svg.appendChild(opSvg('rect', { x: labelW, y: y + 3, width: bw.toFixed(1), height: rowH - 8, class: 'intel-bar', rx: 2 }));
+    svg.appendChild(opSvgText(labelW + bw + 6, y + 14, intelPct(v), { class: 'intel-bar-value' }));
+  });
+  return svg;
+}
+
+/* Growth of 100: portfolio vs benchmark (inline SVG line). */
+function intelLine(dates, a, b, bLabel) {
+  const pts = (arr) => (arr || []).map((v, i) => [i, v]).filter(([, v]) => v != null && isFinite(Number(v)));
+  const pa = pts(a), pb = pts(b);
+  if (pa.length < 2) return el('div', { class: 'co-note faint' }, '—');
+  const w = 380, h = 210, padL = 40, padB = 22, padT = 8;
+  const all = pa.concat(pb).map(([, v]) => Number(v));
+  const lo = Math.min(...all), hi = Math.max(...all);
+  const span = hi - lo || 1, n = Math.max(dates.length - 1, 1);
+  const X = (i) => padL + (i / n) * (w - padL - 8);
+  const Y = (v) => padT + (1 - (Number(v) - lo) / span) * (h - padT - padB);
+  const path = (p) => p.map(([i, v], k) => (k ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1)).join(' ');
+  const svg = opSvg('svg', { viewBox: '0 0 ' + w + ' ' + h, class: 'op-svg intel-line', role: 'img',
+    'aria-label': 'growth of 100: portfolio ' + fmtNum(pa[pa.length - 1][1], 2) + ', ' + bLabel + ' ' + (pb.length ? fmtNum(pb[pb.length - 1][1], 2) : '—') });
+  [lo, (lo + hi) / 2, hi].forEach((v) => {
+    svg.appendChild(opSvg('line', { x1: padL, x2: w - 8, y1: Y(v), y2: Y(v), class: 'intel-grid' }));
+    svg.appendChild(opSvgText(2, Y(v) + 3, fmtNum(v, 1)));
+  });
+  svg.appendChild(opSvgText(padL, h - 6, dates[0] || ''));
+  svg.appendChild(opSvgText(w - 70, h - 6, dates[dates.length - 1] || ''));
+  if (pb.length > 1) svg.appendChild(opSvg('path', { d: path(pb), class: 'intel-line-bench' }));
+  svg.appendChild(opSvg('path', { d: path(pa), class: 'intel-line-port' }));
+  return svg;
+}
+
+function intelPanel(title, sec, ...body) {
+  return el('div', { class: 'card intel-panel', dataset: { panel: title.toLowerCase() } },
+    el('h3', {}, title), el('div', { class: 'source-label' }, intelSrcText(sec)), ...body);
+}
+
+function intelMissing(title, why) {
+  return el('div', { class: 'card intel-panel', dataset: { panel: title.toLowerCase() } },
+    el('h3', {}, title), el('div', { class: 'co-note' }, '— ' + (why || 'not available')));
+}
+
+function intelHeader(p) {
+  const a = p.allocation || {};
+  const times = (a.by_holding || []).map((r) => r.price_time_utc).filter(Boolean).sort();
+  const ages = Object.values(p.package_cache_age_seconds || {});
+  const age = ages.length ? Math.max(...ages) : null;
+  const gens = ((p.quality || {}).holdings || []).map((h) => h.package_generated_at_utc).filter(Boolean).sort();
+  const meta = el('div', { class: 'source-label intel-meta' },
+    el('span', {}, el('span', { class: 'src-name' }, 'as of: '), p.as_of || '—'),
+    el('span', {}, el('span', { class: 'src-name' }, 'quotes: '), times.length ? fmtUtc(times[times.length - 1]) : '—'),
+    el('span', {}, el('span', { class: 'src-name' }, 'packages: '),
+      (gens.length ? gens[0] : '—') + (age != null ? ' (cache ' + Math.round(age / 60) + ' min)' : '')),
+    el('span', {}, el('span', { class: 'src-name' }, 'generated: '), fmtUtc(p.generated_at_utc)));
+  const lim = p.limitations || [];
+  const banner = lim.length ? el('div', { class: 'intel-banner', role: 'note' },
+    el('div', { class: 'intel-banner-title' }, 'Limitations'),
+    ...lim.map((x) => el('div', { class: 'intel-banner-item' }, x))) : null;
+  return el('div', { class: 'intel-head' }, meta, banner);
+}
+
+function intelAllocation(a, state) {
+  if (!a) return intelMissing('Allocation', 'section not computed');
+  const holding = (a.by_holding || []).map((r) => [r.symbol, r.weight_pct]);
+  const types = Object.entries(a.by_asset_type || {}).map(([k, v]) => [k, v]);
+  const sectorsOf = () => Object.entries((state.look ? a.by_sector_lookthrough : a.by_sector_direct) || {});
+  const sectorBox = el('div');
+  const paintSectors = () => { sectorBox.innerHTML = ''; sectorBox.appendChild(intelBars(sectorsOf())); };
+  const toggle = el('div', { class: 'co-chiprow' },
+    chip('Direct', !state.look, () => { state.look = false; paintSectors(); refreshChips(); }),
+    chip('Look-through', state.look, () => { state.look = true; paintSectors(); refreshChips(); }));
+  function refreshChips() {
+    const cs = toggle.children;
+    cs[0].className = 'chip' + (!state.look ? ' active' : '');
+    cs[1].className = 'chip' + (state.look ? ' active' : '');
+  }
+  paintSectors();
+  return intelPanel('Allocation', a,
+    el('div', { class: 'grid grid-4' },
+      intelTile('Total value', a.total_value == null ? null : fmtUsd(a.total_value),
+        a.total_value == null ? 'partial: see note' : null, a, 'market_value'),
+      intelTile('Coverage', intelPct(a.coverage_pct, 1), null, a, 'market_value')),
+    el('div', { class: 'section-title' }, 'By holding'), intelBars(holding),
+    el('div', { class: 'section-title' }, 'By asset type'), intelBars(types),
+    el('div', { class: 'section-title' }, 'By sector'), toggle, sectorBox,
+    ...intelNotes(a.notes));
+}
+
+function intelLookthrough(a) {
+  const lt = (a || {}).lookthrough;
+  if (!lt) return intelMissing('Look-through stocks', 'no look-through data');
+  const rows = (lt.stocks || []).map((s) => [
+    el('b', {}, s.symbol), s.name || '—',
+    el('span', { class: 'mono' }, intelPct(s.effective_pct)),
+    el('span', { class: 'mono' }, intelPct(s.direct_pct)),
+    (s.via || []).map((v) => v.etf + ' ' + intelPct(v.pct_of_portfolio)).join(', ') || '—',
+    s.overlap ? el('span', { class: 'chip co-flag', title: 'held directly and via a fund, or via two or more funds' }, '◆ overlap') : '']);
+  return intelPanel('Look-through stocks', a,
+    el('div', { class: 'co-note' }, lt.lower_bound_note || ''),
+    table(['Symbol', 'Name', { label: 'Effective %', num: true }, { label: 'Direct %', num: true }, 'Via', 'Overlap'], rows),
+    el('div', { class: 'co-note' }, 'Fund value beyond disclosed holdings: ' + intelPct(lt.undisclosed_pct)
+      + ((lt.funds_without_holdings || []).length ? ' · no holdings disclosed: ' + lt.funds_without_holdings.join(', ') : '')));
+}
+
+function intelConcentration(c) {
+  if (!c) return intelMissing('Concentration', 'section not computed');
+  const lg = c.largest || {}, ms = c.max_single_stock_lookthrough || {}, mx = c.max_sector_lookthrough || {};
+  return intelPanel('Concentration', c,
+    el('div', { class: 'grid grid-4' },
+      intelTile('Largest position', c.largest ? intelPct(lg.weight_pct, 1) : null, lg.symbol || null, c, 'weights'),
+      intelTile('Top 3', intelPct(c.top3_pct, 1), null, c, 'weights'),
+      intelTile('HHI', c.hhi == null ? null : fmtNum(c.hhi, 3), c.hhi_points == null ? null : fmtInt(c.hhi_points) + ' points', c, 'hhi'),
+      intelTile('Effective holdings', c.effective_holdings == null ? null : fmtNum(c.effective_holdings, 2), null, c, 'hhi'),
+      intelTile('Look-through HHI', c.lookthrough_hhi == null ? null : fmtNum(c.lookthrough_hhi, 3), null, c, 'lookthrough'),
+      intelTile('Largest stock (look-through)', c.max_single_stock_lookthrough ? intelPct(ms.effective_pct, 1) : null,
+        ms.symbol ? ms.symbol + ' · lower bound' : null, c, 'lookthrough'),
+      intelTile('Largest sector (look-through)', c.max_sector_lookthrough ? intelPct(mx.pct, 1) : null, mx.sector || null, c, 'lookthrough')),
+    el('div', { class: 'section-title' }, 'Flags'),
+    (c.flags || []).length
+      ? el('div', { class: 'intel-flags' }, ...c.flags.map((f) => el('div', { class: 'chip co-flag intel-flag' }, '⚑ ' + f.text)))
+      : el('div', { class: 'co-note' }, 'No metric above its threshold.'),
+    ...intelNotes(c.notes));
+}
+
+function intelIncome(i) {
+  if (!i) return intelMissing('Income', 'section not computed');
+  const tr = i.ttm_recorded || {}, tm = i.ttm_market || {}, fw = i.forward || {}, y = i.yield_on_cost_pct || {};
+  const rocRows = (i.by_holding || []).filter((r) => r.roc_status).map((r) => [
+    el('b', {}, r.symbol), r.roc_status === 'recorded' ? 'recorded in the ledger' : 'unknown',
+    (r.notes || []).filter((n) => n.indexOf('Return-of-capital') === 0).join(' ') || '—']);
+  const rows = (i.by_holding || []).map((r) => [
+    el('b', {}, r.symbol), r.frequency || '—', r.variable ? 'variable' : (r.frequency ? 'stable' : '—'),
+    el('span', { class: 'mono' }, fmtUsd(r.forward_point)),
+    el('span', { class: 'mono' }, r.variable ? fmtUsd(r.forward_low) + ' – ' + fmtUsd(r.forward_high) : '—'),
+    el('span', { class: 'mono' }, fmtUsd(r.ttm_market)), el('span', { class: 'mono' }, fmtUsd(r.ttm_recorded)),
+    el('span', { class: 'mono' }, intelPct(r.yoc_forward_pct)), el('span', { class: 'mono' }, intelPct(r.current_yield_pct)),
+    el('span', { class: 'co-note' }, (r.notes || []).filter((n) => n.indexOf('Return-of-capital') !== 0).join(' · ') || '')]);
+  const cal = (i.calendar || []).map((x) => [el('b', {}, x.symbol), x.ex_date || 'not announced',
+    x.pay_date || '—', x.source || '—']);
+  return intelPanel('Income', i,
+    el('div', { class: 'grid grid-4' },
+      intelTile('TTM recorded (ledger)', fmtUsd(tr.total),
+        tr.window ? tr.window.from + ' → ' + tr.window.to : null, i, 'ttm_recorded'),
+      intelTile('TTM from market data', fmtUsd(tm.total), 'coverage ' + intelPct(tm.coverage_pct, 1), i, 'ttm_market'),
+      intelTile('Forward estimate', fmtUsd(fw.point),
+        fw.point == null ? null : 'range ' + fmtUsd(fw.low) + ' – ' + fmtUsd(fw.high) + ' · coverage ' + intelPct(fw.coverage_pct, 1), i, 'forward'),
+      intelTile('Yield on cost', intelPct(y.forward), 'TTM market ' + intelPct(y.ttm_market), i, 'yield_on_cost')),
+    el('div', { class: 'section-title' }, 'Return of capital'),
+    el('div', { class: 'grid grid-4' },
+      intelTile('Ordinary (ledger)', fmtUsd(tr.ordinary), null, i, 'ttm_recorded'),
+      intelTile('Return of capital (ledger)', fmtUsd(tr.return_of_capital), null, i, 'ttm_recorded'),
+      intelTile('Unclassified (ledger)', fmtUsd(tr.unknown), null, i, 'ttm_recorded')),
+    rocRows.length ? table(['Symbol', 'ROC status', 'Note'], rocRows) : null,
+    el('div', { class: 'section-title' }, 'By holding'),
+    table(['Symbol', 'Frequency', 'Pattern', { label: 'Forward', num: true }, { label: 'Range', num: true },
+      { label: 'TTM market', num: true }, { label: 'TTM recorded', num: true }, { label: 'YoC', num: true },
+      { label: 'Current yield', num: true }, 'Notes'], rows),
+    el('div', { class: 'section-title' }, 'Ex-date calendar'),
+    cal.length ? table(['Symbol', 'Ex-date', 'Pay date', 'Source'], cal) : el('div', { class: 'co-note' }, '—'),
+    ...intelNotes(i.notes));
+}
+
+function intelPerformance(pf) {
+  if (!pf) return intelMissing('Performance', 'section not computed');
+  const w = pf.window || {}, p = pf.portfolio || {}, b = pf.benchmark || {}, s = pf.series || {};
+  const lim = (pf.limitations || []).length
+    ? el('div', { class: 'intel-banner', role: 'note' }, ...pf.limitations.map((x) => el('div', { class: 'intel-banner-item' }, x)))
+    : null;
+  return intelPanel('Performance', pf, lim,
+    el('div', { class: 'co-note' }, 'Window: ' + (w.start || '—') + ' → ' + (w.end || '—')
+      + (w.trading_days ? ' (' + w.trading_days + ' trading days)' : '')),
+    el('div', { class: 'grid grid-4' },
+      intelTile('Time-weighted return', p.twr_pct == null ? null : fmtPct(p.twr_pct),
+        p.twr_annualized_pct == null ? null : 'annualized ' + fmtPct(p.twr_annualized_pct), pf, 'closes', clsPnl(p.twr_pct)),
+      intelTile((b.symbol || 'SPY') + ' return', b.twr_pct == null ? null : fmtPct(b.twr_pct),
+        b.twr_annualized_pct == null ? null : 'annualized ' + fmtPct(b.twr_annualized_pct), pf, 'benchmark', clsPnl(b.twr_pct)),
+      intelTile('Difference', pf.difference_pct_points == null ? null : fmtSigned(pf.difference_pct_points) + ' pts', null, pf, 'benchmark'),
+      intelTile('Dollar gain', p.dollar_gain == null ? null : fmtUsdSigned(p.dollar_gain), 'as on the Portfolio page', pf, 'dollar_gain', clsPnl(p.dollar_gain)),
+      intelTile('Same flows in ' + (b.symbol || 'SPY'), b.same_flows_value == null ? null : fmtUsd(b.same_flows_value),
+        b.same_flows_gain == null ? null : 'gain ' + fmtUsdSigned(b.same_flows_gain), pf, 'benchmark'),
+      intelTile('Distributions received', fmtUsd(p.distributions_received), null, pf, 'distributions')),
+    el('div', { class: 'section-title' }, 'Growth of 100'),
+    intelLine(s.dates || [], s.portfolio_index, s.benchmark_index, b.symbol || 'SPY'),
+    el('div', { class: 'intel-legend' }, el('span', { class: 'intel-key port' }, 'Portfolio'),
+      el('span', { class: 'intel-key bench' }, b.symbol || 'SPY')),
+    ...intelNotes(pf.notes));
+}
+
+function intelCorrCell(v) {
+  if (v == null) return el('span', { class: 'mono faint' }, '—');
+  const a = Math.min(1, Math.abs(Number(v)));
+  const rgb = Number(v) >= 0 ? '72,149,239' : '230,90,90';
+  return el('span', { class: 'mono intel-corr', style: 'background:rgba(' + rgb + ',' + (0.12 + 0.6 * a).toFixed(2) + ')' }, fmtNum(v, 2));
+}
+
+function intelRisk(k) {
+  if (!k) return intelMissing('Risk', 'section not computed');
+  const dd = k.max_drawdown || {}, wm = k.worst_month || {}, wq = k.worst_quarter || {}, w = k.window || {};
+  const cr = k.correlation || {}, syms = cr.symbols || [];
+  const wide = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(min-width: 900px)').matches;
+  const corr = syms.length ? el('details', { class: 'collapse intel-corr-wrap', open: wide },
+    el('summary', {}, 'Correlation matrix (' + syms.length + ' holdings, ≥ ' + (cr.min_overlap || 60) + ' overlapping days)'),
+    table(['', ...syms], syms.map((s, i) => [el('b', {}, s), ...((cr.matrix || [])[i] || []).map(intelCorrCell)]))) : null;
+  return intelPanel('Risk', k,
+    el('div', { class: 'co-note' }, 'Lookback ' + (k.lookback || '—') + ' · window ' + (w.start || '—') + ' → ' + (w.end || '—')),
+    el('div', { class: 'grid grid-4' },
+      intelTile('Volatility (annual)', intelPct(k.volatility_annual_pct), null, k, 'returns'),
+      intelTile('Beta vs SPY', k.beta_vs_spy == null ? null : fmtNum(k.beta_vs_spy, 2), null, k, 'benchmark'),
+      intelTile('Max drawdown', dd.pct == null ? null : fmtPct(dd.pct),
+        dd.peak ? dd.peak + ' → ' + dd.trough + ' · recovered ' + (dd.recovery || '—') : null, k, 'returns', 'neg'),
+      intelTile('Worst month', wm.return_pct == null ? null : fmtPct(wm.return_pct), wm.period || null, k, 'returns'),
+      intelTile('Worst quarter', wq.return_pct == null ? null : fmtPct(wq.return_pct), wq.period || null, k, 'returns')),
+    (k.excluded || []).length ? el('div', { class: 'co-note' }, 'Excluded: '
+      + k.excluded.map((e) => e.symbol + ' (' + e.reason + ')').join('; ')) : null,
+    corr, el('div', { class: 'co-note faint' }, k.method || ''), ...intelNotes(k.notes));
+}
+
+function intelQuality(q) {
+  if (!q) return intelMissing('Quality', 'section not computed');
+  const meth = Object.entries(q.by_methodology || {}).map(([m, v]) =>
+    intelTile(m, v.weighted_score == null ? null : fmtNum(v.weighted_score, 1), 'coverage ' + intelPct(v.coverage_pct, 1), q, 'score'));
+  const rows = (q.holdings || []).map((h) => [el('b', {}, h.symbol),
+    el('span', { class: 'mono' }, h.score == null ? '—' : fmtNum(h.score, 1)), h.methodology || '—',
+    el('span', { class: 'mono' }, intelPct(h.weight_pct)), h.package_generated_at_utc || '—', h.reason || '']);
+  return intelPanel('Quality', q,
+    el('div', { class: 'grid grid-4' },
+      intelTile('Weighted score', q.weighted_score == null ? null : fmtNum(q.weighted_score, 1),
+        'coverage ' + intelPct(q.coverage_pct, 1), q, 'score'), ...meth),
+    table(['Symbol', { label: 'Score', num: true }, 'Method', { label: 'Weight', num: true }, 'Package', 'Note'], rows),
+    el('div', { class: 'section-title' }, 'Distress flags'),
+    (q.distress || []).length
+      ? el('div', { class: 'intel-flags' }, ...q.distress.map((d) => el('div', { class: 'co-chiprow' }, el('b', {}, d.symbol),
+        ...d.flags.map((f) => el('span', { class: 'chip co-flag' }, '⚠ ' + f)),
+        el('span', { class: 'faint' }, 'period ' + (d.as_of_period || '—')))))
+      : el('div', { class: 'co-note' }, 'None listed.'),
+    ...intelNotes(q.notes));
+}
+
+/* Paint the whole payload (pure DOM; used by the view and the JS tests). */
+function paintIntel(host, p, state) {
+  host.innerHTML = '';
+  state = state || { look: false };
+  host.appendChild(intelHeader(p));
+  if (!p.holdings_count) {
+    host.appendChild(el('div', { class: 'loading-box dim' }, 'No holdings in the portfolio.'));
+    return host;
+  }
+  host.appendChild(intelAllocation(p.allocation, state));
+  host.appendChild(intelLookthrough(p.allocation));
+  host.appendChild(intelConcentration(p.concentration));
+  host.appendChild(intelIncome(p.income));
+  host.appendChild(intelPerformance(p.performance));
+  host.appendChild(intelRisk(p.risk));
+  host.appendChild(intelQuality(p.quality));
+  if ((p.errors || []).length) {
+    host.appendChild(el('details', { class: 'collapse' }, el('summary', {}, 'Data errors (' + p.errors.length + ')'),
+      ...intelNotes(p.errors, 'co-err')));
+  }
+  return host;
+}
+
+VIEWS.intel = {
+  title: 'Intelligence',
+  async render(c, _param, query) {
+    const q = query || {};
+    const lookback = ['1y', '3y', '5y'].includes(q.lookback) ? q.lookback : '3y';
+    const start = /^\d{4}-\d{2}-\d{2}$/.test(q.start || '') ? q.start : '';
+    const lb = selectEl(['1y', '3y', '5y'], lookback, { 'aria-label': 'Risk lookback' });
+    const st = el('input', { class: 'input', type: 'date', value: start, 'aria-label': 'Performance start' });
+    const go = () => {
+      const parts = ['lookback=' + lb.value];
+      if (st.value) parts.push('start=' + st.value);
+      location.hash = '#/intel?' + parts.join('&');
+    };
+    const controls = el('div', { class: 'form-row' },
+      el('div', { class: 'form-field' }, el('label', {}, 'Risk lookback'), lb),
+      el('div', { class: 'form-field' }, el('label', {}, 'Performance from'), st),
+      el('button', { class: 'btn btn-primary', type: 'button', onclick: go }, 'Refresh'));
+    const host = el('div', { class: 'intel' });
+    c.innerHTML = '';
+    c.appendChild(controls);
+    c.appendChild(host);
+    host.appendChild(spinner('Composing portfolio intelligence…'));
+    const qs = '?lookback=' + encodeURIComponent(lookback) + (start ? '&start=' + encodeURIComponent(start) : '');
+    const p = await api('/portfolio/intelligence' + qs);
+    paintIntel(host, p, { look: false });
+  },
+};
+/* INTEL VIEW END */
 
 /* ============================== Boot ===================================== */
 

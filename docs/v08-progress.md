@@ -13,17 +13,23 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 | 1 Fixture + `portfolio_intel.py` (pure, §3.1–§3.7) | done — full suite 977 passed / 42 deselected (node on) |
 | 2 `portfolio_intel_data.py` + `portfolio.py` read-only helpers | done |
 | 3 API routes + CLI (§5.1, §5.2) | done |
-| 4 `#/intel` page (desktop, 412×915, 390×844, 915×412; More sheet) | in progress |
+| 4 `#/intel` page (desktop, 412×915, 390×844, 915×412; More sheet) | done |
 | 5 Hermes SKILL.md read-only section (diff to owner first) | — |
 | 6 Acceptance (§6.1 fixture, §6.2 live read-only copy, screenshots) | — |
 | 7 Independent review + fixes | — |
 
 ## Next
 
-Phase 4: `#/intel` view in web/static/app.js + style.css (sidebar + More
-sheet entry, limitations banner, panels per §5.3, inline SVG bars/line, no
-Plotly), JS tests in the node harness (D3), structural phone checks (D4),
-P1 scan of the view source.
+Phase 5: Hermes SKILL.md read-only intel section — draft the diff, SHOW IT
+TO THE OWNER, wait for approval before writing (file is outside git:
+~/.hermes/profiles/recipe/skills/productivity/stock-analyst/SKILL.md).
+
+Phase 4 notes: view block in app.js between "INTEL VIEW START/END"
+(tests/test_intel_view.py extracts it). D4 checks + screenshots:
+`scripts/smoke/intel_screens.py [OUT] [--no-shots] [--panels]` — fixture
+only, temp data dir, audit guard on real paths, port 8732. Last run: 4/4
+viewports PASS. Correlation matrix: collapsed on phones, open ≥ 900px.
+Suite at phase-4 end: 1035 passed, 42 deselected.
 
 ## Interpretations (contract ambiguous, not contradictory — recorded here,
 ## open for the owner; amend the contract if any is wrong)

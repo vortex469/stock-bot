@@ -211,8 +211,9 @@ console.log(JSON.stringify({ mob, desk, sheetItems, moreActive, sheetClosed,
   moreAfterPrimary: $('#nav-more').classList.contains('active') }));
 """)
     assert out["mob"] == ["market", "chart", "portfolio", "company", "nav-more"]   # sidebar order
-    assert out["desk"] == 13                                   # sidebar keeps everything
-    assert len(out["sheetItems"]) == 9 and "dividends" in out["sheetItems"]
+    assert out["desk"] == 14                                   # sidebar keeps everything (v0.8: + intel)
+    assert len(out["sheetItems"]) == 10 and "dividends" in out["sheetItems"]
+    assert "intel" in out["sheetItems"]                        # v0.8 §5.3 More sheet entry
     assert not set(out["sheetItems"]) & {"market", "chart", "company", "portfolio"}
     assert out["moreActive"] and out["sheetClosed"] and not out["moreAfterPrimary"]
 

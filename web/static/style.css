@@ -1137,3 +1137,32 @@ details.collapse[open] > summary { color: var(--text); }
   .health-chip { display: none; }          /* desktop: the sidebar shows status */
   .sheet-backdrop { display: none; }
 }
+
+/* ==== v0.8 Portfolio Intelligence (#/intel) — inline SVG, no Plotly ======= */
+.intel-panel { margin-bottom: 14px; min-width: 0; }
+.intel-panel > .grid { margin: 8px 0; }
+.intel-head { margin-bottom: 12px; }
+.intel-meta { flex-wrap: wrap; }
+.intel-banner { border: 1px solid var(--amber); background: rgba(217,164,65,0.10);
+  border-radius: 8px; padding: 10px 12px; margin: 10px 0; overflow-wrap: anywhere; }
+.intel-banner-title { font-weight: 600; margin-bottom: 4px; }
+.intel-banner-item { margin: 2px 0; }
+.intel-src { display: none; font-size: 11px; color: var(--text-faint); margin-top: 4px; overflow-wrap: anywhere; }
+.intel-src.show { display: block; }
+.stat[tabindex] { cursor: pointer; }
+.intel-bars { max-width: 620px; }
+.intel-line { max-width: 760px; }
+.intel-bars .intel-bar { fill: var(--accent); }
+.intel-bars text.intel-bar-label, .intel-bars text.intel-bar-value { font-size: 11px; }
+.intel-line .intel-grid { stroke: var(--border); stroke-width: 1; }
+.intel-line .intel-line-port { fill: none; stroke: var(--accent); stroke-width: 2; }
+.intel-line .intel-line-bench { fill: none; stroke: var(--text-faint); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.intel-legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-dim); margin: 4px 0 8px; }
+.intel-key::before { content: ''; display: inline-block; width: 14px; height: 3px; margin-right: 6px; vertical-align: middle; }
+.intel-key.port::before { background: var(--accent); }
+.intel-key.bench::before { background: var(--text-faint); }
+.intel-flags { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.intel-flag { white-space: normal; overflow-wrap: anywhere; }
+.intel-corr { display: inline-block; min-width: 3.2em; padding: 1px 4px; border-radius: 3px; text-align: right; }
+.intel-corr-wrap { margin: 8px 0; }
+.intel .table-wrap td .co-note { margin: 0; }
