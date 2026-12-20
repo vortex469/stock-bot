@@ -478,3 +478,207 @@ def concentration(snapshot, alloc=None) -> dict:
         lookthrough_hhi=_r(lt_hhi, 6), max_single_stock_lookthrough=max_stock,
         max_sector_lookthrough=max_sec, flags=flags, thresholds=th,
         sources=sources, notes=notes)
+
+
+# --------------------------------------------------------------------------- #
+# §3.3 Income
+# --------------------------------------------------------------------------- #
+def _days_before(iso: str, days: int) -> str:
+    return (date.fromisoformat(iso) - timedelta(days=days)).isoformat()
+
+
+def _recorded_income(txs, dists, lo, hi) -> dict:
+    """Ledger income with ex-date in (lo, hi], per symbol and dist_type
+    (the replay's rules: unpaired distributions × shares on the ex-date;
+    DIVIDEND cash as stored, typed by its paired distribution; a DIVIDEND
+    without a distribution row counts as ordinary, as the replay does)."""
+    out: dict = {}
+    kind = {"dividend": "ordinary", "return_of_capital": "return_of_capital",
+            "unknown": "unknown"}
+    for sym in sorted({r["symbol"] for r in txs} | {r["symbol"] for r in dists}):
+        t, d = _sym_rows(txs, dists, sym)
+        pairs = PortfolioDB._pair_dividends(t, d)
+        paired = {x["id"] for x in pairs.values()}
+        acc = {"ordinary": 0.0, "return_of_capital": 0.0, "unknown": 0.0}
+        for row in d:
+            ex = row.get("ex_date")
+            if row["id"] in paired or not ex or not (lo < ex <= hi):
+                continue
+            acc[kind.get(row["dist_type"], "unknown")] += \
+                float(row["amount_per_share"]) * shares_on(t, sym, ex)
+        for row in t:
+            if row["tx_type"] != "DIVIDEND" or not (lo < row["date"] <= hi):
+                continue
+            p = pairs.get(row["id"])
+            k = kind.get(p["dist_type"], "unknown") if p is not None else "ordinary"
+            acc[k] += float(row["amount"] or 0.0)
+        out[sym] = acc
+    return out
+
+
+def _option_income(h) -> bool:
+    if h.get("quote_type") != "etf":
+        return False
+    if _category(h) == OPTION_INCOME_CATEGORY:
+        return True
+    ty = (_divs(h) or {}).get("trailing_yield")
+    return isinstance(ty, (int, float)) and not isinstance(ty, bool) \
+        and ty >= OPTION_INCOME_YIELD_PCT
+
+
+def income(snapshot) -> dict:
+    as_of = snapshot["as_of"]
+    holdings = snapshot.get("holdings") or []
+    lo = _days_before(as_of, 365)
+    notes: list = []
+    errors: list = []
+    sources = {"ttm_recorded": "ledger", "ttm_market": "company_package × ledger shares",
+               "forward": "company_package × ledger shares", "calendar": "company_package",
+               "yield_on_cost": "calculated (ledger cost basis)"}
+    if not holdings:
+        return _section(as_of, ttm_recorded=None, ttm_market=None, forward=None,
+                        yield_on_cost_pct=None, by_holding=[], calendar=[],
+                        sources=sources, notes=["No holdings in the portfolio"])
+    txs, dists = _ledger(snapshot)
+    rec = _recorded_income(txs, dists, lo, as_of)
+    tot = {k: sum(v[k] for v in rec.values()) for k in ("ordinary", "return_of_capital", "unknown")}
+    ttm_recorded = {"total": _r(sum(tot.values()), 2), "ordinary": _r(tot["ordinary"], 2),
+                    "return_of_capital": _r(tot["return_of_capital"], 2),
+                    "unknown": _r(tot["unknown"], 2), "window": {"from": lo, "to": as_of}}
+    ob = snapshot.get("opening_balance") or {}
+    if ob.get("present") and ob.get("date") and lo < ob["date"] <= as_of:
+        notes.append(f"ttm_recorded: the ledger starts with an opening-balance import on "
+                     f"{ob['date']}; income received before that date is not in the ledger")
+    roc_syms = {r["symbol"] for r in dists if r.get("dist_type") == "return_of_capital"
+                and lo < (r.get("ex_date") or "") <= as_of}
+
+    by_holding, calendar = [], []
+    total_value = sum(h["market_value"] for h in holdings if h.get("market_value") is not None)
+    cov_fwd = cov_mkt = 0.0
+    sum_pt = sum_lo = sum_hi = sum_mkt = 0.0
+    cost_fwd = cost_mkt = 0.0
+    any_roc_unknown_note = False
+    for h in sorted(holdings, key=lambda x: x["symbol"]):
+        sym = h["symbol"]
+        hn: list = []
+        row = {"symbol": sym, "frequency": None, "variable": False, "last_amount": None,
+               "last_ex_date": None, "forward_point": None, "forward_low": None,
+               "forward_high": None, "ttm_market": None,
+               "ttm_recorded": _r(sum(rec.get(sym, {}).values()), 2) if sym in rec else 0.0,
+               "yoc_forward_pct": None, "current_yield_pct": None, "roc_status": None,
+               "notes": hn}
+        mv = h.get("market_value")
+        cost = h.get("cost_basis")
+        block = _divs(h)
+        if block is None:
+            hn.append("distribution data unavailable (company package dividends block "
+                      "missing); income fields None")
+            by_holding.append(row)
+            continue
+        ds = sorted(({"ex_date": x["ex_date"], "amount": float(x["amount"])}
+                     for x in block.get("distributions") or []
+                     if isinstance(x, dict) and x.get("ex_date") and x["ex_date"] <= as_of
+                     and isinstance(x.get("amount"), (int, float))),
+                    key=lambda x: x["ex_date"])
+        if not ds:
+            hn.append("no distributions in market data (non-payer); income fields None")
+            row["ttm_recorded"] = row["ttm_recorded"] or None    # nothing recorded: None, not 0
+            if mv is not None:
+                cov_fwd += mv
+                cov_mkt += mv
+                cost_fwd += cost or 0.0
+                cost_mkt += cost or 0.0
+            by_holding.append(row)
+            continue
+        shares = h["shares"]
+        freq = block.get("frequency")
+        row["frequency"] = freq
+        row["last_amount"] = _r(ds[-1]["amount"], 6)
+        row["last_ex_date"] = ds[-1]["ex_date"]
+        row["roc_status"] = "recorded" if sym in roc_syms else "unknown"
+        if _option_income(h):
+            hn.append(ROC_UNKNOWN_NOTE)
+            any_roc_unknown_note = True
+        # ttm market: each ex-date in the window × shares held that day
+        mkt = sum(x["amount"] * shares_on(txs, sym, x["ex_date"]) for x in ds
+                  if lo < x["ex_date"] <= as_of)
+        row["ttm_market"] = _r(mkt, 2)
+        if mv is not None:
+            cov_mkt += mv
+            cost_mkt += cost or 0.0
+            sum_mkt += mkt
+        # forward
+        ppy = PAYMENTS_PER_YEAR.get(freq)
+        variable = block.get("variable_distributions")
+        if variable is None:
+            hn.append("distribution variability undetermined in market data; treated as stable")
+        row["variable"] = variable is True
+        if ppy is None:
+            hn.append(f"forward income: payment frequency {freq or 'undetermined'}; None")
+        elif (date.fromisoformat(as_of) - date.fromisoformat(ds[-1]["ex_date"])).days \
+                > 1.5 * INTERVAL_DAYS[freq]:
+            hn.append(f"forward income: last distribution {ds[-1]['ex_date']} is older than "
+                      f"1.5 {freq} payment intervals (payment overdue/suspended); None")
+        else:
+            pt = ds[-1]["amount"] * ppy * shares
+            if variable is True:
+                last12 = [x["amount"] for x in ds[-12:]]
+                low, high = min(last12) * ppy * shares, max(last12) * ppy * shares
+                hn.append(f"variable payer: range from the last {len(last12)} distributions")
+            else:
+                low = high = pt
+            row.update(forward_point=_r(pt, 2), forward_low=_r(low, 2), forward_high=_r(high, 2))
+            row["yoc_forward_pct"] = _pct(pt, cost) if cost else None
+            row["current_yield_pct"] = _pct(pt, mv) if mv else None
+            if mv is not None:
+                cov_fwd += mv
+                cost_fwd += cost or 0.0
+                sum_pt += pt
+                sum_lo += low
+                sum_hi += high
+        # calendar: provider-stated dates only
+        up = block.get("upcoming") or {}
+        ex = up.get("ex_dividend_date")
+        if isinstance(ex, str) and ex >= as_of:
+            pay = up.get("dividend_date")
+            calendar.append({"symbol": sym, "ex_date": ex,
+                             "pay_date": pay if isinstance(pay, str) and pay >= ex else None,
+                             "source": "company_package (yahoo:calendar)",
+                             "status": "announced"})
+        else:
+            calendar.append({"symbol": sym, "ex_date": None, "pay_date": None,
+                             "source": None, "status": "not announced"})
+        by_holding.append(row)
+
+    def cov(v):
+        return _pct(v, total_value) if total_value else None
+
+    fwd_cov, mkt_cov = cov(cov_fwd), cov(cov_mkt)
+    forward = {"point": _r(sum_pt, 2) if cov_fwd else None,
+               "low": _r(sum_lo, 2) if cov_fwd else None,
+               "high": _r(sum_hi, 2) if cov_fwd else None, "coverage_pct": fwd_cov}
+    ttm_market = {"total": _r(sum_mkt, 2) if cov_mkt else None, "coverage_pct": mkt_cov}
+    if fwd_cov is not None and fwd_cov < 100.0 and cov_fwd:
+        notes.append(f"forward: partial sum over {fwd_cov:.1f}% of portfolio value "
+                     "(holdings without a usable payment pattern or price excluded)")
+    if mkt_cov is not None and mkt_cov < 100.0 and cov_mkt:
+        notes.append(f"ttm_market: partial sum over {mkt_cov:.1f}% of portfolio value")
+    if any(h.get("market_value") is None for h in holdings):
+        notes.append("holdings without a price are excluded from portfolio income sums "
+                     "and coverage")
+    yoc = {"forward": _pct(sum_pt, cost_fwd) if cov_fwd and cost_fwd else None,
+           "ttm_market": _pct(sum_mkt, cost_mkt) if cov_mkt and cost_mkt else None}
+    if ob.get("present"):
+        notes.append("yield on cost: cost basis from the opening-balance import is the "
+                     "broker's basis")
+    if any_roc_unknown_note:
+        notes.append(ROC_UNKNOWN_NOTE)
+    if tot["return_of_capital"]:
+        notes.append("return of capital shown separately where the ledger records it "
+                     "(dist_type return_of_capital)")
+    if not any(c["status"] == "announced" for c in calendar) and calendar:
+        notes.append("calendar: no upcoming ex-dates stated by the provider")
+    calendar.sort(key=lambda c: (c["status"] != "announced", c["ex_date"] or "", c["symbol"]))
+    return _section(as_of, ttm_recorded=ttm_recorded, ttm_market=ttm_market, forward=forward,
+                    yield_on_cost_pct=yoc, by_holding=by_holding, calendar=calendar,
+                    sources=sources, errors=errors, notes=notes)

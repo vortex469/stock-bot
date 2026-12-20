@@ -194,3 +194,132 @@ def test_concentration_none_when_a_price_is_missing(db):
     c = PI.concentration(snap)
     assert c["hhi"] is None and c["largest"] is None and c["flags"] == []
     assert any("price for every holding" in n for n in c["notes"])
+
+
+# ----------------------------------------------------------------- §3.3 --- #
+def _inc_rows(i):
+    return {r["symbol"]: r for r in i["by_holding"]}
+
+
+def test_ttm_recorded_split_and_opening_note(snap):           # I1
+    i = PI.income(snap)
+    r = i["ttm_recorded"]
+    # FXE1 03-20 dividend 0.50 × 200 = 100; FXE1 06-19 ROC 100;
+    # FXE2 02-27 unknown 0.20 × 300 = 60; FXE2 03-06 ROC 0.25 × 400 = 100
+    assert r == {"total": 360.0, "ordinary": 100.0, "return_of_capital": 200.0,
+                 "unknown": 60.0, "window": {"from": "2025-06-30", "to": "2026-06-30"}}
+    assert any("opening-balance import on 2026-01-02" in n for n in i["notes"])
+    rows = _inc_rows(i)
+    assert rows["FXE1"]["ttm_recorded"] == 200.0 and rows["FXE2"]["ttm_recorded"] == 160.0
+
+
+def test_ttm_market_credits_only_shares_held_on_ex_date(snap):  # I2
+    rows = _inc_rows(PI.income(snap))
+    # FXE1: ex 2025-09-19 / 2025-12-19 before the opening balance (0 shares);
+    # 2026-03-20 and 2026-06-19 × 200 × 0.50 = 200
+    assert rows["FXE1"]["ttm_market"] == 200.0
+    # FXE2: 9 Fridays 2026-01-02..02-27 × 300 sh (Σ amounts 1.84 -> 552) +
+    # 17 Fridays 03-06..06-26 × 400 sh (Σ 3.53 -> 1,412) = 1,964. The BUY on
+    # 2026-03-02 is NOT credited for the 02-27 ex-date (that would add 20).
+    assert rows["FXE2"]["ttm_market"] == 1964.0
+    i = PI.income(snap)
+    assert i["ttm_market"] == {"total": 2164.0, "coverage_pct": 100.0}
+
+
+def test_forward_point_range_variable(snap):                  # I3
+    i = PI.income(snap)
+    rows = _inc_rows(i)
+    assert rows["FXE1"]["forward_point"] == 400.0           # 0.50 × 4 × 200
+    assert rows["FXE1"]["forward_low"] == rows["FXE1"]["forward_high"] == 400.0
+    assert rows["FXE1"]["variable"] is False
+    e2 = rows["FXE2"]
+    # last (2026-06-26) 0.25 × 52 × 400 = 5,200; last 12 range 0.15..0.25
+    assert (e2["forward_point"], e2["forward_low"], e2["forward_high"]) == (5200.0, 3120.0, 5200.0)
+    assert e2["variable"] is True and e2["last_ex_date"] == "2026-06-26"
+    assert i["forward"] == {"point": 5600.0, "low": 3520.0, "high": 5600.0, "coverage_pct": 100.0}
+    for s in ("FXA", "FXB"):                                 # non-payers: None + note
+        assert rows[s]["forward_point"] is None and rows[s]["ttm_market"] is None
+        assert rows[s]["ttm_recorded"] is None
+        assert any("non-payer" in n for n in rows[s]["notes"])
+
+
+def test_forward_overdue_is_none(snap):
+    snap["as_of"] = "2026-06-30"
+    pk = snap["holdings"][2]["package"]["dividends"]
+    pk["distributions"] = [d for d in pk["distributions"] if d["ex_date"] <= "2026-01-10"]
+    rows = _inc_rows(PI.income(snap))
+    # last FXE1 ex 2025-12-19: 193 days > 1.5 × 91.3 -> overdue
+    assert rows["FXE1"]["forward_point"] is None
+    assert any("overdue/suspended" in n for n in rows["FXE1"]["notes"])
+    assert PI.income(snap)["forward"]["coverage_pct"] == approx(54.7304)   # 100 − 45.2696
+
+
+def test_forward_irregular_frequency_is_none(snap):
+    snap["holdings"][2]["package"]["dividends"]["frequency"] = "irregular"
+    rows = _inc_rows(PI.income(snap))
+    assert rows["FXE1"]["forward_point"] is None
+    assert any("irregular" in n for n in rows["FXE1"]["notes"])
+
+
+def test_yield_on_cost(snap):                                 # I4
+    i = PI.income(snap)
+    rows = _inc_rows(i)
+    assert rows["FXE1"]["yoc_forward_pct"] == 5.0            # 400 / 8,000
+    assert rows["FXE2"]["yoc_forward_pct"] == approx(88.1207)   # 5,200 / 5,901
+    assert rows["FXE1"]["current_yield_pct"] == approx(4.4944)  # 400 / 8,900
+    # portfolio: 5,600 / 17,901 cost; TTM market 2,164 / 17,901
+    assert i["yield_on_cost_pct"] == {"forward": approx(31.2832), "ttm_market": approx(12.0887)}
+    assert any("broker's basis" in n for n in i["notes"])
+
+
+def test_calendar_only_provider_dates(snap):                  # I5
+    cal = PI.income(snap)["calendar"]
+    assert cal == [
+        {"symbol": "FXE1", "ex_date": "2026-09-18", "pay_date": None,
+         "source": "company_package (yahoo:calendar)", "status": "announced"},
+        {"symbol": "FXE2", "ex_date": None, "pay_date": None, "source": None,
+         "status": "not announced"}]
+
+
+def test_calendar_drops_dates_before_as_of(snap):
+    snap["holdings"][2]["package"]["dividends"]["upcoming"]["ex_dividend_date"] = "2026-06-01"
+    cal = {c["symbol"]: c for c in PI.income(snap)["calendar"]}
+    assert cal["FXE1"]["status"] == "not announced" and cal["FXE1"]["ex_date"] is None
+
+
+def test_roc_status_and_option_income_note(snap):             # I6
+    i = PI.income(snap)
+    rows = _inc_rows(i)
+    assert rows["FXE2"]["roc_status"] == "recorded"   # 2026-03-06 ROC row in the ledger
+    assert rows["FXE1"]["roc_status"] == "recorded"   # 2026-06-19 ROC row
+    assert PI.ROC_UNKNOWN_NOTE in rows["FXE2"]["notes"]
+    assert PI.ROC_UNKNOWN_NOTE not in rows["FXE1"]["notes"]
+    assert i["ttm_recorded"]["return_of_capital"] == 200.0
+    assert PI.ROC_UNKNOWN_NOTE == (
+        "Return-of-capital share unknown: market data does not classify these distributions; "
+        "the fund's Section 19a notices and year-end tax forms do.")
+
+
+def test_option_income_by_yield_alone(snap):
+    pk = snap["holdings"][2]["package"]["dividends"]
+    pk["trailing_yield"] = 12.0                       # inclusive cut-off, category Large Value
+    assert PI.ROC_UNKNOWN_NOTE in _inc_rows(PI.income(snap))["FXE1"]["notes"]
+    pk["trailing_yield"] = 11.99
+    assert PI.ROC_UNKNOWN_NOTE not in _inc_rows(PI.income(snap))["FXE1"]["notes"]
+
+
+def test_roc_status_unknown_without_recorded_roc(db):
+    snap = F.hand_snapshot(db)
+    snap["ledger"]["distributions"] = [d for d in snap["ledger"]["distributions"]
+                                       if d["dist_type"] != "return_of_capital"]
+    rows = _inc_rows(PI.income(snap))
+    assert rows["FXE1"]["roc_status"] == "unknown"
+
+
+def test_missing_dividends_block_uncovered(snap):
+    snap["holdings"][3]["package"]["dividends"] = None       # FXE2
+    i = PI.income(snap)
+    assert _inc_rows(i)["FXE2"]["forward_point"] is None
+    assert i["forward"]["coverage_pct"] == approx(69.4812)   # 100 − 30.5188
+    assert i["forward"]["point"] == 400.0
+    assert any(n.startswith("forward: partial") for n in i["notes"])
