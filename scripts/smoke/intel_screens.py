@@ -6,8 +6,11 @@ One process: a temp data folder (STOCKLENS_DATA_DIR, set before stocklens is
 imported), an audit hook that refuses any access to the project's real
 data/charts/reports folders or the real config dir, the §4 fixture ledger
 written into the temp folder, the injected FixtureFetch (no network) and
-as_of pinned to the fixture date. A uvicorn server on 127.0.0.1:8732 (never
-the 8730 service) serves the dashboard; Playwright checks each viewport:
+as_of pinned to the fixture date. A uvicorn server on a free 127.0.0.1 port
+(never the 8730 service; INTEL_SCREENS_PORT overrides) serves the dashboard.
+The run aborts unless THIS process's server reports started (a port held by
+another listener, e.g. an ssh forward, must never receive the requests).
+Playwright checks each viewport:
 
   * zero horizontal page overflow (scrollWidth <= viewport width),
   * phones: every intelligence panel in ONE column (same left edge, full
@@ -64,8 +67,17 @@ from stocklens.portfolio import PortfolioDB  # noqa: E402
 
 assert str(config.data_path("PORTFOLIO_DB")).startswith(str(tmp)), "data folder not isolated"
 
-PORT = 8732
+def _free_port() -> int:
+    import socket
+    with socket.socket() as s_:
+        s_.bind(("127.0.0.1", 0))
+        return s_.getsockname()[1]
+
+
+PORT = int(os.environ.get("INTEL_SCREENS_PORT") or _free_port())
+assert PORT != 8730, "never the live dashboard port"
 B = f"http://127.0.0.1:{PORT}"
+SERVER: dict = {}
 OUT = pathlib.Path(next((a for a in sys.argv[1:] if not a.startswith("--")),
                         "docs/reviews/v0.8-screens"))
 SHOTS = "--no-shots" not in sys.argv
@@ -92,18 +104,23 @@ def serve():
     PID.DefaultFetch = F.FixtureFetch         # no network: fixture data only
     PID.today_utc = lambda: F.AS_OF           # as_of pinned to the fixture date
     auth.set_password("intel-screens-pw-123")
-    uvicorn.run(create_app(), host="127.0.0.1", port=PORT, log_level="warning")
+    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=PORT, log_level="warning"))
+    SERVER["s"] = server
+    server.run()
 
 
 def main() -> int:
-    threading.Thread(target=serve, daemon=True).start()
-    import requests
-    for _ in range(60):
-        try:
-            requests.get(B + "/api/health", timeout=1)
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    for _ in range(120):                      # our own server must report started
+        if SERVER.get("s") is not None and SERVER["s"].started:
             break
-        except Exception:  # noqa: BLE001
-            time.sleep(0.5)
+        if not t.is_alive():
+            break
+        time.sleep(0.5)
+    if not (t.is_alive() and SERVER.get("s") is not None and SERVER["s"].started):
+        print(f"FAIL  server did not start on 127.0.0.1:{PORT} (port in use?) — no requests sent")
+        return 1
     from playwright.sync_api import sync_playwright
 
     if SHOTS:
