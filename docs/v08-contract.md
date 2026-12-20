@@ -190,6 +190,12 @@ Rules (frozen):
   `Unclassified`. Weights summing > 1.005 are rescaled to 1 + note.
 - Asset-class look-through (stock/bond/cash inside funds) is out of scope
   (§8).
+- *Amended 2026-12-20 (owner, A-2026-12-20-1):* `by_etf_category`
+  percentages are shares of **priced ETF value** (Σ ETF market value), not
+  of portfolio value, so they sum to 100% when all ETFs are priced (§6.1 A1).
+  Wherever shown, the field is labelled "% of ETF value" (text report,
+  source label). Every other §3.1 percentage stays a share of portfolio
+  value.
 
 ### §3.2 Concentration
 

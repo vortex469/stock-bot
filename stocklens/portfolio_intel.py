@@ -332,7 +332,7 @@ def allocation(snapshot) -> dict:
                "category": "company_package", "sector": "company_package",
                "sector_weightings": "company_package (yahoo:funds_data)",
                "top_holdings": "company_package (yahoo:funds_data)",
-               "by_etf_category": "calculated (share of priced ETF value)"}
+               "by_etf_category": "calculated (% of ETF value, priced ETFs)"}
     return _section(
         as_of, total_value=total_value, coverage_pct=coverage, by_holding=by_holding,
         by_asset_type={k: _pct(v, base) for k, v in by_type.items()},

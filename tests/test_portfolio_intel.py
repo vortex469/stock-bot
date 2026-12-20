@@ -609,3 +609,15 @@ def test_benchmark_truly_missing_is_an_error(snap):
     p = PI.performance(s)
     assert p["errors"] == ["benchmark SPY closes unavailable"]
     assert p["portfolio"] is None
+
+
+def test_etf_category_labelled_pct_of_etf_value(snap):        # amendment A-2026-12-20-1
+    from stocklens import portfolio_intel_text as T
+    a = PI.allocation(snap)
+    assert a["sources"]["by_etf_category"].startswith("calculated (% of ETF value")
+    etf_pct = a["by_asset_type"]["etf"]
+    for cat, pct in a["by_etf_category"].items():                # share of ETF value, not portfolio
+        assert pct > 0 and pct <= 100
+    assert sum(a["by_etf_category"].values()) == pytest.approx(100.0, abs=0.01) != etf_pct
+    text = T.render(PI.compose(snap, lookback="1y", generated_at_utc="2026-06-30T20:00:00Z"))
+    assert "By ETF category (% of ETF value)" in text

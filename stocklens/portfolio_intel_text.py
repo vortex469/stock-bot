@@ -50,7 +50,7 @@ def render(payload: dict) -> str:
                      f"{_money(r.get('market_value')):>14}  {r.get('quote_type') or DASH:<7} "
                      f"{r.get('category') or ''}".rstrip())
         for key, label in (("by_asset_type", "By asset type"),
-                           ("by_etf_category", "By ETF category (share of ETF value)"),
+                           ("by_etf_category", "By ETF category (% of ETF value)"),
                            ("by_sector_direct", "Sectors (direct)"),
                            ("by_sector_lookthrough", "Sectors (look-through)")):
             d = a.get(key) or {}

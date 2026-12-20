@@ -104,15 +104,16 @@ Suite at phase-4 end: 1035 passed, 42 deselected.
 5. Uncovered DIVIDEND cash (a DIVIDEND transaction with no distribution
    row) counts as `ordinary`, as the ledger replay counts it in dividends.
 
-6. §3.1 `by_etf_category`: **PROPOSED AMENDMENT, awaiting owner
-   approval. Not settled.** See "Proposed amendment A-2026-12-20-1" below.
+6. §3.1 `by_etf_category`: **approved by the owner 2026-12-20** as
+   amendment A-2026-12-20-1, now in the contract (§3.1). Labelled "% of ETF
+   value".
 
-## Proposed amendment A-2026-12-20-1 (owner decision pending)
+## Amendment A-2026-12-20-1 — APPROVED 2026-12-20 (owner)
 
-**Status: proposed 2026-12-20, NOT approved.** The implementation landed
-first (`093f868`), which the frozen contract does not allow ("amended
-**before** the implementation lands"). Until the owner decides, this is an
-open deviation. If rejected, `093f868` is reverted and A1 is restated.
+**Status: approved by the owner 2026-12-20 and added to the contract
+(§3.1, dated).** History: the implementation landed first (`093f868`), before
+any amendment; it was an open deviation until this approval. Labels changed
+to "% of ETF value" (text report, source label) on approval.
 
 - **What the contract says.** §3.1 shape: `"by_etf_category": {category:
   pct}, # ETFs only`. The only percentage rule in §3.1 is `weight_pct =
@@ -139,6 +140,6 @@ open deviation. If rejected, `093f868` is reverted and A1 is restated.
 
 ## Open questions
 
-1. Amendment A-2026-12-20-1 above: approve or reject (owner).
+1. ~~Amendment A-2026-12-20-1~~: approved 2026-12-20.
 2. Gate 2 pre-existing failure (v0.5 SEC split restatement, see Next):
    fix in v0.8 as a scoped v0.5 bug fix, or defer and record (owner).
