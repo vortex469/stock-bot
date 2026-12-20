@@ -14,19 +14,25 @@ live 0.5.0 dashboard). Tests: `STOCKLENS_NODE=~/.hermes/tools/node-26.15.1-linux
 | 2 `portfolio_intel_data.py` + `portfolio.py` read-only helpers | done |
 | 3 API routes + CLI (§5.1, §5.2) | done |
 | 4 `#/intel` page (desktop, 412×915, 390×844, 915×412; More sheet) | done |
-| 5 Hermes SKILL.md read-only section (diff to owner first) | diff shown, awaiting owner approval |
+| 5 Hermes SKILL.md read-only section (diff to owner first) | done |
 | 6 Acceptance (§6.1 fixture, §6.2 live read-only copy, screenshots) | — |
 | 7 Independent review + fixes | — |
 
 ## Next
 
-Phase 5: proposed SKILL.md diff shown to the owner on 2026-12-20 (command-map
-row, "Portfolio intelligence (v0.8) — read-only" workflow after the existing
-owner-only paragraph, which is unchanged; v0.8 API line). Added lines: 0
-banned-phrase hits. On approval: apply it, then add the D5 skill-text test
-(reads the live SKILL.md, skips if absent: banned scan of the intel section,
-owner-only paragraph byte-identical, `intel-config --set` listed as
-do-not-run). Then phase 6.
+Phase 6: acceptance — §6.1 criteria on the fixture (map every A/C/I/P/R/Q/D
+row to a passing test; fill gaps), live read-only copy script
+(scripts/acceptance_v08_live.py: backup-API copy to a temp dir, read-only,
+PASS/FAIL lines only, real file mtime + SHA-256 unchanged), network tests,
+screenshots via scripts/smoke/intel_screens.py docs/reviews/v0.8-screens.
+
+Phase 5 notes: owner approved 2026-12-20 with changes — repo is the source of
+truth: docs/hermes/SKILL.md + scripts/install-hermes-skill.sh
+(HERMES_SKILL_PATH at the top; `--check` read-only mode). Live file backed up
+(SKILL.md.bak-20261220T033224Z next to it) and installed. D5 =
+tests/test_hermes_skill.py; the live comparison runs `--check` in a subprocess
+because the conftest guard forbids opening ~/.hermes in-process. Suite:
+1043 passed.
 
 Phase 4 notes: view block in app.js between "INTEL VIEW START/END"
 (tests/test_intel_view.py extracts it). D4 checks + screenshots:
