@@ -35,6 +35,18 @@ Gates now: offline 1062 passed; network 42/42; verify PASS; fixture 31/31.
 Preview: v0.8-wip on 127.0.0.1 with a fresh copy of the real data folder
 (launcher in the session scratchpad, not in the repo).
 
+Owner browser review 2026-12-20 (amendment A-2026-12-20-2, dbdb94c), one
+commit per item: 1 nested funds labelled "fund" in look-through, own group,
+excluded from largest stock (41735e2); 2 risk window limited_by + note
+(fd27df8); 3 yield-on-cost coverage_pct + excluded (07f15cd); 4 ttm_market
+counts_from + note (97b8b5c); 5 display: "—" for empty ranges, 0% bar rows
+hidden, wrapped bar labels with tooltip, wrapped Notes columns (98693d9).
+Tests: tests/test_portfolio_intel_browser.py + view tests in
+tests/test_intel_view.py. Gates after: offline 1080 passed; network 42/42;
+verify PASS 38/38; smoke 25/25 live (cold 32.2 s, warm 1.7 s), 23/23
+offline; live 26/26; fixture 31/31; D4 4/4, screenshots retaken (with
+--panels). Not pushed.
+
 Phase 7 notes: the independent reviewer read only the contract, the diff
 and the tests. Findings V1 (split basis), V2 (same-flows oversell) and V3
 (opening balance after as_of, P5) were fixed in 0f21f65 with
