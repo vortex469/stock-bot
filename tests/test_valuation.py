@@ -643,3 +643,20 @@ def test_historical_prices_not_dividend_adjusted(monkeypatch):
     monkeypatch.setattr(V._data, "fetch_history", fake)
     V._fetch_history("AAPL", 5)
     assert seen == {"tf": "1mo", "period": "5y", "auto_adjust": False}
+
+
+def test_ttm_fcf_never_spans_a_missing_quarter():
+    # review R8: FCF 900 (oldest), 100, None, 100, 100 -> no TTM (was 1200
+    # from four quarters across 15 months)
+    q = _recent_quarter_ends(5)
+    vals = [900.0, 100.0, None, 100.0, 100.0]
+    cashflow = _po({d.isoformat(): {"Free Cash Flow": v, "Operating Cash Flow": 1.0}
+                    for d, v in zip(q, vals)})
+    bundle = {"info": dict(INFO_FULL), "estimates": {}, "statements": {"cashflow": cashflow}}
+    m = V.multiples("TEST", fetch=_fetch(bundle))
+    assert m["fcf_yield"] != pytest.approx(1200.0 / INFO_FULL["marketCap"])
+    assert m["sources"]["fcf_yield"] != "yahoo:statements+yahoo:info"   # not the gapped sum
+    d = V.dcf("TEST", fetch=_fetch(bundle))
+    # the gapped statement sum is not used; the documented info fallback is
+    assert d["assumptions_used"]["base_fcf"] != pytest.approx(1200.0)
+    assert d["assumptions_used"]["base_fcf"] == pytest.approx(INFO_FULL["freeCashflow"])

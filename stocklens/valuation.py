@@ -440,11 +440,22 @@ def _ttm_flow(rows, row_candidates, as_of: date, n_quarters: int = 4):
     row = _find_row(rows, row_candidates)
     if row is None:
         return None, [], f"row {'/'.join(row_candidates)} unavailable"
-    periods = _eligible_periods(rows, row, as_of)[:n_quarters]
-    if len(periods) < n_quarters:
-        return None, periods, f"fewer than {n_quarters} eligible periods ({len(periods)})"
+    # The latest n period ends in the FRAME (not just where this row has a
+    # value): a missing middle quarter must void the TTM, never pull in an
+    # older one (review R8; same rule as financial_statements' TTM).
+    ends = sorted({d for cells in rows.values() if isinstance(cells, dict)
+                   for d in cells if d <= as_of}, reverse=True)[:n_quarters]
+    if len(ends) < n_quarters:
+        return None, ends, f"fewer than {n_quarters} eligible periods ({len(ends)})"
     cells = rows[row]
-    return math.fsum(cells[d] for d in periods), periods, None
+    missing = [d for d in ends if cells.get(d) is None]
+    if missing:
+        return None, ends, (f"{row} missing for {', '.join(str(d) for d in missing)}; "
+                            f"no TTM across a gap")
+    asc = sorted(ends)
+    if not all(75 <= (b - a).days <= 105 for a, b in zip(asc, asc[1:])):
+        return None, ends, "latest quarters are not consecutive; no TTM"
+    return math.fsum(cells[d] for d in ends), ends, None
 
 
 def _latest_balance(rows, row_candidates, as_of: date):
