@@ -3,6 +3,54 @@
 All notable changes to StockLens. Versions before 0.5.0 are recorded in
 their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 
+## [0.8.1] — 2026-12-20
+
+Import fixes found while replacing the opening-balance import with the full
+Schwab transaction history. Schema v3 (one added column; applied
+automatically by the first non-preview open).
+
+### Added
+- **DRIP income mapping**: Schwab Transactions "Reinvest Dividend" is
+  dividend income (cash from Amount, per-share from shares held that day).
+  Its Reinvest Shares row stays the BUY, so the cash is counted once as
+  income and once as cost basis. A Reinvest Dividend repeating another
+  dividend row of the same symbol, date and cash is skipped.
+- **Dividends paid after a sale**: a cash dividend paid when no shares are
+  held, at most 31 days after a full sale, is recorded on the last day held
+  (per-share from the most shares held that day; ex_date that day, pay date
+  kept; note "paid after sale; entitled on ex-date"). Older ones stay an
+  error, never guessed.
+- **`portfolio import --replaces BATCH`** (`run_import(replaces=...)`): undo
+  an earlier batch and import, in one SQLite transaction, as one batch. A
+  single `undo-import` of the new batch removes its rows and restores the
+  replaced rows with their original ids; the replaced batch is live again.
+  Refused with nothing written for an unknown/undone batch or an import
+  that adds nothing. Dry run previews both halves.
+- **Schema v3**: `import_batches.replaces_batch` (`PRAGMA user_version = 3`),
+  added by an idempotent `ALTER TABLE`; transactions and distributions are
+  not altered.
+
+### Fixed
+- `portfolio import --dry-run` and the dashboard's import preview no longer
+  apply pending schema migrations to the real database: with a migration
+  pending they preview on a temporary migrated copy (the CLI says so in
+  `note`).
+- A closed position (0 shares) has market value 0 without a quote, so a
+  sold ticker that no longer quotes no longer blanks the Portfolio page's
+  market value and total P&L (matches Intelligence's dollar gain; found by
+  live acceptance F4 once the ledger held full history).
+
+### Known issues
+- Dry-run applied pending schema migrations in builds before this fix
+  (0.8.0 and the 0.8.1 work in progress): the owner's database reached v3
+  during the 0.8.1 dry run, after a verified backup. Fixed in 0.8.1 as
+  above: `--dry-run` now migrates only a temporary copy. Any other command
+  (including `portfolio list`/`positions` and the dashboard) still migrates
+  on open, by design.
+- A Reinvest Dividend's per-share amount counts the same-day reinvested
+  shares (the ledger's same-day rule), so it is slightly below the
+  declared rate; the cash recorded is exact.
+
 ## [0.8.0] — 2026-12-20
 
 Portfolio Intelligence: a descriptive, read-only view of the portfolio —

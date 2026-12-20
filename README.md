@@ -88,6 +88,8 @@ $VENV -m stocklens portfolio import --file export.csv --opening-date 2026-12-19 
 $VENV -m stocklens portfolio import --file export.csv --opening-date 2026-12-19
 $VENV -m stocklens portfolio imports                           # import batches
 $VENV -m stocklens portfolio undo-import --batch-id 1a2b3c4d5e6f
+$VENV -m stocklens portfolio import --file history.csv --replaces 1a2b3c4d5e6f --dry-run
+                                       # undo a batch + import, as ONE batch
 ```
 
 Imports detect the format: StockLens CSV
@@ -96,12 +98,19 @@ Imports detect the format: StockLens CSV
 the `--opening-date` you choose; cash, money-market, totals and option rows
 skipped, symbols already held skipped) or a Schwab **Transactions** export
 (Buy, Sell, Reinvest Shares, Qualified / Non-Qualified / Cash Dividend,
-Return Of Capital; anything else is listed as unmapped, never guessed). Each
+Reinvest Dividend, Return Of Capital; anything else is listed as unmapped,
+never guessed). A cash dividend paid after a full sale (within 31 days) is
+recorded on the last day held, with that day's shares and the note "paid
+after sale; entitled on ex-date". `--replaces BATCH` undoes an earlier batch
+and imports in one transaction; one `undo-import` of the new batch removes
+its rows and restores the replaced ones. A dry run never migrates the real
+database (it previews on a temporary copy when a migration is pending). Each
 import is one audited batch that can be undone as a whole. The account name
 and number in a Schwab export are never stored.
 
 Every edit/delete keeps the previous row in the `transaction_audit` table
-(schema v2, `PRAGMA user_version = 2`; v2 added import batches) and can be undone once. A change that
+(schema v3, `PRAGMA user_version = 3`; v2 added import batches, v3 the
+`replaces_batch` link) and can be undone once. A change that
 would leave a later SELL selling more than is held is refused and nothing is
 written. Deleting a DIVIDEND transaction also removes its distribution record
 (both restored by undo); a dividend's date and note are its only editable
