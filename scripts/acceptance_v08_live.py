@@ -298,6 +298,7 @@ def run(copy: pathlib.Path, before) -> int:
     def i2():
         lo = (inc.get("ttm_recorded") or {}).get("window", {}).get("from")
         series = db.share_series(lo, p["as_of"]) if lo else {}
+        txs_all = PI._ledger(snap)[0]
         ok = True
         for h in snap.get("holdings") or []:
             r = rows.get(h["symbol"]) or {}
@@ -306,9 +307,11 @@ def run(copy: pathlib.Path, before) -> int:
             ds = [x for x in ((h.get("package") or {}).get("dividends") or {}).get("distributions") or []
                   if isinstance(x, dict) and x.get("ex_date") and lo < x["ex_date"] <= p["as_of"]
                   and num(x.get("amount"))]
-            expect = sum(x["amount"] * (series.get(h["symbol"]) or {}).get(x["ex_date"], 0.0) for x in ds)
+            # provider amounts are split-adjusted: ledger shares × later split ratios
+            expect = sum(x["amount"] * (series.get(h["symbol"]) or {}).get(x["ex_date"], 0.0)
+                         * PI.split_factor(txs_all, h["symbol"], x["ex_date"]) for x in ds)
             ok = ok and close(r["ttm_market"], expect, 0.011)
-        return ok, "TTM market recomputed from ledger shares on each ex-date"
+        return ok, "TTM market recomputed from ledger shares (split-adjusted basis) on each ex-date"
 
     def i3():
         ok = True

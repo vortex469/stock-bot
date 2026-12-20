@@ -146,6 +146,25 @@ def shares_on(txs, sym, on_date) -> float:
     return PortfolioDB._replay_rows(t, [])["shares"] if t else 0.0
 
 
+def split_factor(txs, sym, on_date) -> float:
+    """Product of the ledger SPLIT ratios of ``sym`` dated after ``on_date``.
+    Provider closes and distributions are split-adjusted (yahoo history,
+    auto_adjust=False still adjusts for splits); ledger shares before a split
+    are not. ledger shares × this factor = shares on the provider's basis
+    (review V1). ``txs`` is already cut at as_of (P5)."""
+    f = 1.0
+    for t in txs:
+        if (t["symbol"] == sym and t["tx_type"] == "SPLIT" and t["date"] > on_date
+                and float(t["quantity"] or 0.0) > 0):
+            f *= float(t["quantity"])
+    return f
+
+
+def adjusted_shares_on(txs, sym, on_date) -> float:
+    """shares_on() on the provider's split-adjusted basis (see split_factor)."""
+    return shares_on(txs, sym, on_date) * split_factor(txs, sym, on_date)
+
+
 def thresholds_from(config) -> tuple[dict, list]:
     """Validated thresholds (§3.2): 0 < pct <= 100, 0 < hhi <= 1. Any invalid
     or unknown entry -> the defaults for the whole set + a note."""
@@ -607,7 +626,7 @@ def income(snapshot) -> dict:
             hn.append(ROC_UNKNOWN_NOTE)
             any_roc_unknown_note = True
         # ttm market: each ex-date in the window × shares held that day
-        mkt = sum(x["amount"] * shares_on(txs, sym, x["ex_date"]) for x in ds
+        mkt = sum(x["amount"] * adjusted_shares_on(txs, sym, x["ex_date"]) for x in ds
                   if lo < x["ex_date"] <= as_of)
         row["ttm_market"] = _r(mkt, 2)
         if mv is not None:
@@ -706,9 +725,13 @@ def opening_balance(snapshot, txs) -> tuple[bool, str | None]:
     ob = snapshot.get("opening_balance") or {}
     dates = sorted(t["date"] for t in txs
                    if t["tx_type"] == "BUY" and (t.get("note") or "") == OPENING_NOTE)
-    present = bool(ob.get("present")) or bool(dates)
-    when = ob.get("date") or (dates[0] if dates else None)
-    return present, when
+    as_of = snapshot.get("as_of") or "9999-12-31"
+    cands = [d for d in [ob.get("date") if ob.get("present") else None] + dates[:1]
+             if d and d <= as_of]
+    # present only with a date on or before as_of: the frozen text needs a
+    # date, and rows after as_of change nothing (P5, review V3)
+    when = min(cands) if cands else None
+    return when is not None, when
 
 
 def opening_balance_limitation(when) -> str:
@@ -797,7 +820,19 @@ def performance(snapshot, start=None) -> dict:
 
     # trades on a non-trading day settle on the next calendar day in `cal`
     pending = list(trades)
-    shares = {s: 0.0 for s in syms}
+    shares = {s: 0.0 for s in syms}             # ledger basis
+    splits = {s: sorted((t["date"], float(t["quantity"])) for t in trades
+                        if t["symbol"] == s and t["tx_type"] == "SPLIT"
+                        and float(t["quantity"] or 0.0) > 0) for s in syms}
+
+    def adj(s, day):
+        """ledger shares of s on `day` on the provider's split-adjusted basis
+        (closes/distributions are adjusted for splits after `day`; review V1)."""
+        f = 1.0
+        for sd, ratio in splits[s]:
+            if sd > day:
+                f *= ratio
+        return shares[s] * f
     last_px: dict = {}
     stale: dict = {}
 
@@ -839,11 +874,11 @@ def performance(snapshot, start=None) -> dict:
                 if s not in last_px or stale.get(s, 0) > MAX_CARRY_DAYS:
                     gap = s
                     break
-                v += shares[s] * last_px[s]
+                v += adj(s, d) * last_px[s]
         if gap:
             cut = (d, gap)
             break
-        dd = sum(dist[s].get(d, 0.0) * shares[s] for s in syms)
+        dd = sum(dist[s].get(d, 0.0) * adj(s, d) for s in syms)
         f = sum(flows)
         px = spy[d]
         if i == 0:
@@ -857,10 +892,14 @@ def performance(snapshot, start=None) -> dict:
             dist_received += dd
             blevel *= (px + spy_d.get(d, 0.0)) / spy[cal[i - 1]]
             if f:
-                sf_n += f / px
-                sf_net += f
-                if sf_n < 0:
+                if f < 0 and -f / px > sf_n:
+                    # the sale exceeds the replayed SPY position: close it and
+                    # count only the dollars it held (review V2), no short
+                    sf_net -= sf_n * px
                     sf_n, sf_note = 0.0, True
+                else:
+                    sf_n += f / px
+                    sf_net += f
             sf_cash += spy_d.get(d, 0.0) * sf_n
         days.append(d)
         pidx.append(_r(100.0 * level, 4))

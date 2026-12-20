@@ -824,11 +824,19 @@ class PortfolioDB:
             row = conn.execute(
                 "SELECT MIN(date) AS d, COUNT(*) AS n FROM transactions "
                 "WHERE tx_type='BUY' AND note=? AND date<=?", (OPENING_NOTE, cutoff)).fetchone()
-            batches = conn.execute(
-                "SELECT COUNT(*) FROM import_batches WHERE format='schwab_positions' "
-                "AND undone_at IS NULL").fetchone()[0]
-        return {"present": bool(row["n"]) or bool(batches), "date": row["d"],
-                "batches": int(batches)}
+            # a batch counts only through its transactions dated <= as_of (P5,
+            # review V3): one imported entirely after as_of is not in the ledger
+            brow = conn.execute(
+                "SELECT COUNT(DISTINCT b.batch_id) AS n, MIN(t.date) AS d "
+                "FROM import_batches b "
+                "JOIN transaction_audit a ON a.batch_id = b.batch_id AND a.action = 'INSERT' "
+                "JOIN transactions t ON t.id = a.tx_id "
+                "WHERE b.format = 'schwab_positions' AND b.undone_at IS NULL "
+                "AND t.date <= ?", (cutoff,)).fetchone()
+        dates = [d for d in (row["d"], brow["d"]) if d]
+        batches = int(brow["n"] or 0)
+        return {"present": bool(row["n"]) or bool(batches),
+                "date": min(dates) if dates else None, "batches": batches}
 
     # ------------------------------------------------------------------ #
     # list / edit / delete / undo (every change audited, all-or-nothing)
