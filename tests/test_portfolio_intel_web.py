@@ -160,3 +160,15 @@ def test_verify_offline_includes_intelligence_check(capsys):
     checks = out["checks"] if isinstance(out, dict) else out
     c = next(x for x in checks if x["check"].startswith("portfolio intelligence composition"))
     assert c["ok"] is True, c
+
+
+def test_cache_ages_list_only_held_symbols_whatever_sections(client, ledger, monkeypatch):
+    # review K6: without allocation the route listed every cached symbol
+    monkeypatch.setattr(PID, "package_cache_age_seconds",
+                        lambda: {"FXA": 60, "FXE1": 90, "GONE": 600})
+    monkeypatch.setattr(PID, "today_utc", lambda: F.AS_OF)
+    _login(client)
+    for q in ("?sections=income", "?sections=allocation", ""):
+        ages = client.get("/api/portfolio/intelligence" + q).json()["package_cache_age_seconds"]
+        assert "GONE" not in ages and set(ages) <= {"FXA", "FXB", "FXE1", "FXE2"}, q
+        assert ages.get("FXA") == 60

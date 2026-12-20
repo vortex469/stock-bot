@@ -607,10 +607,12 @@ def create_app() -> FastAPI:
             payload = PI.portfolio_intelligence(sections=secs, lookback=lookback, start=start)
         except ValueError as exc:
             return _err(str(exc), status=422)
-        held = {r.get("symbol") for r in (payload.get("allocation") or {}).get("by_holding", [])}
+        # held symbols from the ledger as of the payload date, whichever
+        # sections were requested (review K6: never list unheld symbols)
+        held = set(PortfolioDB().holdings_on(payload["as_of"]))
         ages = PID.package_cache_age_seconds()
         payload["package_cache_age_seconds"] = {s: a for s, a in sorted(ages.items())
-                                                if not held or s in held}
+                                                if s in held}
         return _json(payload)
 
     @app.get("/api/portfolio/intelligence/config")
