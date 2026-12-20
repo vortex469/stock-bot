@@ -745,8 +745,14 @@ def create_app() -> FastAPI:
             return _json({**head, "needs_opening_date": True, "rows": [],
                           "added": 0, "skipped": 0, "errors": 0})
         try:
-            res = PortfolioDB().run_import(planned["ops"], commit=commit, fmt=planned["format"],
-                                           source="web", expect_digest=digest)
+            if commit:
+                res = PortfolioDB().run_import(planned["ops"], commit=True,
+                                               fmt=planned["format"], source="web",
+                                               expect_digest=digest)
+            else:   # a preview never migrates the real file
+                with PortfolioDB.for_preview() as (db, _):
+                    res = db.run_import(planned["ops"], commit=False, fmt=planned["format"],
+                                        source="web")
         except LedgerConflict as exc:
             return _err(str(exc), status=409)
         return _json({**head, "needs_opening_date": False, "ok": True, **res})

@@ -237,7 +237,15 @@ def _portfolio_intel(db, args) -> int:
 def cmd_portfolio(args) -> int:
     from .portfolio import PortfolioDB
 
-    db = PortfolioDB(args.db)
+    if args.portfolio_cmd == "import" and args.dry_run:
+        # a dry run never migrates the real file: with a migration pending it
+        # previews on a temporary migrated copy
+        with PortfolioDB.for_preview(args.db) as (db, migrated_copy):
+            return _cmd_portfolio(args, db, migrated_copy)
+    return _cmd_portfolio(args, PortfolioDB(args.db), False)
+
+
+def _cmd_portfolio(args, db, migrated_copy: bool) -> int:
     if args.portfolio_cmd in ("intel", "intel-config"):
         return _portfolio_intel(db, args)
     if args.portfolio_cmd == "add":
@@ -300,12 +308,21 @@ def cmd_portfolio(args) -> int:
                   "error": "a Schwab Positions export needs --opening-date YYYY-MM-DD "
                            f"(the export is as of {planned['as_of'] or 'unknown'})"})
             return 2
-        res = db.run_import(planned["ops"], commit=not args.dry_run, fmt=planned["format"],
-                            source="cli")
+        from .portfolio import LedgerConflict, TransactionNotFound
+        try:
+            res = db.run_import(planned["ops"], commit=not args.dry_run, fmt=planned["format"],
+                                source="cli", replaces=args.replaces)
+        except (TransactionNotFound, LedgerConflict, ValueError) as exc:
+            _out({"ok": False, "error": str(exc)})
+            return 1
         _out({"ok": res["added"] > 0, "dry_run": bool(args.dry_run),
               "format": planned["format_label"], "batch_id": res["batch_id"],
+              "replaces": res["replaces"], "replaced_removed": res["replaced_removed"],
               "added": res["added"], "skipped": res["skipped"], "errors": res["errors"],
-              "unmapped": planned["unmapped"], "rows": res["rows"]})
+              "unmapped": planned["unmapped"], "rows": res["rows"],
+              **({"note": "a schema migration is pending: this preview ran on a temporary "
+                          "migrated copy; the real database was not changed"}
+                 if migrated_copy else {})})
         return 0 if res["added"] > 0 or args.dry_run else 1
     if args.portfolio_cmd == "imports":
         _out({"batches": db.import_batches(limit=args.limit or 20)})
@@ -1192,6 +1209,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", dest="dry_run", action="store_true",
                     help="'import': show what would be added/skipped; write nothing")
     sp.add_argument("--batch-id", dest="batch_id", default=None, help="import batch for 'undo-import'")
+    sp.add_argument("--replaces", default=None, metavar="BATCH_ID",
+                    help="'import': undo this earlier batch and import, as one batch "
+                         "(one 'undo-import' of the new batch reverses both)")
     sp.add_argument("--id", type=int, default=None, help="transaction id for edit / delete / history")
     sp.add_argument("--audit-id", dest="audit_id", type=int, default=None, help="audit entry for undo")
     sp.add_argument("--yes", action="store_true", help="confirm 'delete'")
