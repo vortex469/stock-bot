@@ -3,13 +3,77 @@
 All notable changes to StockLens. Versions before 0.5.0 are recorded in
 their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 
-## [0.8.0] — unreleased
+## [0.8.0] — 2026-12-20
 
-Portfolio Intelligence. Contract: `docs/v08-contract.md` (frozen, with dated
-amendments). Acceptance: `docs/reviews/v0.8-acceptance.md`; independent
-review and its resolution: `docs/reviews/v0.8-review.md`.
+Portfolio Intelligence: a descriptive, read-only view of the portfolio —
+figures with as-of dates, sources and limitations; no trade suggestions.
+Contract: `docs/v08-contract.md` (frozen 2026-12-20, amendments
+A-2026-12-20-1, -2 and -3). Acceptance: `docs/reviews/v0.8-acceptance.md`;
+independent review and its resolution: `docs/reviews/v0.8-review.md`;
+screenshots: `docs/reviews/v0.8-screens/`.
+
+### Added
+- **Portfolio Intelligence** (`stocklens/portfolio_intel.py`, pure; I/O only
+  in `portfolio_intel_data.py`), six sections:
+  - *Allocation* — by holding, asset type, ETF category, sector (direct and
+    look-through); look-through stock exposure via disclosed fund holdings,
+    always marked as a lower bound.
+  - *Concentration* — largest position, top 3, HHI, effective holdings,
+    look-through HHI / largest stock / largest sector, factual flags against
+    owner-set thresholds (`intel-config`).
+  - *Income* — TTM recorded (ledger) vs TTM from market data, forward
+    estimate with a range for variable payers, yield on cost, ex-date
+    calendar (provider-stated dates only), return-of-capital status.
+  - *Performance* — time-weighted return vs SPY, same-flows SPY comparison,
+    dollar gain as on the Portfolio page, opening-balance limitation.
+  - *Risk (current mix)* — volatility, beta vs SPY, max drawdown with
+    recovery, worst month/quarter, correlation matrix.
+  - *Quality* — value-weighted score by methodology, distress list.
+- **Snapshot builder** with a per-holding fetch budget (one quote, one
+  company package — cached 15 minutes — one history per symbol + SPY).
+- **API** `GET /api/portfolio/intelligence` (+ threshold config GET/PUT),
+  **CLI** `stocklens portfolio intel [--json]` and `intel-config`,
+  `stocklens verify --offline` fixture check.
+- **Dashboard** `#/intel` ("Intelligence"): every tile shows its as-of and
+  source on hover/tap; missing values render "—" with a note, never 0;
+  phone layout (single column, two tiles per row, collapsible correlation).
+- **Hermes skill**: read-only intelligence section (no trades, no
+  `intel-config --set`); repo copy `docs/hermes/SKILL.md` with
+  `scripts/install-hermes-skill.sh [--check]`.
+- `etf_extras.top_holdings[]` carries `symbol`; read-only portfolio helpers
+  (`holdings_on`, `share_series`, `income_events`, `opening_balance_info`).
+- Acceptance runners: `scripts/acceptance_v08_fixture.py` (§6.1, one line per
+  criterion, `--d4` Playwright checks) and `scripts/acceptance_v08_live.py`
+  (§6.2, backup-API read-only copy of the ledger; prints PASS/FAIL only;
+  verifies the real file's SHA-256 and mtime are unchanged);
+  `scripts/smoke/intel_smoke.py` and `intel_screens.py`.
+
+### Changed
+- *A-2026-12-20-1:* ETF-category percentages are shares of ETF value
+  (labelled "% of ETF value"); every other allocation figure stays a share
+  of portfolio value.
+- *A-2026-12-20-2 (owner browser review):* funds held inside a fund (e.g.
+  YieldMax ETFs inside YMAX) are listed as funds — "nested fund, not looked
+  through" — in their own group, and never count as the largest look-through
+  stock; the risk window names the holding whose history shortens it; yield
+  on cost states its cost-basis coverage and the excluded holdings; TTM from
+  market data says only ex-dates on/after the opening-balance date count;
+  "Fund value beyond disclosed holdings: X% of portfolio"; 0% bar rows
+  hidden, bar labels wrap (full text in a tooltip), Notes columns wrap.
+- *A-2026-12-20-3:* no note or text line renders the word "None"; the
+  overdue note reads "no distribution in market data for more than 1.5
+  payment intervals (possible data lag or pause)"; a range whose low equals
+  its high shows one value; an empty range shows a single "—".
 
 ### Fixed
+- Review V1–V3: stock splits on the provider's split-adjusted basis;
+  same-flows when a sale exceeds the replayed SPY position; an opening
+  balance after `as_of` is ignored (P5).
+- A performance window with fewer than 2 SPY trading days keeps
+  `dollar_gain` and no longer reports a false "benchmark unavailable"; a
+  window cut on day one reports its real end.
+- Review K6: `--start` default wording; package cache ages listed for held
+  symbols only.
 - **SEC share-count history older than the split history (v0.5 bug, fixed
   in v0.8).** Splits come from the 10-year monthly price bars, but SEC's
   share series reaches further back. A point filed before that window could
@@ -18,7 +82,12 @@ review and its resolution: `docs/reviews/v0.8-review.md`.
   points filed before the split history's first date are now dropped with
   a note; no extra provider call.
 
-## [0.5.0] — unreleased
+### Known issues
+- Phone: in the Income panel's return-of-capital table the Note column
+  wraps but is still wider than the screen; the table scrolls sideways
+  to read it.
+
+## [0.5.0] — 2026-12-20
 
 Fundamental research, portfolio editing and import, and a phone-ready
 dashboard. Contract: `docs/v05-contract.md` (frozen, with dated
