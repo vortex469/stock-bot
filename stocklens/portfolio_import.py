@@ -23,9 +23,14 @@ Schwab Positions  "Symbol, Description, Qty (Quantity), Price, ..., Cost Basis,
 Schwab Transactions  "Date, Action, Symbol, Description, Quantity, Price,
                 Fees & Comm, Amount". Mapped: Buy, Sell, Reinvest Shares (BUY),
                 Qualified Dividend, Non-Qualified Div(idend), Cash Dividend
-                (dividend), Return Of Capital (return_of_capital). Dividends
-                carry the cash received; per-share is derived from shares held
-                on that date. Anything else is listed as unmapped, never
+                (dividend), Return Of Capital (return_of_capital), Reinvest Dividend
+                (dividend: the income side of a DRIP; its Reinvest Shares row
+                is the BUY, so the cash is counted once as income and once
+                as cost, never twice as income). Dividends carry the cash
+                received; per-share is derived from shares held on that date.
+                A Reinvest Dividend that repeats another dividend row of the
+                same symbol, date and cash in the file is skipped (one payout,
+                one income row). Anything else is listed as unmapped, never
                 guessed.
 """
 from __future__ import annotations
@@ -69,6 +74,7 @@ _SCHWAB_ACTIONS = {
     "non-qualified dividend": ("dividend_cash", "dividend", "Schwab non-qualified dividend"),
     "cash dividend": ("dividend_cash", "dividend", "Schwab cash dividend"),
     "return of capital": ("dividend_cash", "return_of_capital", "Schwab return of capital"),
+    "reinvest dividend": ("dividend_cash", "dividend", "Schwab reinvest dividend"),
 }
 # order within one date: trades, then income. Same rule as the ledger replay
 # (same-day transactions before distributions), so a dividend's derived
@@ -329,7 +335,30 @@ def _plan_transactions(header, body) -> tuple[list, list]:
                 op.update(tx_type="DIVIDEND", dist_type=typ, cash=cash,
                           reason="per-share = cash / shares held that day")
         ops.append(op)
+    _dedupe_reinvest_dividends(ops)
     ops.sort(key=lambda o: (o.get("date") or "9999",
                             _DAY_ORDER.get(o.get("kind") if o.get("kind") == "dividend_cash"
                                            else o.get("tx_type"), 3), o["line"]))
     return ops, list(unmapped.values())
+
+
+def _dedupe_reinvest_dividends(ops: list) -> None:
+    """A Reinvest Dividend is the same payout as a dividend row listed for
+    the same symbol, date and cash (some exports list both): skip it so the
+    income is counted once. Pairs it with its Reinvest Shares BUY in the note
+    when one exists on that symbol and date."""
+    income = [o for o in ops if o.get("kind") == "dividend_cash" and not o.get("skip")]
+    for o in income:
+        if o["source_action"].strip().lower() != "reinvest dividend":
+            continue
+        dup = next((x for x in income if x is not o and not x.get("skip")
+                    and x["source_action"].strip().lower() != "reinvest dividend"
+                    and x["symbol"] == o["symbol"] and x["date"] == o["date"]
+                    and abs(x["cash"] - o["cash"]) < 1e-6), None)
+        if dup is not None:
+            o["skip"] = (f"same payout as the {dup['source_action']} row on line {dup['line']} "
+                         "(counted once)")
+            continue
+        if any(x.get("source_action", "").strip().lower() == "reinvest shares"
+               and x["symbol"] == o["symbol"] and x["date"] == o["date"] for x in ops):
+            o["note"] = "Schwab reinvest dividend (reinvested, see Reinvest Shares)"
