@@ -419,7 +419,8 @@ def test_carry_forward_within_five_days(snap):
 # ----------------------------------------------------------------- §3.5 --- #
 def test_risk_hand_values_1y(snap):                           # R1
     k = PI.risk(snap, lookback="1y")
-    assert k["window"] == {"start": "2025-06-30", "end": "2026-06-30", "days": 262}
+    assert k["window"] == {"start": "2025-06-30", "end": "2026-06-30", "days": 262,
+                           "lookback_start": "2025-06-30", "limited_by": []}
     # weights 3,960 / 8,900 / 6,000 over 18,860 (FXB excluded, renormalized)
     assert k["weights"] == {"FXA": approx(0.209968, abs_=1e-6), "FXE1": approx(0.471898, abs_=1e-6),
                             "FXE2": approx(0.318134, abs_=1e-6)}

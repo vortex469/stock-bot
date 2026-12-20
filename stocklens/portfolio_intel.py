@@ -1134,9 +1134,18 @@ def risk(snapshot, lookback="3y") -> dict:
 
     if not months:
         notes.append("no complete calendar month inside the risk window")
+    # A-2026-12-20-2 item 2: name the holding(s) whose history starts the window late
+    firsts = {s: min(series[s]) for s in incl}
+    latest = max(firsts.values())
+    limited_by = sorted(s for s, f in firsts.items() if f == latest) \
+        if latest > min(spy) else []
+    if limited_by:
+        notes.append(f"window starts {dates[0]}: limited by {', '.join(limited_by)} history "
+                     f"(lookback {lookback} starts {lo})")
     return _section(
         as_of, lookback=lookback,
-        window={"start": dates[0], "end": dates[-1], "days": len(dates)},
+        window={"start": dates[0], "end": dates[-1], "days": len(dates),
+                "lookback_start": lo, "limited_by": limited_by},
         weights=weights, excluded=excluded,
         volatility_annual_pct=_r(vol * 100.0), beta_vs_spy=_r(beta, 4),
         max_drawdown={"pct": _r(mdd * 100.0), "peak": mdd_peak if mdd < 0 else None,

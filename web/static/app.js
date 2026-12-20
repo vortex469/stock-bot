@@ -5746,7 +5746,8 @@ function intelRisk(k) {
     el('summary', {}, 'Correlation matrix (' + syms.length + ' holdings, ≥ ' + (cr.min_overlap || 60) + ' overlapping days)'),
     table(['', ...syms], syms.map((s, i) => [el('b', {}, s), ...((cr.matrix || [])[i] || []).map(intelCorrCell)]))) : null;
   return intelPanel('Risk', k,
-    el('div', { class: 'co-note' }, 'Lookback ' + (k.lookback || '—') + ' · window ' + (w.start || '—') + ' → ' + (w.end || '—')),
+    el('div', { class: 'co-note', dataset: { role: 'risk-window' } }, 'Lookback ' + (k.lookback || '—') + ' · window ' + (w.start || '—') + ' → ' + (w.end || '—')
+      + ((w.limited_by || []).length ? ' · window starts ' + w.start + ': limited by ' + w.limited_by.join(', ') + ' history' : '')),
     el('div', { class: 'grid grid-4' },
       intelTile('Volatility (annual)', intelPct(k.volatility_annual_pct), null, k, 'returns'),
       intelTile('Beta vs SPY', k.beta_vs_spy == null ? null : fmtNum(k.beta_vs_spy, 2), null, k, 'benchmark'),

@@ -216,3 +216,14 @@ console.log(JSON.stringify({ tables: tablesIn(lt), groups, t: text(lt) }));
                               "4.58%", "FXE2 4.58%", "nested fund, not looked through"]]
     assert out["groups"] == ["Nested funds (not looked through)"]
     assert "Fund value beyond disclosed holdings:" in out["t"] and "% of portfolio" in out["t"]
+
+
+@needs_node
+def test_risk_window_states_its_limiting_holding(tmp_path):
+    p = payload_for(tmp_path)
+    p["risk"]["window"].update(start="2024-01-17", limited_by=["YMAX"])
+    out = run_view(tmp_path, p, PAINT + r"""
+const w = all(host, (n) => n.dataset && n.dataset.role === 'risk-window').map(text);
+console.log(JSON.stringify({ w }));
+""")
+    assert out["w"] and out["w"][0].endswith("window starts 2024-01-17: limited by YMAX history")

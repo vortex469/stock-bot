@@ -86,3 +86,37 @@ def test_text_report_groups_nested_funds_separately():
     assert "TSLY" not in stock_block and "AAA" in stock_block
     assert "TSLY" in txt[funds_at:]
     assert "Fund value beyond disclosed holdings:" in txt and "% of portfolio" in txt
+
+
+# ------------------------------------------------------------------ item 2 --- #
+def _risk_snapshot(young_from):
+    from fixtures import portfolio_v08 as F
+
+    days = F.bdays("2025-01-01", AS_OF)
+
+    def walk(k, start=None):
+        return {d: 100.0 * (1.0 + 0.001 * ((i * k) % 7 - 3)) ** (i % 5)
+                for i, d in enumerate(days) if start is None or d >= start}
+
+    hist = {"SPY": {"adj_close": walk(1)}, "AAA": {"adj_close": walk(2)},
+            "YNG": {"adj_close": walk(3, young_from)}}
+    return {"as_of": AS_OF, "benchmark": "SPY", "histories": hist,
+            "holdings": [_eq("AAA", 5000.0), _eq("YNG", 5000.0)],
+            "ledger": {"transactions": [], "distributions": []}}
+
+
+def test_risk_window_names_the_holding_that_shortens_it():
+    k = PI.risk(_risk_snapshot("2025-09-15"), "1y")
+    w = k["window"]
+    assert w["lookback_start"] == "2025-06-30"
+    assert w["start"] == "2025-09-15" and w["limited_by"] == ["YNG"]
+    assert "window starts 2025-09-15: limited by YNG history (lookback 1y starts 2025-06-30)" \
+        in k["notes"]
+    txt = PT.render({"as_of": AS_OF, "holdings_count": 2, "risk": k})
+    assert "limited by YNG history" in txt
+
+
+def test_risk_window_not_limited_has_no_note():
+    k = PI.risk(_risk_snapshot(None), "1y")
+    assert k["window"]["limited_by"] == []
+    assert not any("limited by" in n for n in k["notes"])

@@ -152,7 +152,9 @@ def render(payload: dict) -> str:
         w = k.get("window") or {}
         dd = k.get("max_drawdown") or {}
         L.append(f"  Window: {w.get('start', DASH)} → {w.get('end', DASH)} "
-                 f"({w.get('days', DASH)} days)")
+                 f"({w.get('days', DASH)} days)"
+                 + (f" · limited by {', '.join(w['limited_by'])} history"
+                    if w.get("limited_by") else ""))
         L.append(f"  Volatility {_pct(k.get('volatility_annual_pct'))}/yr · beta vs SPY "
                  f"{_num(k.get('beta_vs_spy'), 2)} · max drawdown {_pct(dd.get('pct'))} "
                  f"({dd.get('peak') or DASH} → {dd.get('trough') or DASH}; recovered "
