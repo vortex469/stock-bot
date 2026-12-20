@@ -5534,9 +5534,11 @@ function intelWrapLabel(s, n) {
   return out.length ? out : [''];
 }
 
-/* "low – high", or a single "—" when neither bound is known. */
+/* "low – high"; one value when low == high; a single "—" when neither bound is known. */
 function intelRange(lo, hi) {
-  return lo == null && hi == null ? '—' : fmtUsd(lo) + ' – ' + fmtUsd(hi);
+  if (lo == null && hi == null) return '—';
+  if (lo != null && hi != null && fmtUsd(lo) === fmtUsd(hi)) return fmtUsd(lo);
+  return fmtUsd(lo) + ' – ' + fmtUsd(hi);
 }
 
 /* Horizontal bars (inline SVG, no Plotly). rows: [[label, pct|null]].

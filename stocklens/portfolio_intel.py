@@ -36,6 +36,8 @@ LOWER_BOUND_NOTE = (
 OPENING_BALANCE_NOTE_PREFIX = "Performance starts on the opening-balance date"
 OPENING_NOTE = "Schwab opening balance"
 
+OVERDUE_REASON = ("no distribution in market data for more than 1.5 payment intervals "
+                  "(possible data lag or pause)")
 ROC_UNKNOWN_NOTE = (
     "Return-of-capital share unknown: market data does not classify these "
     "distributions; the fund's Section 19a notices and year-end tax forms do.")
@@ -268,7 +270,7 @@ def allocation(snapshot) -> dict:
         coverage = _pct(priced_total, est) if est else None
         notes.append(
             "partial: no price for " + ", ".join(h["symbol"] for h in unpriced)
-            + "; total_value is None and weights cover priced holdings only "
+            + "; total value is not shown and weights cover priced holdings only "
             "(coverage_pct values unpriced holdings at cost basis)")
     base = priced_total or None
 
@@ -311,8 +313,10 @@ def allocation(snapshot) -> dict:
             raw = (_pkg(h).get("profile") or {}).get("sector")
             lab = sectors.canonical(raw)
             if lab is None:
-                notes.append(f"{h['symbol']}: sector {raw!r} unknown; "
-                             f"{sectors.UNCLASSIFIED}")
+                notes.append(f"{h['symbol']}: "
+                             + ("no sector in the company profile" if raw is None
+                                else f"sector {raw!r} unknown")
+                             + f"; {sectors.UNCLASSIFIED}")
                 lab = sectors.UNCLASSIFIED
             direct[lab] = direct.get(lab, 0.0) + v
             look[lab] = look.get(lab, 0.0) + v
@@ -470,7 +474,7 @@ def concentration(snapshot, alloc=None) -> dict:
                         notes=notes + ["No holdings in the portfolio"])
     if alloc.get("total_value") is None:
         return _section(as_of, **empty, sources=sources, notes=notes + [
-            "concentration needs a price for every holding; figures are None "
+            "concentration needs a price for every holding; figures are not shown "
             "(see allocation partial note)"])
     rows = [r for r in alloc["by_holding"] if r["market_value"] is not None]
     total = sum(r["market_value"] for r in rows)
@@ -627,7 +631,7 @@ def income(snapshot) -> dict:
         block = _divs(h)
         if block is None:
             hn.append("distribution data unavailable (company package dividends block "
-                      "missing); income fields None")
+                      "missing); income figures not available")
             for lst in (exc_fwd, exc_mkt):
                 lst.append({"symbol": sym, "reason": "distribution data unavailable"})
             by_holding.append(row)
@@ -638,7 +642,7 @@ def income(snapshot) -> dict:
                      and isinstance(x.get("amount"), (int, float))),
                     key=lambda x: x["ex_date"])
         if not ds:
-            hn.append("no distributions in market data (non-payer); income fields None")
+            hn.append("no distributions in market data (non-payer); no income figures")
             if mv is not None:
                 cov_fwd += mv
                 cov_mkt += mv
@@ -675,14 +679,15 @@ def income(snapshot) -> dict:
             hn.append("distribution variability undetermined in market data; treated as stable")
         row["variable"] = variable is True
         if ppy is None:
-            hn.append(f"forward income: payment frequency {freq or 'undetermined'}; None")
+            hn.append(f"forward income: payment frequency {freq or 'undetermined'}; "
+                      "not estimated")
             exc_fwd.append({"symbol": sym,
                             "reason": f"payment frequency {freq or 'undetermined'}"})
         elif (date.fromisoformat(as_of) - date.fromisoformat(ds[-1]["ex_date"])).days \
                 > 1.5 * INTERVAL_DAYS[freq]:
-            hn.append(f"forward income: last distribution {ds[-1]['ex_date']} is older than "
-                      f"1.5 {freq} payment intervals (payment overdue/suspended); None")
-            exc_fwd.append({"symbol": sym, "reason": "payment overdue/suspended"})
+            hn.append(f"forward income: {OVERDUE_REASON} (last ex-date {ds[-1]['ex_date']}, "
+                      f"{freq}); not estimated")
+            exc_fwd.append({"symbol": sym, "reason": OVERDUE_REASON})
         else:
             pt = ds[-1]["amount"] * ppy * shares
             if variable is True:
@@ -817,7 +822,7 @@ def dollar_gain(snapshot) -> tuple[float | None, list]:
             else:
                 mv += r["shares"] * p
     if missing:
-        return None, [f"dollar_gain: no price for {', '.join(missing)}; None"]
+        return None, [f"dollar_gain: no price for {', '.join(missing)}; not calculated"]
     return mv + realized + income_ - invested, []
 
 
@@ -865,11 +870,11 @@ def performance(snapshot, start=None) -> dict:
     if not spy:
         errors.append(f"benchmark {bench} closes unavailable")
         return _section(as_of, **empty, sources=sources, errors=errors,
-                        notes=notes + ["performance needs the benchmark trading calendar; None"])
+                        notes=notes + ["performance needs the benchmark trading calendar; not calculated"])
     if len(cal) < 2:
         return too_short(len(cal), [
             f"window {win_start} → {as_of} has fewer than 2 {bench} trading days; "
-            "returns, distributions received and comparisons None"])
+            "returns, distributions received and comparisons not calculated"])
     syms = sorted({t["symbol"] for t in trades})
     closes = {s: _series(snapshot, s, "close", as_of) for s in syms}
     dist = {s: _series(snapshot, s, "distributions", as_of) for s in syms}
@@ -967,7 +972,7 @@ def performance(snapshot, start=None) -> dict:
                      f"{MAX_CARRY_DAYS} trading days")
     if len(days) < 2:
         return too_short(len(days), ["window has fewer than 2 trading days; returns, "
-                                     "distributions received and comparisons None"],
+                                     "distributions received and comparisons not calculated"],
                          end=days[-1] if days else None)
     end = days[-1]
     span = (date.fromisoformat(end) - date.fromisoformat(days[0])).days
@@ -989,7 +994,7 @@ def performance(snapshot, start=None) -> dict:
     comparable = trading_days >= MIN_COMPARE_DAYS
     if not comparable:
         notes.append("window too short to compare (fewer than "
-                     f"{MIN_COMPARE_DAYS} trading days); comparisons None")
+                     f"{MIN_COMPARE_DAYS} trading days); comparisons not calculated")
     notes.append("distributions: market-data ex-date amounts × shares held that day; "
                  "cash, not reinvested unless the ledger records the purchase")
     return _section(
@@ -1131,7 +1136,7 @@ def risk(snapshot, lookback="3y") -> dict:
                                       correlation=corr),
                         sources=sources, errors=errors,
                         notes=notes + [f"risk window has fewer than {MIN_RISK_DAYS} common "
-                                       "trading days; metrics None"])
+                                       "trading days; metrics not calculated"])
     tw = sum(incl.values())
     rets = {s: _returns_on(series[s], dates) for s in incl}
     mix = [math.fsum(incl[s] / tw * rets[s][i] for s in incl) for i in range(len(dates) - 1)]
@@ -1313,7 +1318,7 @@ def compose(snapshot, sections=None, lookback="3y", start=None,
         except Exception as exc:  # noqa: BLE001 — one section never fails the payload
             sec = None
             errors.append(f"{name}: {type(exc).__name__}: {exc}")
-            notes.append(f"{name}: section could not be computed; None")
+            notes.append(f"{name}: section could not be computed")
         out[name] = sec
         if isinstance(sec, dict):
             errors.extend(f"{name}: {e}" for e in sec.get("errors") or [])
@@ -1325,7 +1330,7 @@ def compose(snapshot, sections=None, lookback="3y", start=None,
     unpriced = [h["symbol"] for h in holdings if h.get("market_value") is None]
     if unpriced:
         limitations.append(f"No price for {len(unpriced)} holding(s): value-weighted figures "
-                           "are partial (with coverage) or None.")
+                           "are partial (with coverage) or not shown.")
     if any(h.get("quote_type") == "etf" for h in holdings):
         limitations.append(LOWER_BOUND_NOTE)
     out.update(limitations=limitations, errors=errors, notes=notes)

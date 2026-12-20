@@ -157,7 +157,7 @@ def test_yield_on_cost_states_coverage_and_exclusions():
     assert y["excluded"]["forward"] == [
         {"symbol": "IRR", "reason": "payment frequency irregular"},
         {"symbol": "NOD", "reason": "distribution data unavailable"},
-        {"symbol": "OLD", "reason": "payment overdue/suspended"},
+        {"symbol": "OLD", "reason": PI.OVERDUE_REASON},
         {"symbol": "UNP", "reason": "no price"}]
     # TTM market: every priced payer counts (PAY, OLD, IRR = 1,600 of 2,000)
     assert y["coverage_pct"]["ttm_market"] == 80.0
@@ -200,3 +200,69 @@ def test_ttm_market_no_counts_from_when_opening_is_before_the_window():
     assert i["ttm_market"]["counts_from"] is None
     assert i["ttm_market"]["total"] == 40.0
     assert not any("on/after the opening-balance date" in n for n in i["notes"])
+
+
+# ------------------------------------------------- release fixes (A-…-3) --- #
+def test_overdue_wording():
+    assert PI.OVERDUE_REASON == ("no distribution in market data for more than 1.5 payment "
+                                 "intervals (possible data lag or pause)")
+    i = PI.income(_income_snapshot())
+    old = next(r for r in i["by_holding"] if r["symbol"] == "OLD")
+    assert ("forward income: no distribution in market data for more than 1.5 payment "
+            "intervals (possible data lag or pause) (last ex-date 2026-01-15, monthly); "
+            "not estimated") in old["notes"]
+    assert not any("overdue" in n or "suspended" in n for n in old["notes"])
+
+
+def test_forward_range_text_equal_bounds_is_one_value():
+    assert PT._range(400.0, 400.0) == "$400.00"
+    assert PT._range(None, None) == PT.DASH
+    assert PT._range(100.0, 400.0) == "$100.00 – $400.00"
+
+
+def _strings(x, path="$"):
+    """Every text value in a payload, except provider error messages."""
+    if isinstance(x, str):
+        yield path, x
+    elif isinstance(x, dict):
+        for k, v in x.items():
+            if k != "errors":
+                yield from _strings(v, f"{path}.{k}")
+    elif isinstance(x, list):
+        for n, v in enumerate(x):
+            yield from _strings(v, f"{path}[{n}]")
+
+
+def test_never_render_none_into_text(tmp_path):
+    import re
+
+    from fixtures import portfolio_v08 as F
+
+    db = F.build(tmp_path)
+    runs = [F.FixtureFetch(),
+            F.FixtureFetch(missing_quotes={"FXB"}),
+            F.FixtureFetch(missing_quotes=set(F.SYMBOLS)),
+            "no packages"]
+    hits = []
+    for fetch in runs:
+        if fetch == "no packages":
+            snap = F.hand_snapshot(db)
+            for h in snap["holdings"]:
+                h["package"] = None
+        else:
+            snap = F.hand_snapshot(db, fetch=fetch)
+        out = PI.compose(snap, lookback="1y")
+        out["holdings_count"] = len(snap["holdings"])
+        for path, s in _strings(out):
+            if re.search(r"\bNone\b", s):
+                hits.append((path, s))
+        for line in PT.render(out).splitlines():
+            if re.search(r"\bNone\b", line):
+                hits.append(("text", line))
+    # empty-history / too-short paths
+    snap = F.hand_snapshot(db)
+    snap["histories"] = {}
+    for path, s in _strings(PI.compose(snap, lookback="1y")):
+        if re.search(r"\bNone\b", s):
+            hits.append((path, s))
+    assert hits == []

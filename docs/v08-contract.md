@@ -292,6 +292,12 @@ Rules (frozen):
   12% inclusive) the note reads: *"Return-of-capital share unknown: market
   data does not classify these distributions; the fund's Section 19a
   notices and year-end tax forms do."*
+- *Amended 2026-12-20 (owner, pre-release, A-2026-12-20-3):* the overdue
+  note and the yield-on-cost exclusion reason read "no distribution in market
+  data for more than 1.5 payment intervals (possible data lag or pause)"
+  (was "payment overdue/suspended"). No note, reason, limitation or text
+  report line renders the word None (say "not estimated", "not calculated",
+  "not shown"); a range whose low equals its high shows one value.
 - *Amended 2026-12-20 (owner browser review, A-2026-12-20-2, items 3–4):*
   `yield_on_cost_pct` adds `"coverage_pct": {"forward", "ttm_market"}`
   (share of priced holdings' cost basis included) and

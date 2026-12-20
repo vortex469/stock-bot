@@ -234,7 +234,8 @@ def test_yield_on_cost_tile_shows_coverage_and_exclusions(tmp_path):
     p = payload_for(tmp_path)
     p["income"]["yield_on_cost_pct"].update(
         coverage_pct={"forward": 62.5, "ttm_market": 100.0},
-        excluded={"forward": [{"symbol": "YMAX", "reason": "payment overdue/suspended"}],
+        excluded={"forward": [{"symbol": "YMAX", "reason": "no distribution in market data for more "
+                                              "than 1.5 payment intervals (possible data lag or pause)"}],
                   "ttm_market": []})
     out = run_view(tmp_path, p, PAINT + r"""
 const t = all(host, hasCls('stat')).find((x) => text(x.children[0]) === 'Yield on cost');
@@ -242,7 +243,8 @@ console.log(JSON.stringify({ sub: text(t.children[2]) }));
 """)
     assert "coverage 62.50% of cost" not in out["sub"]           # one decimal, like other coverage
     assert "coverage 62.5% of cost" in out["sub"]
-    assert "excluded: YMAX (payment overdue/suspended)" in out["sub"]
+    assert ("excluded: YMAX (no distribution in market data for more than 1.5 payment "
+            "intervals (possible data lag or pause))") in out["sub"]
 
 
 @needs_node
@@ -310,3 +312,20 @@ console.log(JSON.stringify({ wraps }));
     assert any("variable payer" in w for w in out["wraps"])
     css = (STATIC / "style.css").read_text()
     assert re.search(r"\.intel-wrap \{[^}]*white-space: normal", css)
+
+
+@needs_node
+def test_range_with_equal_bounds_shows_one_value(tmp_path):
+    p = payload_for(tmp_path)
+    for r in p["income"]["by_holding"]:
+        if r["symbol"] == "FXE2":
+            r.update(variable=True, forward_low=5200.0, forward_high=5200.0)
+    p["income"]["forward"].update(low=5600.0, high=5600.0)
+    out = run_view(tmp_path, p, PAINT + TABLES + r"""
+const inc = tablesIn(panel('income')).find((t) => t.head.includes('Range'));
+const i = inc.head.indexOf('Range');
+const fw = all(host, hasCls('stat')).find((x) => text(x.children[0]) === 'Forward estimate');
+console.log(JSON.stringify({ r: inc.rows.map((row) => [row[0], row[i]]), fw: text(fw.children[2]) }));
+""")
+    assert dict(out["r"])["FXE2"] == "$5,200.00"
+    assert out["fw"].startswith("range $5,600.00 · coverage")

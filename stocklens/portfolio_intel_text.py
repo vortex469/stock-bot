@@ -22,6 +22,15 @@ def _num(x, nd=4) -> str:
     return DASH if x is None else f"{x:.{nd}f}"
 
 
+def _range(lo, hi) -> str:
+    """"low – high"; one value when they are equal; one dash when both are unknown."""
+    if lo is None and hi is None:
+        return DASH
+    if lo is not None and hi is not None and round(lo, 2) == round(hi, 2):
+        return _money(lo)
+    return f"{_money(lo)} – {_money(hi)}"
+
+
 def _head(title, sec) -> list:
     src = ", ".join(sorted({str(v) for v in (sec.get("sources") or {}).values()}))
     return ["", f"{title}  (as of {sec.get('as_of') or DASH})", f"  sources: {src or DASH}"]
@@ -110,8 +119,9 @@ def render(payload: dict) -> str:
                  + (f"; only ex-dates on/after the opening date {tm['counts_from']} count"
                     if tm.get("counts_from") else "") + ")")
         fw = i.get("forward") or {}
-        L.append(f"  Forward estimate: {_money(fw.get('point'))} (range {_money(fw.get('low'))}"
-                 f" – {_money(fw.get('high'))}; coverage {_pct(fw.get('coverage_pct'), 1)})")
+        L.append(f"  Forward estimate: {_money(fw.get('point'))} (range "
+                 f"{_range(fw.get('low'), fw.get('high'))}; "
+                 f"coverage {_pct(fw.get('coverage_pct'), 1)})")
         y = i.get("yield_on_cost_pct") or {}
         yc = y.get("coverage_pct") or {}
         L.append(f"  Yield on cost: forward {_pct(y.get('forward'))} "

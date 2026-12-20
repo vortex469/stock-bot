@@ -251,7 +251,7 @@ def test_forward_overdue_is_none(snap):
     rows = _inc_rows(PI.income(snap))
     # last FXE1 ex 2025-12-19: 193 days > 1.5 × 91.3 -> overdue
     assert rows["FXE1"]["forward_point"] is None
-    assert any("overdue/suspended" in n for n in rows["FXE1"]["notes"])
+    assert any(PI.OVERDUE_REASON in n for n in rows["FXE1"]["notes"])
     assert PI.income(snap)["forward"]["coverage_pct"] == approx(54.7304)   # 100 − 45.2696
 
 
