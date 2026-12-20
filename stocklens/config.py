@@ -2,7 +2,7 @@
 
 Credentials are NEVER stored in source code. Resolution order:
 1. Environment variable STOCKLENS_FINNHUB_KEY (or FINNHUB_API_KEY)
-2. ~/.config/stock-analyst/credentials.json  ({"finnhub_api_key": "***"}, chmod 600)
+2. ~/.config/stock-analyst/credentials.json  ({"finnhub_api_key": "YOUR_FINNHUB_API_KEY"}, chmod 600)
 """
 from __future__ import annotations
 
@@ -13,9 +13,11 @@ from pathlib import Path
 
 # --- locations -------------------------------------------------------------
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_DIR / "data"
-CHART_DIR = PROJECT_DIR / "charts"
-REPORT_DIR = PROJECT_DIR / "reports"
+# Set these in the environment BEFORE importing stocklens to run against
+# another folder (smoke runs, tests, a second instance).
+DATA_DIR = Path(os.environ.get("STOCKLENS_DATA_DIR") or PROJECT_DIR / "data")
+CHART_DIR = Path(os.environ.get("STOCKLENS_CHART_DIR") or PROJECT_DIR / "charts")
+REPORT_DIR = Path(os.environ.get("STOCKLENS_REPORT_DIR") or PROJECT_DIR / "reports")
 PORTFOLIO_DB = DATA_DIR / "portfolio.db"
 ALERTS_DB = DATA_DIR / "alerts.db"
 CREDENTIALS_FILE = Path(
@@ -119,6 +121,23 @@ DASHBOARD_TRUSTED_PROXIES = tuple(
 )
 
 MONITOR_CONFIG_FILE = DATA_DIR / "monitor.json"
+
+# Files that live in the data folder. They used to be fixed at import time,
+# so redirecting DATA_DIR alone left them on the real files (the v0.5 smoke
+# run wrote to the real portfolio.db). Read them through data_path().
+_DERIVED = {"PORTFOLIO_DB": "portfolio.db", "ALERTS_DB": "alerts.db",
+            "MONITOR_CONFIG_FILE": "monitor.json"}
+_DERIVED_DEFAULTS = {k: globals()[k] for k in _DERIVED}
+
+
+def data_path(attr: str) -> Path:
+    """Current path of a data-folder file: an explicit override of
+    ``config.<attr>`` wins; otherwise it follows ``config.DATA_DIR`` as it is
+    NOW (resolved at call time, not at import)."""
+    current = globals()[attr]
+    if Path(current) != Path(_DERIVED_DEFAULTS[attr]):
+        return Path(current)
+    return Path(DATA_DIR) / _DERIVED[attr]
 
 # Staleness classification thresholds (seconds since fetch). Documented in
 # docs/data-sources.md; the dashboard labels every quote with one of these.

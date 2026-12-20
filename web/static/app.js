@@ -55,10 +55,33 @@ function fmtCompact(v) {
   const n = Number(v);
   if (!isFinite(n)) return String(v);
   const a = Math.abs(n);
+  if (a >= 1e12) return (n / 1e12).toFixed(2) + 'T';
   if (a >= 1e9) return (n / 1e9).toFixed(2) + 'B';
   if (a >= 1e6) return (n / 1e6).toFixed(2) + 'M';
   if (a >= 1e3) return (n / 1e3).toFixed(1) + 'K';
   return fmtNum(n, 0);
+}
+/* Dollar amount with the sign ahead of the "$": -0.05 -> "−$0.05". */
+function fmtUsd(v, d = 2) {
+  if (v == null || !isFinite(Number(v))) return '—';
+  const n = Number(v);
+  return (n < 0 ? '−$' : '$') + fmtNum(Math.abs(n), d);
+}
+/* Signed dollar amount for P&L: 2240.05 -> "+$2,240.05", -5 -> "−$5.00". */
+function fmtUsdSigned(v, d = 2) {
+  if (v == null || !isFinite(Number(v))) return '—';
+  return (Number(v) > 0 ? '+' : '') + fmtUsd(v, d);
+}
+/* Compact dollar amount: 90665024 -> "$90.7M", -135352000 -> "−$135.4M". */
+function fmtUsdCompact(v) {
+  if (v == null || !isFinite(Number(v))) return '—';
+  const n = Number(v);
+  const a = Math.abs(n);
+  const body = a >= 1e12 ? (a / 1e12).toFixed(2) + 'T'
+    : a >= 1e9 ? (a / 1e9).toFixed(2) + 'B'
+    : a >= 1e6 ? (a / 1e6).toFixed(1) + 'M'
+      : a >= 1e3 ? (a / 1e3).toFixed(1) + 'K' : fmtNum(a, 2);
+  return (n < 0 ? '−$' : '$') + body;
 }
 function clsPnl(v) {
   const n = Number(v);
@@ -96,6 +119,15 @@ function toast(msg, kind = 'info', ms = 4200) {
   const t = el('div', { class: 'toast ' + kind }, String(msg));
   $('#toasts').appendChild(t);
   setTimeout(() => t.remove(), ms);
+}
+
+/* Toast with one action button (e.g. Undo); stays 10 s. */
+function toastAction(msg, kind, label, fn) {
+  const btn = el('button', { class: 'btn btn-sm toast-action', type: 'button' }, label);
+  const t = el('div', { class: 'toast ' + kind }, el('span', {}, String(msg)), btn);
+  btn.addEventListener('click', () => { t.remove(); fn(); });
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), 10000);
 }
 
 function spinner(label = 'Loading…') {
@@ -150,7 +182,7 @@ function emptyTable(msg) {
 function stat(label, value, sub, valueCls) {
   return el('div', { class: 'stat' },
     el('div', { class: 'label' }, label),
-    el('div', { class: 'value' + (valueCls ? ' ' + valueCls : '') }, value == null ? '—' : value),
+    el('div', { class: 'value' + (valueCls ? ' ' + valueCls : '') }, value == null || value === '' ? '—' : value),
     sub ? el('div', { class: 'sub' }, sub) : null);
 }
 
@@ -303,22 +335,38 @@ function initLogin() {
 
 /* ============================== Health =================================== */
 
-async function checkHealth() {
+/* Server status, shown in the sidebar (desktop) and as a labelled chip in
+   the header (mobile): green "Online" = the StockLens server answered;
+   red "Offline" = it did not (data on screen may be stale); grey
+   "Sign in" = the server is up but the session expired. */
+const HEALTH_STATES = {
+  ok: { cls: 'ok', short: 'Online', help: 'Server online: the StockLens server is answering.' },
+  bad: { cls: 'bad', short: 'Offline', help: 'Server offline: the StockLens server is not answering; figures on screen may be stale.' },
+  auth: { cls: '', short: 'Sign in', help: 'Server online, but you need to sign in again.' },
+};
+
+function setHealth(state, detail) {
+  const st = HEALTH_STATES[state];
   const dot = $('#health-dot');
-  const dotM = $('#health-dot-m');
   const txt = $('#health-text');
-  const txtM = $('#health-text-m');
+  if (dot) dot.className = 'health-dot ' + st.cls;
+  if (txt) txt.textContent = state === 'ok' ? detail : st.short.toLowerCase();
+  const chip = $('#health-chip-m');
+  if (chip) {
+    chip.className = 'health-chip ' + st.cls;
+    chip.title = st.help + (detail ? ' (' + detail + ')' : '');
+    chip.setAttribute('aria-label', st.help);
+    const t = chip.querySelector('.health-chip-text');
+    if (t) t.textContent = st.short;
+  }
+}
+
+async function checkHealth() {
   try {
     const h = await api('/health');
-    const label = 'v' + (h.version || '?') + (h.time_utc ? ' · ' + fmtUtc(h.time_utc) : '');
-    dot.className = 'health-dot ok';
-    txt.textContent = label;
-    if (dotM) { dotM.className = 'health-dot ok'; txtM.textContent = 'v' + (h.version || '?'); }
+    setHealth('ok', 'v' + (h.version || '?') + (h.time_utc ? ' · ' + fmtUtc(h.time_utc) : ''));
   } catch (e) {
-    if (e.auth) { txt.textContent = 'sign in required'; return; }
-    dot.className = 'health-dot bad';
-    txt.textContent = 'offline';
-    if (dotM) { dotM.className = 'health-dot bad'; txtM.textContent = 'offline'; }
+    setHealth(e.auth ? 'auth' : 'bad', '');
   }
 }
 
@@ -337,48 +385,96 @@ const NAV = [
   ['options', '🎛️', 'Options'],
   ['fundamentals', '📑', 'Fundamentals'],
   ['sec', '📰', 'SEC & News'],
+  ['company', '🏢', 'Company'],
   ['alerts', '🔔', 'Alerts'],
   ['ai', '🤖', 'AI Analyst'],
 ];
 
+/* Mobile bottom bar: these four + "More" (a sheet with everything else).
+   The desktop sidebar keeps the full list. */
+const NAV_PRIMARY = ['market', 'chart', 'company', 'portfolio'];
+
+function navLink(id, ico, label, extraCls) {
+  return el('a', {
+    class: 'nav-item' + (extraCls ? ' ' + extraCls : ''), href: '#/' + id, dataset: { nav: id }, title: label,
+  }, el('span', { class: 'nav-ico' }, ico), el('span', { class: 'nav-label' }, label));
+}
+
+function closeMoreSheet() {
+  const sh = $('#more-sheet');
+  if (sh) sh.remove();
+  const btn = $('#nav-more');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function openMoreSheet() {
+  if ($('#more-sheet')) { closeMoreSheet(); return; }
+  const current = parseRoute().name;
+  const items = NAV.filter(([id]) => !NAV_PRIMARY.includes(id)).map(([id, ico, label]) => {
+    const a = navLink(id, ico, label, 'sheet-item' + (id === current ? ' active' : ''));
+    a.addEventListener('click', closeMoreSheet);
+    return a;
+  });
+  const sheet = el('div', { id: 'more-sheet', class: 'sheet-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'More sections' },
+    el('div', { class: 'sheet' },
+      el('div', { class: 'sheet-head' }, el('span', {}, 'More'),
+        el('button', { class: 'btn btn-sm', type: 'button', onclick: closeMoreSheet, 'aria-label': 'Close' }, '✕')),
+      el('nav', { class: 'sheet-grid' }, ...items)));
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) closeMoreSheet(); });
+  document.body.appendChild(sheet);
+  const btn = $('#nav-more');
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+}
+
 function buildNav() {
   for (const [id, ico, label] of NAV) {
-    const mk = (container, cls) => el('a', {
-      class: 'nav-item ' + (cls || ''), href: '#/' + id, dataset: { nav: id },
-      title: label,
-    }, el('span', { class: 'nav-ico' }, ico), el('span', {}, label));
-    $('#nav-desktop').appendChild(mk(null));
-    $('#nav-mobile').appendChild(mk(null));
+    $('#nav-desktop').appendChild(navLink(id, ico, label));
+    if (NAV_PRIMARY.includes(id)) $('#nav-mobile').appendChild(navLink(id, ico, label));
   }
-  // mobile health mirror in topbar
-  $('#topbar-meta').appendChild(
-    el('span', { id: 'health-dot-m', class: 'health-dot', title: 'Backend health' }),
-    el('span', { id: 'health-text-m' }, ''));
+  $('#nav-mobile').appendChild(el('button', {
+    id: 'nav-more', class: 'nav-item', type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
+    title: 'More sections', onclick: openMoreSheet,
+  }, el('span', { class: 'nav-ico' }, '☰'), el('span', { class: 'nav-label' }, 'More')));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMoreSheet(); });
+  // mobile: labelled server-status chip in the header (desktop: sidebar box)
+  $('#topbar-meta').appendChild(el('span', { id: 'health-chip-m', class: 'health-chip', role: 'status', title: 'Checking server…' },
+    el('span', { class: 'health-dot' }), el('span', { class: 'health-chip-text' }, '…')));
 }
 
 function setActiveNav(name) {
-  document.querySelectorAll('.nav-item').forEach((a) => {
-    const on = a.dataset.nav === name;
-    a.classList.toggle('active', on);
-    if (on && a.parentElement && a.parentElement.id === 'nav-mobile') {
-      const nav = a.parentElement;
-      nav.scrollTo({ left: a.offsetLeft - nav.clientWidth / 2 + a.offsetWidth / 2, behavior: 'smooth' });
-    }
+  document.querySelectorAll('#nav-desktop .nav-item, #nav-mobile .nav-item').forEach((a) => {
+    a.classList.toggle('active', a.dataset.nav === name);
   });
+  // "More" is highlighted while a section from its sheet is open
+  const more = $('#nav-more');
+  if (more) more.classList.toggle('active', !NAV_PRIMARY.includes(name) && NAV.some(([id]) => id === name));
+  closeMoreSheet();
 }
 
 function parseRoute() {
   const hraw = (location.hash || '').replace(/^#\/?/, '');
-  const parts = hraw.split('/').filter(Boolean);
+  const qpos = hraw.indexOf('?');
+  const pathPart = qpos < 0 ? hraw : hraw.slice(0, qpos);
+  const queryPart = qpos < 0 ? '' : hraw.slice(qpos + 1);
+  const parts = pathPart.split('/').filter(Boolean);
   const name = (parts[0] || 'market').toLowerCase();
-  return { name: VIEWS[name] ? name : 'market', param: parts[1] ? decodeURIComponent(parts[1]) : null };
+  const query = {};
+  if (queryPart) {
+    for (const kv of queryPart.split('&')) {
+      if (!kv) continue;
+      const eq = kv.indexOf('=');
+      const k = decodeURIComponent(eq < 0 ? kv : kv.slice(0, eq));
+      if (k) query[k] = eq < 0 ? '' : decodeURIComponent(kv.slice(eq + 1));
+    }
+  }
+  return { name: VIEWS[name] ? name : 'market', param: parts[1] ? decodeURIComponent(parts[1]) : null, query };
 }
 
-let currentRoute = { name: 'market', param: null };
+let currentRoute = { name: 'market', param: null, query: {} };
 
 async function renderRoute() {
-  const { name, param } = parseRoute();
-  currentRoute = { name, param };
+  const { name, param, query } = parseRoute();
+  currentRoute = { name, param, query };
   const view = VIEWS[name];
   $('#view-title').textContent = view.title;
   document.title = view.title + ' · StockLens';
@@ -387,7 +483,7 @@ async function renderRoute() {
   c.innerHTML = '';
   c.appendChild(spinner('Loading ' + view.title + '…'));
   try {
-    await view.render(c, param);
+    await view.render(c, param, query);
   } catch (e) {
     if (e.auth) {
       c.innerHTML = '';
@@ -717,7 +813,7 @@ VIEWS.chart = {
         const fig = await api('/chart/' + encodeURIComponent(state.symbol) + '?' + qs.toString());
         chartBox.innerHTML = '';
         if (!fig || !Array.isArray(fig.data)) throw new Error('Chart payload missing data[]');
-        window.Plotly.newPlot(chartBox, fig.data, fig.layout || {}, { responsive: true, displaylogo: false });
+        chartMount(chartBox, fig);
       } catch (e) {
         if (e.auth) { chartBox.innerHTML = ''; return; }
         chartBox.innerHTML = '';
@@ -729,6 +825,42 @@ VIEWS.chart = {
     await load();
   },
 };
+
+/* Plotly layout/config for the chart view.
+   - Narrow screens (< 640px): tighter margins and title (legend is already
+     horizontal below the plot, S/R labels in the right margin).
+   - Touch screens: the chart starts STATIC so a swipe always scrolls the
+     page; "Pan / zoom chart" turns on pan + pinch-zoom until "Done". */
+function chartPlotArgs(fig, width, touch, interactive) {
+  const layout = Object.assign({}, fig.layout || {});
+  if (width < 640) {
+    layout.margin = Object.assign({}, layout.margin || {}, { l: 34, r: 86, t: 32 });
+    layout.title = Object.assign({}, layout.title || {}, { font: { size: 13 } });
+  }
+  layout.dragmode = touch ? (interactive ? 'pan' : false) : (layout.dragmode || 'zoom');
+  const config = { responsive: true, displaylogo: false,
+    staticPlot: touch && !interactive, scrollZoom: touch && interactive };
+  if (touch) config.displayModeBar = false;
+  return { layout, config };
+}
+
+function chartMount(box, fig) {
+  const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  const plot = el('div', { class: 'chart-plot' });
+  let interactive = false;
+  const toggle = el('button', { class: 'btn btn-sm chart-touch-toggle', type: 'button' });
+  const draw = () => {
+    const { layout, config } = chartPlotArgs(fig, box.clientWidth || window.innerWidth, touch, interactive);
+    if (window.Plotly.purge) window.Plotly.purge(plot);
+    window.Plotly.newPlot(plot, fig.data, layout, config);
+    plot.classList.toggle('chart-live', !touch || interactive);
+    toggle.textContent = interactive ? 'Done (scroll page)' : 'Pan / zoom chart';
+  };
+  toggle.addEventListener('click', () => { interactive = !interactive; draw(); });
+  if (touch) box.appendChild(el('div', { class: 'chart-touch-bar' }, toggle));
+  box.appendChild(plot);
+  draw();
+}
 
 /* ============================================================================
    VIEW: Technical Analysis (+ scenarios)
@@ -1691,8 +1823,15 @@ VIEWS.portfolio = {
     async function load() {
       host.innerHTML = '';
       host.appendChild(spinner('Loading portfolio…'));
-      let p;
-      try { p = await api('/portfolio'); }
+      let p, txs = [], audit = [], batches = [];
+      try {
+        [p, txs, audit, batches] = await Promise.all([
+          api('/portfolio'),
+          api('/portfolio/transactions').then((r) => r.transactions || []),
+          api('/portfolio/audit?limit=10').then((r) => r.audit || []),
+          api('/portfolio/import/batches').then((r) => (r.batches || []).slice(0, 5)),
+        ]);
+      }
       catch (e) {
         host.innerHTML = '';
         if (e.auth) { host.appendChild(el('div', { class: 'loading-box dim' }, 'Sign in to load portfolio.')); return; }
@@ -1704,13 +1843,14 @@ VIEWS.portfolio = {
       const t = p.totals || {};
       host.appendChild(el('div', { class: 'section-title' }, 'Totals'));
       host.appendChild(el('div', { class: 'grid grid-4' },
-        stat('Invested', fmtNum(t.invested)),
-        stat('Market value', fmtNum(t.market_value)),
-        stat('Unrealized P&L', fmtNum(t.unrealized_pnl), null, clsPnl(t.unrealized_pnl)),
-        stat('Realized P&L', fmtNum(t.realized_pnl), null, clsPnl(t.realized_pnl)),
-        stat('Dividends', fmtNum(t.dividends_total)),
-        stat('ROC returned', fmtNum(t.roc_total)),
-        stat('Total return', fmtNum(t.total_return), null, clsPnl(t.total_return)),
+        stat('Invested', fmtUsd(t.invested)),
+        stat('Market value', fmtUsd(t.market_value)),
+        stat('Unrealized P&L', fmtUsdSigned(t.unrealized_pnl), null, clsPnl(t.unrealized_pnl)),
+        stat('Realized P&L', fmtUsdSigned(t.realized_pnl), null, clsPnl(t.realized_pnl)),
+        stat('Dividends', fmtUsd(t.dividends_total)),
+        stat('ROC returned', fmtUsd(t.roc_total)),
+        /* total_pnl is dollars; total_return is the fraction (was shown here) */
+        stat('Total return', fmtUsdSigned(t.total_pnl), null, clsPnl(t.total_pnl)),
         stat('Total return %', t.total_return_pct == null ? '—' : fmtPct(t.total_return_pct), t.first_date ? 'since ' + fmtDate(t.first_date) : null, clsPnl(t.total_return_pct))));
       if (p.as_of_utc) host.appendChild(sourceLabel({ as_of_utc: p.as_of_utc }));
 
@@ -1728,16 +1868,21 @@ VIEWS.portfolio = {
             const x = pos[sym] || {};
             return [
               el('span', { class: 'sym', style: 'cursor:pointer', onclick: () => { location.hash = '#/analyze/' + encodeURIComponent(sym); } }, sym),
-              fmtNum(x.shares, 2), fmtNum(x.avg_cost), fmtNum(x.market_value),
-              el('span', { class: clsPnl(x.unrealized_pnl) }, fmtNum(x.unrealized_pnl)),
-              el('span', { class: clsPnl(x.total_pnl) }, fmtNum(x.total_pnl)),
+              fmtNum(x.shares, 2), fmtUsd(x.avg_cost), fmtUsd(x.market_value),
+              el('span', { class: clsPnl(x.unrealized_pnl) }, fmtUsdSigned(x.unrealized_pnl)),
+              el('span', { class: clsPnl(x.total_pnl) }, fmtUsdSigned(x.total_pnl)),
               el('span', { class: clsPnl(x.total_return_pct) }, x.total_return_pct == null ? '—' : fmtNum(x.total_return_pct) + '%'),
-              fmtNum(x.dividends_received),
+              fmtUsd(x.dividends_received),
               x.income_yield_pct == null ? '—' : fmtNum(x.income_yield_pct) + '%',
-              el('span', { class: clsPnl(x.realized_pnl) }, fmtNum(x.realized_pnl)),
+              el('span', { class: clsPnl(x.realized_pnl) }, fmtUsdSigned(x.realized_pnl)),
             ];
           })));
       }
+
+      /* transactions: newest first, inline edit, delete with confirm */
+      host.appendChild(el('div', { class: 'section-title' }, 'Transactions (' + txs.length + ')'));
+      host.appendChild(txTable(txs, load));
+      if (audit.length || batches.length) host.appendChild(auditList(audit, batches, load));
 
       /* add transaction */
       host.appendChild(el('div', { class: 'section-title' }, 'Add transaction'));
@@ -1797,42 +1942,240 @@ VIEWS.portfolio = {
           out));
     }
 
+    /* Undo one audited change, then reload positions/totals. */
+    async function undoChange(auditId, onDone) {
+      try {
+        await api('/portfolio/audit/' + auditId + '/undo', { method: 'POST' });
+        toast('Change undone', 'success');
+        onDone();
+      } catch (err) {
+        if (!err.auth) toast('Undo failed: ' + err.message, 'error');
+      }
+    }
+
+    function txSummary(t) {
+      const q = t.quantity != null ? fmtNum(t.quantity, 4).replace(/\.?0+$/, '') : '';
+      if (t.tx_type === 'DIVIDEND') return 'DIVIDEND ' + t.symbol + ' ' + fmtUsd(t.amount) + ' on ' + t.date;
+      if (t.tx_type === 'SPLIT') return 'SPLIT ' + t.symbol + ' ' + q + ':1 on ' + t.date;
+      return t.tx_type + ' ' + q + ' ' + t.symbol + ' @ ' + fmtUsd(t.price) + ' on ' + t.date;
+    }
+
+    function txTable(txs, onDone) {
+      if (!txs.length) return emptyTable('No transactions yet.');
+      const wrap = el('div');
+      let editing = null;
+      const headers = [{ label: 'Date' }, { label: 'Symbol' }, { label: 'Type' }, { label: 'Qty', num: true },
+        { label: 'Price', num: true }, { label: 'Fees', num: true }, { label: 'Note' }, { label: '' }];
+
+      function viewRow(t) {
+        const isDiv = t.tx_type === 'DIVIDEND';
+        return [
+          String(t.date), el('span', { class: 'sym' }, t.symbol), t.tx_type,
+          isDiv ? null : t.tx_type === 'SPLIT' ? fmtNum(t.quantity, 4).replace(/\.?0+$/, '') + ':1' : fmtNum(t.quantity, 4).replace(/\.?0+$/, ''),
+          isDiv ? fmtUsd(t.amount) + ' cash' : t.tx_type === 'SPLIT' ? null : fmtUsd(t.price),
+          t.fees ? fmtUsd(t.fees) : null,
+          t.note || null,
+          el('span', { class: 'tx-actions' },
+            el('button', { class: 'btn btn-sm', type: 'button', onclick: () => { editing = t.id; paint(); } }, 'Edit'),
+            el('button', { class: 'btn btn-sm btn-danger', type: 'button', onclick: () => del(t) }, 'Delete')),
+        ];
+      }
+
+      function editRow(t) {
+        const isDiv = t.tx_type === 'DIVIDEND';
+        const inp = (type, value, w, extra) => el('input', Object.assign(
+          { class: 'input input-sm', type, value: value == null ? '' : String(value), style: 'width:' + w }, extra || {}));
+        const dateIn = inp('date', t.date, '140px');
+        const noteIn = inp('text', t.note || '', '140px');
+        const symIn = isDiv ? null : inp('text', t.symbol, '80px', { style: 'width:80px;text-transform:uppercase' });
+        const typeSel = isDiv ? null : selectEl(['BUY', 'SELL', 'SPLIT'], t.tx_type);
+        const qtyIn = isDiv ? null : inp('number', t.quantity, '90px', { step: 'any', min: '0' });
+        const pxIn = isDiv ? null : inp('number', t.price, '100px', { step: 'any', min: '0' });
+        const feesIn = isDiv ? null : inp('number', t.fees || 0, '80px', { step: 'any', min: '0' });
+        const save = async () => {
+          const body = { date: dateIn.value, note: noteIn.value };
+          if (!isDiv) {
+            Object.assign(body, { symbol: symIn.value.trim().toUpperCase(), tx_type: typeSel.value,
+              quantity: Number(qtyIn.value), fees: Number(feesIn.value || 0) });
+            if (typeSel.value !== 'SPLIT') body.price = Number(pxIn.value);
+          }
+          try {
+            const r = await api('/portfolio/transactions/' + t.id, { method: 'PUT', body });
+            toastAction('Transaction #' + t.id + ' updated', 'success', 'Undo', () => undoChange(r.audit_id, onDone));
+            onDone();
+          } catch (err) {
+            if (!err.auth) toast('Edit failed: ' + err.message, 'error');
+          }
+        };
+        return [
+          dateIn, isDiv ? el('span', { class: 'sym' }, t.symbol) : symIn, isDiv ? 'DIVIDEND' : typeSel,
+          qtyIn, isDiv ? fmtUsd(t.amount) + ' cash' : pxIn, feesIn, noteIn,
+          el('span', { class: 'tx-actions' },
+            el('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: save }, 'Save'),
+            el('button', { class: 'btn btn-sm', type: 'button', onclick: () => { editing = null; paint(); } }, 'Cancel')),
+        ];
+      }
+
+      async function del(t) {
+        const extra = t.tx_type === 'DIVIDEND' ? '\nIts dividend record is removed with it.' : '';
+        if (!confirm('Delete transaction #' + t.id + '?\n' + txSummary(t) + extra + '\n\nYou can undo this afterwards.')) return;
+        try {
+          const r = await api('/portfolio/transactions/' + t.id, { method: 'DELETE' });
+          toastAction('Transaction #' + t.id + ' deleted', 'success', 'Undo', () => undoChange(r.audit_id, onDone));
+          onDone();
+        } catch (err) {
+          if (!err.auth) toast('Delete failed: ' + err.message, 'error');
+        }
+      }
+
+      function paint() {
+        wrap.innerHTML = '';
+        wrap.appendChild(table(headers, txs.map((t) => (t.id === editing ? editRow(t) : viewRow(t)))));
+        if (editing != null && (txs.find((t) => t.id === editing) || {}).tx_type === 'DIVIDEND') {
+          wrap.appendChild(el('div', { class: 'co-note faint' },
+            'A dividend allows date and note only; to change the amount, delete it and record it again.'));
+        }
+      }
+      paint();
+      return wrap;
+    }
+
+    /* Recent audited changes with Undo (each change can be undone once). */
+    function auditList(audit, importBatches, onDone) {
+      // imports show as one row each (from importBatches); their per-row
+      // INSERT entries and the UNDO entries of an import undo are folded in
+      const items = audit.filter((a) => !a.batch_id).concat((importBatches || []).map((b) => (
+        { batch: b, changed_at: b.created_at })));
+      items.sort((x, y) => String(y.changed_at).localeCompare(String(x.changed_at)));
+      const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Recent changes (' + items.length + ')'));
+      const rows = items.map((a) => {
+        if (a.batch) {
+          const b = a.batch;
+          return [
+            String(b.created_at || '').replace('T', ' ').replace(/\+00:00$/, ' UTC'),
+            'import ' + b.batch_id,
+            'imported ' + b.rows_added + ' transaction' + (b.rows_added === 1 ? '' : 's') + ' (' + String(b.format || '').replace(/_/g, ' ') + ')',
+            b.source || null,
+            b.undone_at ? el('span', { class: 'dim' }, 'undone')
+              : el('button', { class: 'btn btn-sm', type: 'button', onclick: () => undoImport(b.batch_id, onDone) }, 'Undo import'),
+          ];
+        }
+        const row = a.after || a.before || {};
+        const what = a.action === 'DELETE' ? 'deleted ' + txSummary(a.before)
+          : a.action === 'UPDATE' ? 'edited → ' + txSummary(a.after)
+            : 'undo → ' + (a.after ? txSummary(a.after) : '#' + a.tx_id);
+        const canUndo = a.action !== 'UNDO' && a.undone_by == null;
+        return [
+          String(a.changed_at || '').replace('T', ' ').replace(/\+00:00$/, ' UTC'),
+          '#' + a.tx_id + ' ' + (row.symbol || ''), what, a.source || null,
+          canUndo ? el('button', { class: 'btn btn-sm', type: 'button', onclick: () => undoChange(a.audit_id, onDone) }, 'Undo')
+            : (a.undone_by != null ? el('span', { class: 'dim' }, 'undone') : null),
+        ];
+      });
+      box.appendChild(el('div', { class: 'co-disclosure-body' },
+        table(['When', 'Transaction', 'Change', 'By', ''], rows)));
+      return box;
+    }
+
+    /* Import: Preview (dry run) -> Confirm (one audited batch) -> Undo. */
+    async function undoImport(batchId, onDone) {
+      try {
+        const r = await api('/portfolio/import/batches/' + encodeURIComponent(batchId) + '/undo', { method: 'POST' });
+        toast('Import undone (' + r.removed + ' transaction' + (r.removed === 1 ? '' : 's') + ' removed)', 'success');
+        onDone();
+      } catch (err) {
+        if (!err.auth) toast('Undo import failed: ' + err.message, 'error');
+      }
+    }
+
+    function importPreviewTable(rows) {
+      const stCls = { add: 'pos', skip: 'dim', error: 'neg' };
+      const stLabel = { add: 'Add', skip: 'Skip', error: 'Error' };
+      return table(
+        [{ label: 'Line', num: true }, { label: 'Source' }, { label: 'Symbol' }, { label: 'Type' },
+          { label: 'Qty', num: true }, { label: 'Price', num: true }, { label: 'Cash', num: true },
+          { label: 'Date' }, { label: 'Status' }, { label: 'Reason' }],
+        rows.map((r) => [
+          r.line != null ? String(r.line) : null, r.source_action || null,
+          r.symbol ? el('span', { class: 'sym' }, r.symbol) : null, r.tx_type || null,
+          r.quantity != null ? fmtNum(r.quantity, 4).replace(/\.?0+$/, '') : null,
+          r.price != null ? fmtUsd(r.price) : null, r.cash != null ? fmtUsd(r.cash) : null,
+          r.date || null, el('span', { class: stCls[r.status] || '' }, stLabel[r.status] || r.status),
+          r.reason || null,
+        ]));
+    }
+
     function importCard(onDone) {
       const fileIn = el('input', { type: 'file', accept: '.csv,text/csv', class: 'input', style: 'padding:6px' });
+      const dateIn = el('input', { type: 'date', class: 'input', max: todayISO(), title: 'Date for the opening BUYs (Schwab Positions export only)' });
       const out = el('div');
-      return el('div', { class: 'card' },
-        el('div', { class: 'info-banner' }, 'Expected CSV columns: date,symbol,tx_type,quantity,price,fees,note'),
-        el('div', { class: 'form-row' }, fileIn,
-          el('button', {
-            class: 'btn', type: 'button',
-            onclick: async (e) => {
-              const btn = e.currentTarget;
-              const f = fileIn.files && fileIn.files[0];
-              if (!f) { toast('Choose a CSV file first', 'warn'); return; }
-              btn.disabled = true;
+      const form = () => {
+        const fd = new FormData();
+        fd.append('file', fileIn.files[0]);
+        fd.append('opening_date', dateIn.value || '');
+        return fd;
+      };
+      async function preview(btn) {
+        const f = fileIn.files && fileIn.files[0];
+        if (!f) { toast('Choose a CSV file first', 'warn'); return; }
+        btn.disabled = true;
+        out.innerHTML = '';
+        out.appendChild(spinner('Reading file…'));
+        try {
+          const p = await api('/portfolio/import/preview', { method: 'POST', body: form() });
+          out.innerHTML = '';
+          if (p.needs_opening_date) {
+            if (p.as_of && !dateIn.value) dateIn.value = p.as_of;
+            out.appendChild(el('div', { class: 'warn-banner' },
+              p.format_label + (p.as_of ? ' (as of ' + p.as_of + ')' : '') +
+              ': choose the opening date for the opening BUYs, then Preview again.' +
+              (p.as_of ? ' The export date is filled in.' : '')));
+            dateIn.focus && dateIn.focus();
+            return;
+          }
+          out.appendChild(el('div', { class: 'co-note' },
+            el('b', {}, p.format_label), (p.as_of ? ' · as of ' + p.as_of : '') +
+            ' · ' + p.added + ' to add · ' + p.skipped + ' skipped' + (p.errors ? ' · ' + p.errors + ' error' + (p.errors === 1 ? '' : 's') : '')));
+          if (p.unmapped && p.unmapped.length) {
+            out.appendChild(el('div', { class: 'warn-banner' },
+              el('b', {}, 'Not imported (unmapped actions): '),
+              p.unmapped.map((u) => u.action + ' ×' + u.count + ' (line' + (u.lines.length === 1 ? ' ' : 's ') + u.lines.join(', ') + ')').join('; ')));
+          }
+          out.appendChild(importPreviewTable(p.rows || []));
+          const confirmBtn = el('button', { class: 'btn btn-primary', type: 'button', disabled: !p.added },
+            p.added ? 'Confirm import (' + p.added + ')' : 'Nothing to import');
+          confirmBtn.addEventListener('click', async () => {
+            confirmBtn.disabled = true;
+            try {
+              const fd = form();
+              fd.append('digest', p.digest);
+              const r = await api('/portfolio/import', { method: 'POST', body: fd });
               out.innerHTML = '';
-              out.appendChild(spinner('Importing…'));
-              try {
-                const fd = new FormData();
-                fd.append('file', f);
-                const r = await api('/portfolio/import', { method: 'POST', body: fd });
-                out.innerHTML = '';
-                toast('Imported ' + (r.imported != null ? r.imported : '?') + ', skipped ' + (r.skipped != null ? r.skipped : '?'), 'success');
-                if (Array.isArray(r.errors) && r.errors.length) {
-                  out.appendChild(el('div', { class: 'warn-banner' },
-                    el('b', {}, r.errors.length + ' row error(s):'),
-                    el('div', { style: 'margin-top:6px' }, ...r.errors.slice(0, 20).map((x) => el('div', {}, String(x))))));
-                }
-                onDone();
-              } catch (err) {
-                out.innerHTML = '';
-                if (!err.auth) {
-                  out.appendChild(el('div', { class: 'error-banner' }, 'Import failed: ' + err.message));
-                  toast('Import failed: ' + err.message, 'error');
-                }
-              } finally { btn.disabled = false; }
-            },
-          }, 'Import CSV')),
+              fileIn.value = '';
+              toastAction('Imported ' + r.added + ' transaction' + (r.added === 1 ? '' : 's'), 'success',
+                'Undo import', () => undoImport(r.batch_id, onDone));
+              onDone();
+            } catch (err) {
+              confirmBtn.disabled = false;
+              if (!err.auth) toast('Import failed: ' + err.message, 'error');
+            }
+          });
+          out.appendChild(el('div', { class: 'form-row', style: 'margin-top:10px' }, confirmBtn,
+            el('button', { class: 'btn', type: 'button', onclick: () => { out.innerHTML = ''; } }, 'Cancel')));
+        } catch (err) {
+          out.innerHTML = '';
+          if (!err.auth) out.appendChild(el('div', { class: 'error-banner' }, 'Preview failed: ' + err.message));
+        } finally { btn.disabled = false; }
+      }
+      return el('div', { class: 'card' },
+        el('div', { class: 'info-banner' },
+          el('div', {}, el('b', {}, 'Accepted files'), ' (detected automatically; nothing is written until you confirm the preview):'),
+          el('div', {}, 'StockLens CSV: date, symbol, tx_type, quantity, price, amount, fees, note, dist_type'),
+          el('div', {}, 'Schwab Positions export: Symbol, Description, Qty (Quantity), Price, Cost Basis, Asset Type. One opening BUY per holding at cost basis, on the opening date you choose.'),
+          el('div', {}, 'Schwab Transactions export: Date, Action, Symbol, Description, Quantity, Price, Fees & Comm, Amount')),
+        el('div', { class: 'form-row' }, fileIn,
+          el('label', { class: 'dim', style: 'display:flex;gap:6px;align-items:center' }, 'Opening date', dateIn),
+          el('button', { class: 'btn', type: 'button', onclick: (e) => preview(e.currentTarget) }, 'Preview')),
         out);
     }
 
@@ -2301,42 +2644,57 @@ function opChart(cfg) {
   return svg;
 }
 
-/* Vertical bar chart (IV skew by moneyness bucket). items: [{label, value, n}]
+/* Vertical bar chart (IV skew by moneyness bucket; reused for company
+   distributions/sector weights). items: [{label, value, n}]
    value null → 'n/a' tick, no bar (§5: unavailable values are never drawn
-   as 0). */
+   as 0). opts: {w, h, aria, barFmt, yFmt} — formats default to the v0.4
+   options-view conventions. */
 function opBarsSvg(items, opts) {
   const vals = items
     .map((it) => (it.value != null && isFinite(Number(it.value)) ? Number(it.value) : null))
     .filter((v) => v != null);
   if (!vals.length) return null;
-  const W = (opts && opts.w) || 560, H = (opts && opts.h) || 230;
-  const padL = 52, padR = 12, padT = 20, padB = 44;
-  let vMin = Math.min.apply(null, vals), vMax = Math.max.apply(null, vals);
-  if (vMin === vMax) { vMin = Math.max(0, vMin - 0.05); vMax = vMax + 0.05; }
+  const W = (opts && opts.w) || 560;
+  const barFmt = (opts && opts.barFmt) || ((v) => fmtNum(v, 4));
+  const yFmt = (opts && opts.yFmt) || ((v) => fmtNum(v, 3));
+  const padL = 52, padR = 12, padT = 20;
+  /* x labels that do not fit their slot (~6.2px per char at the chart's
+     font size) are rotated -40° and the bottom padding grows to fit them. */
+  const slot = (W - padL - padR) / Math.max(1, items.length);
+  const longest = Math.max(0, ...items.map((it) => String(it.label == null ? '' : it.label).length));
+  const rotate = longest * 6.2 > slot - 4;
+  const padB = rotate ? Math.min(110, 30 + longest * 4.2) : 44;
+  const H = ((opts && opts.h) || 230) + (padB - 44);
+  /* Bars always start at zero: the axis spans 0 and every value. */
+  let vMin = Math.min(0, ...vals), vMax = Math.max(0, ...vals);
+  if (vMin === vMax) vMax = 1;
   const iw = W - padL - padR, ih = H - padT - padB;
   const py = (v) => padT + ih - ((v - vMin) / (vMax - vMin)) * ih;
   const svg = opSvg('svg', {
     viewBox: '0 0 ' + W + ' ' + H, 'class': 'op-svg', preserveAspectRatio: 'xMidYMid meet',
-    role: 'img', 'aria-label': 'implied volatility by moneyness bucket',
+    role: 'img', 'aria-label': (opts && opts.aria) || 'implied volatility by moneyness bucket',
   });
   for (const v of [vMin, (vMin + vMax) / 2, vMax]) {
     svg.appendChild(opSvg('line', { x1: padL, y1: py(v), x2: W - padR, y2: py(v), 'class': 'op-grid-line' }));
-    svg.appendChild(opSvgText(padL - 6, py(v) + 3, fmtNum(v, 3), { 'text-anchor': 'end' }));
+    svg.appendChild(opSvgText(padL - 6, py(v) + 3, yFmt(v), { 'text-anchor': 'end' }));
   }
-  const slot = iw / Math.max(1, items.length);
   const bw = Math.min(64, slot * 0.58);
+  const y0 = (v) => Math.min(py(v), py(0));
   items.forEach((it, i) => {
     const cx = padL + slot * (i + 0.5);
     const v = it.value != null && isFinite(Number(it.value)) ? Number(it.value) : null;
     if (v != null) {
       svg.appendChild(opSvg('rect', {
-        x: cx - bw / 2, y: py(v), width: bw, height: Math.max(1, padT + ih - py(v)), rx: 2, 'class': 'op-bar',
+        x: cx - bw / 2, y: y0(v), width: bw, height: Math.max(1, Math.abs(py(0) - py(v))), rx: 2, 'class': 'op-bar',
       }));
-      svg.appendChild(opSvgText(cx, py(v) - 5, fmtNum(v, 4), { 'text-anchor': 'middle', 'class': 'op-bar-label' }));
+      svg.appendChild(opSvgText(cx, v >= 0 ? py(v) - 5 : py(v) + 12, barFmt(v), { 'text-anchor': 'middle', 'class': 'op-bar-label' }));
     } else {
       svg.appendChild(opSvgText(cx, padT + ih - 6, 'n/a', { 'text-anchor': 'middle', 'class': 'op-bar-na' }));
     }
-    svg.appendChild(opSvgText(cx, H - padB + 15, it.label, { 'text-anchor': 'middle', 'class': 'op-bar-x' }));
+    const lx = H - padB + 15;
+    svg.appendChild(opSvgText(cx, lx, it.label, rotate
+      ? { 'text-anchor': 'end', 'class': 'op-bar-x', transform: 'rotate(-40 ' + cx + ' ' + lx + ')' }
+      : { 'text-anchor': 'middle', 'class': 'op-bar-x' }));
     if (it.n != null) svg.appendChild(opSvgText(cx, H - padB + 28, 'n=' + it.n, { 'text-anchor': 'middle' }));
   });
   return svg;
@@ -3030,7 +3388,7 @@ function opRenderPayoffs(host, p, ctx) {
     onchange: (ev) => { ctx.state.strategy = ev.target.value; fill(); },
   });
   card.appendChild(el('div', { class: 'form-field', style: 'max-width:360px' },
-    el('label', {}, 'Strategy (8 standard — contract §3.8)'), sel));
+    el('label', {}, 'Strategy (8 standard)'), sel));
   const body = el('div', { style: 'margin-top:10px' });
   card.appendChild(body);
   host.appendChild(card);
@@ -3092,7 +3450,7 @@ function opRenderPayoffs(host, p, ctx) {
     if (po.premium_missing) {
       body.appendChild(el('div', { class: 'warn-banner' },
         el('b', {}, 'premium_missing — '),
-        'the engine could not use a market premium for one or more legs; the line reflects intrinsic value only (flagged by the engine, per contract §3.8).'));
+        'the engine could not use a market premium for one or more legs; the line reflects intrinsic value only (flagged by the engine).'));
     }
     body.appendChild(el('div', { class: 'grid grid-4', style: 'margin-bottom:10px' },
       stat('Net premium',
@@ -3765,9 +4123,1380 @@ VIEWS.ai = {
   },
 };
 
+/* ============================================================================
+   VIEW: Company Research (v0.5 §5)
+   #/company/{symbol} — one package from /api/company/{symbol}: overview,
+   statements + growth charts, health, valuation + interactive DCF, SEC
+   filings, earnings, dividends, fundamental score. Missing data renders as
+   "—" with the payload note; it is never drawn as zero (contract §1).
+   ========================================================================== */
+
+/* Mirror of the backend symbol policy (stocklens/company.py _SYMBOL_RE). */
+const CO_SYMBOL_RE = /^[A-Za-z0-9][A-Za-z0-9.\-]{0,11}$/;
+
+function coCard(title, ...body) {
+  return el('section', { class: 'co-card' },
+    el('h3', { class: 'co-card-title' }, title), ...body);
+}
+
+function coStats(items) {
+  return el('div', { class: 'co-stats' }, ...items.filter(Boolean));
+}
+
+/* errors + notes disclosure; entries are plain strings from the payload. */
+function coDisclosure(title, errors, notes) {
+  const errs = Array.isArray(errors) ? errors : [];
+  const nts = Array.isArray(notes) ? notes : [];
+  if (!errs.length && !nts.length) return null;
+  const box = el('details', { class: 'co-disclosure' },
+    el('summary', {}, title + ' (' + (errs.length + nts.length) + ')'));
+  const list = el('div', { class: 'co-disclosure-body' });
+  for (const e of errs) list.appendChild(el('div', { class: 'co-err' }, '⚠ ' + e));
+  for (const n of nts) list.appendChild(el('div', { class: 'co-note' }, String(n)));
+  box.appendChild(list);
+  return box;
+}
+
+/* Package-level errors (a section failed or degraded) kept apart from
+   informational notes (data gaps, n/m values, methodology). Notes are grouped
+   by the section prefix the server puts on each ("valuation: …"). */
+function coPackageIssues(pkg) {
+  const errs = Array.isArray(pkg.errors) ? pkg.errors.map(String) : [];
+  const nts = Array.isArray(pkg.notes) ? pkg.notes.map(String) : [];
+  const wrap = el('div', { class: 'co-package-issues' });
+  if (errs.length) {
+    const box = el('details', { class: 'co-disclosure', open: true },
+      el('summary', {}, 'Errors (' + errs.length + ')'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    for (const e of errs) list.appendChild(el('div', { class: 'co-err' }, '⚠ ' + e));
+    box.appendChild(list);
+    wrap.appendChild(box);
+  } else {
+    wrap.appendChild(el('div', { class: 'co-note faint' }, 'Errors: none — every section loaded.'));
+  }
+  if (nts.length) {
+    const groups = new Map();
+    for (const n of nts) {
+      const m = n.match(/^([a-z_.]+): (.*)$/s);
+      const sec = m ? m[1] : 'other';
+      if (!groups.has(sec)) groups.set(sec, []);
+      groups.get(sec).push(m ? m[2] : n);
+    }
+    const box = el('details', { class: 'co-disclosure' },
+      el('summary', {}, 'Data notes (' + nts.length + ') — informational: data gaps, n/m values, methods'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    for (const [sec, items] of groups) {
+      list.appendChild(el('div', { class: 'co-sub' }, sec + ' (' + items.length + ')'));
+      for (const n of items) list.appendChild(el('div', { class: 'co-note' }, n));
+    }
+    box.appendChild(list);
+    wrap.appendChild(box);
+  }
+  return wrap;
+}
+
+function coShort(s, n) {
+  const t = String(s == null ? '' : s);
+  return t.length > n ? t.slice(0, n) + '…' : t;
+}
+
+/* {row: {period: value}} frame → points for opChart over the period list. */
+function coFramePoints(frame, rowLabel, periods) {
+  const row = (frame || {})[rowLabel];
+  if (!row) return null;
+  const pts = [];
+  (periods || []).forEach((p, i) => {
+    const v = row[p];
+    if (v != null && isFinite(Number(v))) pts.push([i, Number(v)]);
+  });
+  return pts.length ? pts : null;
+}
+
+function coPeriodTicks(periods) {
+  return (periods || []).map((p, i) => ({ x: i, label: String(p).slice(0, 4), anchor: 'middle' }));
+}
+
+/* Pick the first frame row whose lowercased label contains any alias. */
+/* Provider row for the first matching alias: an exact (case-insensitive)
+   label wins; substring matching is only a fallback. Substring-first picked
+   "Normalized EBITDA" for "ebit" and "Net Income From Continuing Operation
+   Net Minority Interest" for "net income" (LUNR). */
+function coFindRow(frame, aliases) {
+  if (!frame) return null;
+  const keys = Object.keys(frame);
+  for (const a of aliases) {
+    const exact = keys.find((k) => k.toLowerCase() === a);
+    if (exact) return exact;
+  }
+  for (const a of aliases) {
+    const sub = keys.find((k) => k.toLowerCase().includes(a));
+    if (sub) return sub;
+  }
+  return null;
+}
+
+const CO_INCOME_ALIASES = ['operating revenue', 'total revenue', 'gross profit',
+  'operating income', 'ebit', 'net income'];
+const CO_BS_ALIASES = ['total assets', 'total debt', 'cash and cash equivalents',
+  'stockholders equity', 'working capital'];
+const CO_CF_ALIASES = ['operating cash flow', 'free cash flow', 'capital expenditure'];
+
+/* Table columns for a statements block: periods that carry at least one
+   value in any frame, newest first, capped (annual 4 / quarterly 5). The
+   provider's oldest annual column is often empty (e.g. LUNR 2021); oldest-
+   first ordering pushed the latest years off-screen in the narrow card. */
+function coDisplayPeriods(block, max) {
+  const frames = [block.income, block.balance_sheet, block.cash_flow];
+  const hasData = (p) => frames.some((f) => f && Object.values(f).some((row) => row && row[p] != null));
+  return (block.periods || []).filter(hasData).slice().sort().reverse().slice(0, max);
+}
+
+function coPeriodLabel(p, freq) {
+  return freq === 'annual' ? 'FY' + String(p).slice(0, 4) : String(p).slice(0, 7);
+}
+
+/* "n/m" (not meaningful) — a deliberate None, distinct from missing "—". */
+function coIsNm(nmMap, key, period) {
+  return !!(nmMap && Array.isArray(nmMap[key]) && nmMap[key].includes(period));
+}
+function coNm() {
+  return el('span', { class: 'dim', title: 'not meaningful: negative or zero base, or sign change' }, 'n/m');
+}
+
+/* First (label) column stays visible while the period columns scroll. */
+function coStickyTable(wrap) {
+  wrap.classList.add('co-sticky-first');
+  return wrap;
+}
+
+function coFrameTable(frame, aliases, periods, freq) {
+  if (!frame || !Object.keys(frame).length) return emptyTable('not available');
+  const rows = [];
+  const seen = [];
+  for (const a of aliases) {
+    const label = coFindRow(frame, [a]);
+    if (label && !seen.includes(label)) {
+      seen.push(label);
+      rows.push([el('span', { class: 'co-row-label', title: label }, label), ...(periods || []).map((p) => {
+        const v = frame[label][p];
+        return v == null ? null : fmtUsdCompact(Number(v));
+      })]);
+    }
+  }
+  if (!rows.length) return emptyTable('no known rows in frame');
+  return coStickyTable(table(['Row', ...(periods || []).map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], rows));
+}
+
+/* Financial statements card with frequency chips + growth charts. */
+function coStatementsCard(pkg) {
+  const st = pkg.statements;
+  let freq = 'annual';
+  const body = el('div');
+  const chips = el('div', { class: 'co-chiprow' });
+
+  function drawFreq(f) {
+    freq = f;
+    chips.innerHTML = '';
+    for (const opt of ['annual', 'quarterly', 'ttm']) {
+      chips.appendChild(chip(opt, opt === f, () => drawFreq(opt)));
+    }
+    body.innerHTML = '';
+    const block = st && st[freq];
+    if (!block) {
+      body.appendChild(el('div', { class: 'table-empty' },
+        freq === 'ttm' ? 'TTM statements not available for this symbol'
+          : 'Statements not available for this symbol (ETFs carry no corporate statements)'));
+      return;
+    }
+    const periods = block.periods || [];          /* charts: all, chronological */
+    const cols = coDisplayPeriods(block, freq === 'annual' ? 4 : 5);  /* tables */
+    /* Income / balance sheet / cash flow tables (newest first). */
+    body.appendChild(el('div', { class: 'co-sub' }, 'Income statement'));
+    body.appendChild(coFrameTable(block.income, CO_INCOME_ALIASES, cols, freq));
+    body.appendChild(el('div', { class: 'co-sub' }, 'Balance sheet'));
+    body.appendChild(coFrameTable(block.balance_sheet, CO_BS_ALIASES, cols, freq));
+    body.appendChild(el('div', { class: 'co-sub' }, 'Cash flow'));
+    body.appendChild(coFrameTable(block.cash_flow, CO_CF_ALIASES, cols, freq));
+    /* Derived growth metrics. */
+    const der = block.derived || {};
+    if (der && Object.keys(der).length) {
+      body.appendChild(el('div', { class: 'co-sub' }, 'Derived metrics (per period)'));
+      const dRows = [];
+      for (const [k, series] of Object.entries(der)) {
+        if (!series || typeof series !== 'object') continue;
+        /* *_growth series are percent; the rest (operating_cash_flow,
+           free_cash_flow) are dollar amounts. */
+        const pct = /_growth$/.test(k);
+        dRows.push([k, ...cols.map((p) => {
+          const v = series[p];
+          if (v == null) return coIsNm(block.growth_not_meaningful, k, p) ? coNm() : null;
+          return pct ? fmtNum(Number(v), 1) + '%' : fmtUsdCompact(Number(v));
+        })]);
+      }
+      body.appendChild(dRows.length ? coStickyTable(table(['Metric', ...cols.map((p) => ({ label: coPeriodLabel(p, freq), num: true }))], dRows))
+        : emptyTable('no derived metrics'));
+    }
+    /* Growth charts: revenue + net income levels, growth-rate series. */
+    const revLabel = coFindRow(block.income, ['operating revenue', 'total revenue']);
+    const niLabel = coFindRow(block.income, ['net income']);
+    const revPts = coFramePoints(block.income, revLabel, periods);
+    const niPts = coFramePoints(block.income, niLabel, periods);
+    if (revPts || niPts) {
+      const chart = opChart({
+        w: 640, h: 220, includeZero: true,
+        aria: 'revenue and net income by period',
+        series: [
+          revPts ? { points: revPts, cls: 'op-line', tips: periods } : null,
+          niPts ? { points: niPts, cls: 'op-line-2', dots: true } : null,
+        ].filter(Boolean),
+        xTicks: coPeriodTicks(periods),
+        yFmt: (v) => fmtUsdCompact(v),
+      });
+      if (chart) {
+        body.appendChild(el('div', { class: 'co-sub' },
+          'Revenue vs net income' + (revLabel ? ' (' + revLabel + ')' : '')));
+        body.appendChild(el('div', { class: 'op-wrap' }, chart));
+      }
+    }
+    /* n/m periods (negative/zero base or sign change) are None server-side:
+       they are not plotted, and the caption names them. */
+    const growthSeries = [];
+    const growthLegend = [];
+    const growthNm = [];
+    for (const [key, cls, dotCls, swatch, label] of [
+      ['revenue_growth', 'op-line', 'op-dot', 'op-swatch-call', 'Revenue growth'],
+      ['earnings_growth', 'op-line-2', 'op-dot-2', 'op-swatch-purple', 'Earnings growth']]) {
+      const pts = coFramePoints(der, key, periods);
+      const nmList = ((block.growth_not_meaningful || {})[key] || []).filter((p) => periods.includes(p));
+      if (nmList.length) growthNm.push(label + ' ' + nmList.map((p) => coPeriodLabel(p, freq)).join(', '));
+      if (pts) {
+        growthSeries.push({ points: pts, cls, dotCls, dots: true,
+          tips: pts.map((pt) => label + ' ' + coPeriodLabel(periods[pt[0]], freq) + ': ' + fmtNum(pt[1], 1) + '%') });
+        growthLegend.push(el('span', {}, el('i', { class: 'op-swatch ' + swatch }), ' ' + label));
+      } else if (nmList.length) {
+        growthLegend.push(el('span', { class: 'dim' }, label + ': n/m for every period'));
+      }
+    }
+    if (growthSeries.length) {
+      const chart = opChart({
+        w: 640, h: 200, includeZero: true,
+        aria: 'growth rates by period',
+        series: growthSeries,
+        xTicks: coPeriodTicks(periods),
+        yFmt: (v) => fmtNum(v, 0) + '%',
+      });
+      if (chart) {
+        body.appendChild(el('div', { class: 'co-sub' }, 'Growth rates (%)'));
+        body.appendChild(el('div', { class: 'op-wrap' }, chart));
+        body.appendChild(el('div', { class: 'op-chart-legend' }, ...growthLegend));
+        if (growthNm.length) {
+          body.appendChild(el('div', { class: 'co-note faint' },
+            'n/m, not plotted (negative or zero base, or sign change): ' + growthNm.join('; ')));
+        }
+      }
+    }
+    body.appendChild(coDisclosure(freq + ' statements notes', block.errors, block.notes));
+  }
+
+  drawFreq('annual');
+  return coCard('Financial statements', chips, body);
+}
+
+/* DCF assumptions_used -> one row per key: [label, formatted value, source].
+   Known keys first in a fixed order; unknown keys follow with a plain value. */
+const CO_DCF_KEYS = [
+  ['base_fcf', 'Base free cash flow (TTM)', fmtUsdCompact],
+  ['growth_rate', 'FCF growth / yr', (v) => fmtNum(v * 100, 1) + '%'],
+  ['years', 'Projection years', (v) => fmtNum(v, 0)],
+  ['discount_rate', 'Discount rate', (v) => fmtNum(v * 100, 1) + '%'],
+  ['terminal_growth', 'Terminal growth', (v) => fmtNum(v * 100, 1) + '%'],
+  ['net_debt', 'Net debt', fmtUsdCompact],
+  ['shares', 'Shares outstanding', (v) => fmtCompact(v)],
+];
+function coDcfSource(src) {
+  if (src == null || src === '') return null;
+  const t = String(src);
+  if (t === 'DCF_DEFAULTS') return 'default';
+  if (t === 'caller-supplied') return 'your input';
+  return t.replace(/^derived:/, '').replace(/^DCF_DEFAULTS\[[^\]]*\]\s*/, 'default ');
+}
+function coDcfAssumptionRows(au) {
+  const deriv = (au && typeof au.derivations === 'object' && au.derivations) || {};
+  const rows = [];
+  const seen = new Set(['derivations']);
+  for (const [k, label, fmt] of CO_DCF_KEYS) {
+    if (!(k in au) && !(k in deriv)) continue;
+    seen.add(k);
+    const v = au[k];
+    rows.push([el('span', { title: k }, label),
+      v != null && isFinite(Number(v)) ? fmt(Number(v)) : null, coDcfSource(deriv[k])]);
+  }
+  for (const [k, v] of Object.entries(au)) {
+    if (seen.has(k) || (v != null && typeof v === 'object')) continue;
+    rows.push([k, v == null ? null : String(v), coDcfSource(deriv[k])]);
+  }
+  return rows;
+}
+
+/* Financial health card. */
+function coHealthCard(pkg) {
+  const h = pkg.health;
+  if (!h) return coCard('Financial health', emptyTable('health block unavailable'));
+  const grid = coStats([
+    stat('Cash & equivalents', h.cash_and_equivalents != null ? fmtUsdCompact(Number(h.cash_and_equivalents)) : null,
+      h.as_of_period ? 'as of ' + h.as_of_period : null),
+    stat('Total debt', h.total_debt != null ? fmtUsdCompact(Number(h.total_debt)) : null),
+    stat('Net debt', h.net_debt != null ? fmtUsdCompact(Number(h.net_debt)) : null,
+      h.net_debt == null ? null
+        : (Number(h.net_debt) < 0 ? 'net cash · ' : '') + (h.as_of_period ? 'balance sheet ' + h.as_of_period : '')),
+    stat('Current ratio', h.current_ratio != null ? fmtNum(Number(h.current_ratio), 2) : null),
+    stat('Quick ratio', h.quick_ratio != null ? fmtNum(Number(h.quick_ratio), 2) : null),
+    stat('Debt / equity', h.debt_to_equity != null ? fmtNum(Number(h.debt_to_equity), 2) : null),
+    stat('Interest coverage', h.interest_coverage != null ? fmtNum(Number(h.interest_coverage), 2) : null,
+      h.interest_coverage == null ? 'not available (see notes)'
+        : Number(h.interest_coverage) < 0 ? 'operating loss: interest not covered' : 'operating income ÷ interest'),
+    stat('Cash runway', h.cash_runway_quarters != null ? fmtNum(Number(h.cash_runway_quarters), 1) + ' q' : null,
+      h.cash_burn_quarterly == null ? null
+        : Number(h.cash_burn_quarterly) < 0
+          ? 'burn ' + fmtUsdCompact(Math.abs(Number(h.cash_burn_quarterly))) + '/q (avg OCF, 4q)'
+          : 'no burn: OCF +' + fmtUsdCompact(Number(h.cash_burn_quarterly)) + '/q'),
+    stat('Share dilution YoY', h.dilution_pct_yoy != null ? fmtNum(Number(h.dilution_pct_yoy), 2) + '%' : null,
+      h.dilution_pct_yoy != null && Number(h.dilution_pct_yoy) > 0 ? 'share count rising' : null),
+  ]);
+  const body = [grid];
+  const dist = h.distress;
+  if (dist && typeof dist === 'object') {
+    /* Warnings red with ⚠; favourable signals (debt falling) green with ✓. */
+    const flags = [];
+    if (dist.burning_cash === true) flags.push(['burning cash', false]);
+    if (dist.debt_trend === 'rising') flags.push(['debt rising', false]);
+    else if (dist.debt_trend === 'falling') flags.push(['debt falling', true]);
+    if (dist.negative_fcf_streak != null && Number(dist.negative_fcf_streak) > 0) {
+      flags.push(['negative FCF ×' + fmtInt(Number(dist.negative_fcf_streak)), false]);
+    }
+    if (flags.length) {
+      body.push(el('div', { class: 'co-chiprow' },
+        ...flags.map(([f, good]) => el('span', { class: 'chip ' + (good ? 'co-flag-good' : 'co-flag') },
+          (good ? '✓ ' : '⚠ ') + f))));
+    }
+    if (Array.isArray(dist.limitations)) {
+      body.push(el('div', { class: 'co-note faint' }, 'distress indicators: ' + dist.limitations.join(' · ')));
+    }
+  }
+  /* Margin trends. */
+  const pt = h.profitability_trends;
+  if (pt && typeof pt === 'object') {
+    const periods = [];
+    for (const series of Object.values(pt)) {
+      if (series && typeof series === 'object') {
+        for (const p of Object.keys(series)) if (!periods.includes(p)) periods.push(p);
+      }
+    }
+    periods.sort();
+    const series = [];
+    const legend = [];
+    /* One colour per margin (gross and operating previously shared one). */
+    const styles = {
+      gross_margin: ['op-line', 'op-dot', 'op-swatch-call', 'Gross'],
+      operating_margin: ['op-line-3', 'op-dot-3', 'op-swatch-put', 'Operating'],
+      net_margin: ['op-line-2', 'op-dot-2', 'op-swatch-purple', 'Net'],
+    };
+    for (const [name, s] of Object.entries(pt)) {
+      if (!s || typeof s !== 'object') continue;
+      const pts = periods.map((p, i) => (s[p] != null && isFinite(Number(s[p])) ? [i, Number(s[p])] : null))
+        .filter(Boolean);
+      const [cls, dotCls, swatch, label] = styles[name] || ['op-line', 'op-dot', 'op-swatch-call', name];
+      if (pts.length) {
+        series.push({ points: pts, cls, dotCls, dots: true,
+          tips: pts.map((pt) => label + ' ' + String(periods[pt[0]]).slice(0, 7) + ': ' + fmtNum(pt[1], 1) + '%') });
+        legend.push(el('span', {}, el('i', { class: 'op-swatch ' + swatch }), ' ' + label + ' margin'));
+      }
+    }
+    if (series.length) {
+      const chart = opChart({
+        w: 640, h: 200, includeZero: true, aria: 'profitability margins by period',
+        series, xTicks: periods.map((p, i) => ({ x: i, label: String(p).slice(0, 7), anchor: 'middle' })),
+        yFmt: (v) => fmtNum(v, 0) + '%',
+      });
+      if (chart) {
+        body.push(el('div', { class: 'co-sub' }, 'Profitability margins (%)'));
+        body.push(el('div', { class: 'op-wrap' }, chart));
+        body.push(el('div', { class: 'op-chart-legend' }, ...legend));
+      }
+    }
+  }
+  /* Share count history. */
+  const sch = h.share_count_history;
+  if (Array.isArray(sch) && sch.length > 1) {
+    const pts = sch.map((r, i) => (r && r.shares != null && isFinite(Number(r.shares)) ? [i, Number(r.shares)] : null))
+      .filter(Boolean);
+    if (pts.length > 1) {
+      const chart = opChart({
+        w: 640, h: 170, aria: 'share count history',
+        series: [{ points: pts, cls: 'op-line', dots: true }],
+        xTicks: sch.map((r, i) => ({ x: i, label: String((r || {}).period || '').slice(0, 7), anchor: 'middle' })),
+        yFmt: (v) => fmtCompact(v),
+      });
+      if (chart) {
+        body.push(el('div', { class: 'co-sub' }, 'Share count history'));
+        body.push(el('div', { class: 'op-wrap' }, chart));
+      }
+    }
+  }
+  body.push(coDisclosure('health notes', h.errors, h.notes));
+  return coCard('Financial health', ...body);
+}
+
+/* Historical valuation — monthly trailing P/E, P/S, P/B with coverage. */
+function coHistoricalCard(pkg) {
+  const h = pkg.historical;
+  if (!h || !Array.isArray(h.months) || !h.months.length) {
+    return coCard('Historical valuation',
+      el('div', { class: 'table-empty' },
+        pkg.quote_type === 'etf' ? 'Not applicable to ETFs'
+          : 'Historical valuation not available for this symbol'),
+      h ? coDisclosure('historical notes', h.errors, h.notes) : null);
+  }
+  const cov = h.coverage || {};
+  const pct = (v) => (v == null ? null : fmtNum(v, 0) + '%');
+  const labels = { pe: 'P/E', ps: 'P/S', pb: 'P/B' };
+  const months = h.months;
+  const body = [];
+  body.push(coStats([
+    stat('Coverage (any)', pct(cov.any)),
+    stat('P/E months', pct(cov.pe)),
+    stat('P/S months', pct(cov.ps)),
+    stat('P/B months', pct(cov.pb)),
+    stat('Months', cov.months != null ? String(cov.months) : null),
+  ]));
+  if (cov.any != null && cov.any < 50) {
+    body.push(el('div', { class: 'co-note' },
+      'Partial history: fewer than half the months have any multiple (' + pct(cov.any) + ').'));
+  }
+  const chips = el('div', { class: 'co-chiprow' });
+  const plot = el('div');
+  function draw(key) {
+    chips.innerHTML = '';
+    for (const k of ['pe', 'ps', 'pb']) chips.appendChild(chip(labels[k], k === key, () => draw(k)));
+    plot.innerHTML = '';
+    const pts = months.map((m, i) => (m && m[key] != null && isFinite(Number(m[key])) ? [i, Number(m[key])] : null))
+      .filter(Boolean);
+    if (pts.length < 2) {
+      plot.appendChild(el('div', { class: 'table-empty' }, labels[key] + ': not enough months with a value'));
+      return;
+    }
+    const step = Math.max(1, Math.ceil(months.length / 6));
+    const chart = opChart({
+      w: 640, h: 200, aria: 'monthly trailing ' + labels[key],
+      series: [{ points: pts, cls: 'op-line',
+        tips: pts.map((pt) => months[pt[0]].month + ': ' + fmtNum(pt[1], 1) + 'x') }],
+      xTicks: months.map((m, i) => (i % step === 0 ? { x: i, label: m.month, anchor: 'middle' } : null)).filter(Boolean),
+      yFmt: (v) => fmtNum(v, 1) + 'x',
+    });
+    if (chart) plot.appendChild(el('div', { class: 'op-wrap' }, chart));
+    const vals = pts.map((p) => p[1]);
+    const last = months[months.length - 1];
+    plot.appendChild(coStats([
+      stat('Latest ' + labels[key], last && last[key] != null ? fmtNum(last[key], 1) + 'x' : null),
+      stat('Min', fmtNum(Math.min.apply(null, vals), 1) + 'x'),
+      stat('Max', fmtNum(Math.max.apply(null, vals), 1) + 'x'),
+    ]));
+  }
+  draw(cov.ps > 0 || cov.pe == null ? 'ps' : 'pe');
+  body.push(chips, plot);
+  if (h.source) body.push(el('div', { class: 'source-label' }, 'source: ' + h.source));
+  if (h.method) body.push(el('div', { class: 'co-note' }, 'method: ' + h.method));
+  body.push(coDisclosure('historical notes', h.errors, h.notes));
+  return coCard('Historical valuation', ...body.filter(Boolean));
+}
+
+/* Why a DCF has no value: the backend's own reason (e.g. "DCF not
+   meaningful: negative free cash flow"), else the first note/error. */
+function coDcfReason(d) {
+  const msgs = [...(Array.isArray(d.notes) ? d.notes : []), ...(Array.isArray(d.errors) ? d.errors : [])]
+    .map(String);
+  const m = msgs.find((n) => /DCF not meaningful/i.test(n)) || msgs[0];
+  if (!m) return 'not calculable';
+  const short = m.replace(/^.*?(DCF not meaningful: [^(—]*).*$/i, '$1').trim();
+  return short.length > 90 ? short.slice(0, 87) + '…' : short;
+}
+
+/* Valuation stats + interactive DCF calculator + scenarios. */
+function coValuationCard(pkg, sym) {
+  const v = pkg.valuation || {};
+  if (pkg.quote_type === 'etf') {
+    /* Company multiples and the DCF do not apply to a fund. */
+    return coCard('Valuation',
+      coStats([
+        stat('Price', v.spot != null ? fmtUsd(Number(v.spot), 2) : null),
+        stat('Holdings P/E', v.pe != null ? fmtNum(Number(v.pe), 1) : null, 'P/E of the fund\'s holdings'),
+      ]),
+      el('div', { class: 'co-note faint' }, 'Forward P/E, P/S, P/B, EV multiples, FCF yield, PEG and the DCF are company measures — not applicable to ETFs.'));
+  }
+  const grid = coStats([
+    stat('Spot', v.spot != null ? '$' + fmtNum(Number(v.spot), 2) : null),
+    stat('P/E (TTM)', v.pe != null ? fmtNum(Number(v.pe), 1) : null),
+    stat('Forward P/E', v.forward_pe != null ? fmtNum(Number(v.forward_pe), 1) : null),
+    stat('P/S', v.ps != null ? fmtNum(Number(v.ps), 2) : null),
+    (() => {
+      const nm = Array.isArray(v.not_meaningful) && v.not_meaningful.includes('pb');
+      const src = (v.sources || {}).pb || '';
+      const asOf = /\((\d{4}-\d{2}-\d{2})\)/.exec(src);
+      return stat('P/B', v.pb != null ? fmtNum(Number(v.pb), 2) : nm ? 'n/m' : null,
+        nm ? 'equity ≤ 0 — not meaningful' : asOf ? 'book as of ' + asOf[1]
+          : /fallback/.test(src) ? 'Yahoo fallback' : null);
+    })(),
+    stat('EV/EBITDA', v.ev_ebitda != null ? fmtNum(Number(v.ev_ebitda), 1) : null),
+    stat('EV/Revenue', v.ev_revenue != null ? fmtNum(Number(v.ev_revenue), 2) : null),
+    stat('FCF yield', v.fcf_yield != null ? fmtNum(Number(v.fcf_yield) * 100, 2) + '%' : null),
+    stat('PEG', v.peg != null ? fmtNum(Number(v.peg), 2) : null),
+  ]);
+  const body = [grid];
+  if (v.sources) {
+    const src = typeof v.sources === 'object' ? Object.entries(v.sources).map(([k, val]) => k + ': ' + val).join(' · ') : String(v.sources);
+    body.push(el('div', { class: 'source-label' }, 'sources: ' + src));
+  } else if (v.source) {
+    body.push(el('div', { class: 'source-label' }, 'source: ' + v.source));
+  }
+
+  /* DCF calculator — assumptions are user inputs; the server does the math. */
+  const dcfOut = el('div', { class: 'co-dcf-out' });
+  function paintDcf(data) {
+    dcfOut.innerHTML = '';
+    const d = (data && data.dcf) || {};
+    const au = d.assumptions_used || {};
+    const per = d.per_share;
+    dcfOut.appendChild(coStats([
+      stat('DCF per share', per != null ? el('span', { class: clsPnl(per) }, '$' + fmtNum(Number(per), 2)) : null,
+        per != null ? 'vs spot ' + (v.spot != null ? '$' + fmtNum(Number(v.spot), 2) : '—') : coDcfReason(d)),
+      stat('Equity value', d.equity_value != null ? fmtUsdCompact(Number(d.equity_value)) : null),
+      stat('Enterprise value', d.enterprise_value != null ? fmtUsdCompact(Number(d.enterprise_value)) : null),
+      stat('PV of FCFs', d.present_value_fcfs != null ? fmtUsdCompact(Number(d.present_value_fcfs)) : null),
+      stat('Terminal value', d.terminal_value != null ? fmtUsdCompact(Number(d.terminal_value)) : null),
+    ]));
+    if (au && Object.keys(au).length) {
+      const aRows = coDcfAssumptionRows(au);
+      if (aRows.length) {
+        dcfOut.appendChild(el('div', { class: 'co-sub' }, 'Assumptions used'));
+        dcfOut.appendChild(table(['Assumption', { label: 'Value', num: true }, 'Source'], aRows));
+      }
+    }
+    if (Array.isArray(d.errors)) for (const e of d.errors) dcfOut.appendChild(el('div', { class: 'co-err' }, '⚠ ' + e));
+    /* Scenarios. */
+    const sc = (data && data.scenarios) || pkg.scenarios || {};
+    const sRows = [];
+    for (const name of ['bullish', 'neutral', 'bearish']) {
+      const s = sc[name];
+      if (s == null) { sRows.push([name, '—', '—', '—']); continue; }
+      if (typeof s === 'string') { sRows.push([name, '—', '—', s]); continue; }
+      sRows.push([
+        name,
+        s.per_share != null ? '$' + fmtNum(Number(s.per_share), 2) : '—',
+        s.equity_value != null ? fmtUsdCompact(Number(s.equity_value)) : '—',
+        s.enterprise_value != null ? fmtUsdCompact(Number(s.enterprise_value)) : '—',
+      ]);
+    }
+    dcfOut.appendChild(el('div', { class: 'co-sub' }, 'Scenarios'));
+    dcfOut.appendChild(table(
+      [{ label: 'Scenario' }, { label: 'Per share', num: true }, { label: 'Equity value', num: true }, { label: 'Enterprise value', num: true }],
+      sRows));
+    /* why a scenario is blank (e.g. ordering withheld, guard): route-level errors/notes */
+    if (data && Array.isArray(data.errors)) for (const e of data.errors) dcfOut.appendChild(el('div', { class: 'co-err' }, '⚠ ' + e));
+    const scDisc = data && Array.isArray(data.notes) && data.notes.length ? coDisclosure('Scenario notes', [], data.notes) : null;
+    if (scDisc) dcfOut.appendChild(scDisc);
+    const dcfDisc = coDisclosure('DCF notes', d.errors, d.notes);
+    if (dcfDisc) dcfOut.appendChild(dcfDisc);
+  }
+
+  const num = (label, id, value, step) => el('div', { class: 'form-field' },
+    el('label', { for: id }, label),
+    el('input', { class: 'input', id, type: 'number', value: String(value), step: String(step), min: '0' }));
+  const gIn = num('FCF growth %/yr', 'co-dcf-g', 10, 0.5);
+  const dIn = num('Discount rate %/yr', 'co-dcf-d', 10, 0.5);
+  const tIn = num('Terminal growth %/yr', 'co-dcf-t', 2.5, 0.25);
+  const yIn = num('Years', 'co-dcf-y', 10, 1);
+  const recalc = el('button', { class: 'btn btn-primary', type: 'button' }, 'Recompute DCF');
+  recalc.addEventListener('click', async () => {
+    const g = Number($('#co-dcf-g').value) / 100;
+    const dr = Number($('#co-dcf-d').value) / 100;
+    const tg = Number($('#co-dcf-t').value) / 100;
+    const yrs = Math.round(Number($('#co-dcf-y').value));
+    if (!isFinite(g) || !isFinite(dr) || !isFinite(tg) || !isFinite(yrs) || yrs < 1 || yrs > 20) {
+      toast('Enter valid DCF assumptions', 'warn');
+      return;
+    }
+    recalc.disabled = true;
+    dcfOut.innerHTML = '';
+    dcfOut.appendChild(spinner('Running DCF…'));
+    try {
+      const data = await api('/company/' + encodeURIComponent(sym) + '/dcf?growth=' + g + '&discount=' + dr
+        + '&terminal=' + tg + '&years=' + yrs);
+      paintDcf(data);
+    } catch (e) {
+      dcfOut.innerHTML = '';
+      dcfOut.appendChild(unavailable(e.message || String(e), null));
+    } finally {
+      recalc.disabled = false;
+    }
+  });
+  body.push(el('div', { class: 'co-sub' }, 'DCF calculator (deterministic — server-computed)'));
+  body.push(el('div', { class: 'form-row co-dcf-form' }, gIn, dIn, tIn, yIn, recalc));
+  body.push(dcfOut);
+  if (pkg.dcf) paintDcf({ dcf: pkg.dcf, scenarios: pkg.scenarios });
+  body.push(coDisclosure('valuation notes', v.errors, v.notes));
+  return coCard('Valuation & DCF', ...body);
+}
+
+/* SEC filings, insiders, institutions, offerings, risk-factor diff. */
+function coSecCard(pkg) {
+  const s = pkg.sec;
+  if (!s) return coCard('SEC filings', emptyTable('SEC block unavailable'));
+  const fi = s.filing_intelligence || {};
+  const body = [];
+  body.push(coStats([
+    stat('CIK', fi.cik != null ? String(fi.cik) : null),
+    stat('Entity', fi.entity_name || null),
+    stat('Filings tracked', Array.isArray(fi.periodic) ? String(fi.periodic.length) : null),
+  ]));
+  const periodic = Array.isArray(fi.periodic) ? fi.periodic : [];
+  if (periodic.length) {
+    const byForm = {};
+    for (const f of periodic) {
+      const form = String((f || {}).form || '?');
+      byForm[form] = (byForm[form] || 0) + 1;
+    }
+    body.push(el('div', { class: 'co-chiprow' },
+      ...Object.entries(byForm).map(([form, n]) => chip(form + ' ×' + n, false))));
+    body.push(table(
+      ['Form', 'Filed', 'Period', 'Document'],
+      periodic.slice(0, 25).map((f) => [
+        String((f || {}).form || '—'),
+        String((f || {}).filing_date || '—'),
+        String((f || {}).report_date || '—'),
+        (f || {}).primary_document_url
+          ? el('a', { href: String(f.primary_document_url), target: '_blank', rel: 'noopener noreferrer' }, 'view')
+          : '—',
+      ])));
+  } else {
+    body.push(emptyTable('no periodic filings found'));
+  }
+  const ins = s.insiders;
+  if (ins && typeof ins === 'object') {
+    body.push(el('div', { class: 'co-sub' }, 'Insider activity (Form 4)'));
+    body.push(coStats([
+      stat('Net insider shares (90d)', ins.net_insider_shares_90d != null
+        ? el('span', { class: clsPnl(ins.net_insider_shares_90d) }, fmtCompact(Number(ins.net_insider_shares_90d)))
+        : null),
+      stat('Form 4 filings', Array.isArray(ins.filings) ? String(ins.filings.length) : null,
+        ins.as_of ? 'as of ' + ins.as_of : null),
+    ]));
+  }
+  const inst = s.institutional;
+  if (inst && typeof inst === 'object' && Array.isArray(inst.holders) && inst.holders.length) {
+    body.push(el('div', { class: 'co-sub' }, 'Institutional holders'));
+    body.push(coStats([
+      stat('Insiders %', inst.insiders_pct != null ? fmtNum(Number(inst.insiders_pct) * 100, 1) + '%' : null),
+      stat('Institutions %', inst.institutions_pct != null ? fmtNum(Number(inst.institutions_pct) * 100, 1) + '%' : null),
+      stat('Institutions (float) %', inst.institutions_float_pct != null ? fmtNum(Number(inst.institutions_float_pct) * 100, 1) + '%' : null),
+    ]));
+    body.push(table(
+      ['Holder', '% held', 'Shares', 'Value', 'Reported'],
+      inst.holders.slice(0, 8).map((h) => [
+        String((h || {}).holder || '—'),
+        (h || {}).pct_held != null ? fmtNum(Number(h.pct_held) * 100, 2) + '%' : '—',
+        (h || {}).shares != null ? fmtCompact(Number(h.shares)) : '—',
+        (h || {}).value != null ? fmtUsdCompact(Number(h.value)) : '—',
+        String((h || {}).date_reported || '—'),
+      ])));
+  }
+  const od = s.offerings;
+  if (od && typeof od === 'object' && !Array.isArray(od)) {
+    /* Dilution vs buybacks are reported separately (blocker #4). */
+    const dil = Array.isArray(od.dilution_events) ? od.dilution_events : [];
+    const buy = Array.isArray(od.buyback_events) ? od.buyback_events : [];
+    body.push(el('div', { class: 'co-sub' }, 'Share count: dilution vs buybacks'));
+    body.push(coStats([
+      stat('Dilution steps (>2%)', String(dil.length)),
+      stat('Buyback steps (>2%)', String(buy.length)),
+      stat('Series points', String((od.share_count_history || []).length)),
+    ]));
+    if (od.share_series_source) body.push(el('div', { class: 'co-note faint' }, 'source: ' + od.share_series_source));
+    /* One table, newest first across both kinds; latest 8 by default. */
+    const events = dil.map((e) => ['dilution', e]).concat(buy.map((e) => ['buyback', e]))
+      .sort((a, b) => String(b[1].to_period || '').localeCompare(String(a[1].to_period || '')));
+    const rows = events.map(([kind, e]) => [
+      kind, String(e.from_period || '—') + ' → ' + String(e.to_period || '—'),
+      e.shares_to != null ? fmtCompact(Number(e.shares_to)) : '—',
+      e.pct_change != null ? (Number(e.pct_change) > 0 ? '+' : '') + fmtNum(Number(e.pct_change), 1) + '%' : '—',
+    ]);
+    if (rows.length) body.push(coRecentTable(['Type', 'Periods', { label: 'Shares after', num: true }, { label: 'Change', num: true }], rows));
+    const offs = Array.isArray(od.offerings) ? od.offerings : [];
+    if (offs.length) {
+      const box = el('details', { class: 'co-disclosure' },
+        el('summary', {}, 'Offerings / S-1 / S-3 / 424B activity (' + offs.length + ')'));
+      const list = el('div', { class: 'co-disclosure-body' });
+      for (const o of offs.slice(0, 10)) list.appendChild(genericItem(o));
+      box.appendChild(list);
+      body.push(box);
+    }
+  } else if (od != null) {
+    const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Offerings / S-1 activity'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    for (const o of (Array.isArray(od) ? od : [od]).slice(0, 10)) list.appendChild(genericItem(o));
+    box.appendChild(list);
+    body.push(box);
+  }
+  const rfd = s.risk_factor_diff;
+  if (rfd && typeof rfd === 'object') {
+    const numOr = (v) => (v == null ? '—' : String(v));
+    const box = el('details', { class: 'co-disclosure' },
+      el('summary', {}, 'Risk-factor diff — +' + numOr(rfd.added_sentences)
+        + ' / −' + numOr(rfd.removed_sentences) + ' sentences'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    list.appendChild(el('div', { class: 'co-note' },
+      'paragraphs +' + numOr(rfd.added_paragraphs) + ' / −' + numOr(rfd.removed_paragraphs)));
+    for (const sent of (Array.isArray(rfd.added_samples) ? rfd.added_samples : []).slice(0, 5)) {
+      list.appendChild(el('div', { class: 'co-note' }, '+ ' + coShort(sent, 320)));
+    }
+    for (const sent of (Array.isArray(rfd.removed_samples) ? rfd.removed_samples : []).slice(0, 5)) {
+      list.appendChild(el('div', { class: 'co-note' }, '− ' + coShort(sent, 320)));
+    }
+    if (rfd.latest && rfd.latest.url) {
+      list.appendChild(el('div', { class: 'co-note faint' },
+        'latest ', el('a', { href: String(rfd.latest.url), target: '_blank', rel: 'noopener noreferrer' },
+          String(rfd.latest.accession || '10-K')),
+        rfd.previous && rfd.previous.url ? el('span', {}, ' vs ') : null,
+        rfd.previous && rfd.previous.url ? el('a', { href: String(rfd.previous.url), target: '_blank', rel: 'noopener noreferrer' },
+          String(rfd.previous.accession || 'prior')) : null));
+    }
+    box.appendChild(list);
+    body.push(box);
+  }
+  body.push(coDisclosure('SEC notes', s.errors, s.notes));
+  return coCard('SEC filings & ownership', ...body);
+}
+
+/* Time-series table, rows already newest first: the latest `n` (default 8
+   quarters) with a "Show all" toggle for the rest. */
+function coRecentTable(headers, rows, n = 8) {
+  if (rows.length <= n) return table(headers, rows);
+  const wrap = el('div');
+  let all = false;
+  const btn = el('button', { class: 'btn btn-sm', type: 'button' });
+  const paint = () => {
+    wrap.innerHTML = '';
+    wrap.appendChild(table(headers, all ? rows : rows.slice(0, n)));
+    btn.textContent = all ? 'Show latest ' + n : 'Show all ' + rows.length;
+    wrap.appendChild(btn);
+  };
+  btn.addEventListener('click', () => { all = !all; paint(); });
+  paint();
+  return wrap;
+}
+
+/* Yahoo recommendation periods: "0m" current month, "-1m" one month ago. */
+function coRatingsPeriod(p) {
+  const m = /^(-?\d+)m$/.exec(String(p));
+  if (!m) return String(p);
+  const k = Math.abs(Number(m[1]));
+  return k === 0 ? 'current month' : k === 1 ? '1 month ago' : k + ' months ago';
+}
+
+/* Earnings card: surprises, ratings, targets, estimates, 8-K guidance. */
+function coEarningsCard(pkg) {
+  const e = pkg.earnings;
+  if (!e) return coCard('Earnings', emptyTable('earnings block unavailable'));
+  const body = [];
+  body.push(coStats([
+    stat('Next earnings', e.next_earnings_date || null),
+    stat('Surprises tracked', Array.isArray(e.surprises) ? String(e.surprises.length) : null),
+  ]));
+  if (Array.isArray(e.surprises) && e.surprises.length) {
+    /* Newest first. Surprise % is n/m when |estimate| < $0.05 or the
+       estimate and actual differ in sign; the $ difference is shown then. */
+    const rows = e.surprises.filter((s) => s && typeof s === 'object').slice()
+      .sort((a, b) => String(b.reported_date || b.period || '').localeCompare(String(a.reported_date || a.period || '')));
+    body.push(coRecentTable(
+      ['Reported', { label: 'Estimate', num: true }, { label: 'Actual', num: true },
+        { label: 'Surprise', num: true }],
+      rows.map((s) => {
+        const usd = s.surprise_usd != null ? Number(s.surprise_usd)
+          : (s.eps_actual != null && s.eps_estimate != null ? Number(s.eps_actual) - Number(s.eps_estimate) : null);
+        let surprise = null;
+        if (s.surprise_pct != null) {
+          surprise = el('span', { class: clsPnl(s.surprise_pct) }, fmtSigned(Number(s.surprise_pct), 1) + '%');
+        } else if (s.surprise_not_meaningful) {
+          surprise = el('span', { title: 'surprise % not meaningful: estimate within ±$0.05 of zero, or estimate and actual of opposite sign — $ difference shown' },
+            el('span', { class: 'dim' }, 'n/m '),
+            usd != null ? el('span', { class: clsPnl(usd) }, (usd >= 0 ? '+' : '') + fmtUsd(usd, 2)) : null);
+        }
+        return [
+          String(s.reported_date || s.period || '—'),
+          s.eps_estimate != null ? fmtUsd(Number(s.eps_estimate), 2) : null,
+          s.eps_actual != null ? fmtUsd(Number(s.eps_actual), 2) : null,
+          surprise,
+        ];
+      })));
+  } else {
+    body.push(emptyTable('no earnings surprises in window'));
+  }
+  const r = e.ratings;
+  if (r && typeof r === 'object') {
+    const chips = Object.entries(r)
+      .filter(([k, v]) => k !== 'period' && v != null && Number(v) > 0)
+      .map(([k, v]) => chip(k.replace(/_/g, ' ') + ' ×' + fmtNum(Number(v), 0), false));
+    if (chips.length) {
+      body.push(el('div', { class: 'co-sub' }, 'Analyst ratings' + (r.period ? ' (' + coRatingsPeriod(r.period) + ')' : '')));
+      body.push(el('div', { class: 'co-chiprow' }, ...chips));
+    }
+  }
+  const pt = e.price_targets;
+  if (pt && typeof pt === 'object') {
+    body.push(el('div', { class: 'co-sub' }, 'Analyst price targets'));
+    body.push(coStats([
+      stat('Current', pt.current != null ? '$' + fmtNum(Number(pt.current), 2) : null),
+      stat('Mean', pt.mean != null ? '$' + fmtNum(Number(pt.mean), 2) : null),
+      stat('Median', pt.median != null ? '$' + fmtNum(Number(pt.median), 2) : null),
+      stat('Low', pt.low != null ? '$' + fmtNum(Number(pt.low), 2) : null),
+      stat('High', pt.high != null ? '$' + fmtNum(Number(pt.high), 2) : null),
+    ]));
+  }
+  if (e.estimates && typeof e.estimates === 'object' && Object.keys(e.estimates).length) {
+    const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Estimates'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    const es = e.estimates;
+    const range = Array.isArray(es.revenue_estimate_range) && es.revenue_estimate_range.length === 2
+      ? fmtUsdCompact(es.revenue_estimate_range[0]) + ' – ' + fmtUsdCompact(es.revenue_estimate_range[1]) : null;
+    list.appendChild(table(['Estimate', { label: 'Value', num: true }], [
+      ['Next quarter EPS', es.next_eps_estimate != null ? fmtUsd(Number(es.next_eps_estimate), 2) : null],
+      ['Next quarter revenue', es.next_revenue_estimate != null ? fmtUsdCompact(Number(es.next_revenue_estimate)) : null],
+      ['Revenue range', range],
+    ]));
+    if (es.source) list.appendChild(el('div', { class: 'source-label' }, 'source: ' + es.source));
+    box.appendChild(list);
+    body.push(box);
+  }
+  if (e.growth_trends && typeof e.growth_trends === 'object' && Object.keys(e.growth_trends).length) {
+    /* {metric: {period: pct}} → period rows × metric columns. */
+    const metrics = Object.keys(e.growth_trends).filter((k) => e.growth_trends[k] && typeof e.growth_trends[k] === 'object');
+    const periods = [];
+    for (const m of metrics) {
+      for (const p of Object.keys(e.growth_trends[m])) if (!periods.includes(p)) periods.push(p);
+    }
+    periods.sort();
+    if (metrics.length && periods.length) {
+      body.push(el('div', { class: 'co-sub' }, 'Growth trends (% YoY)'));
+      body.push(table(
+        ['Period', ...metrics.map((m) => ({ label: m.replace(/_yoy$/, ''), num: true }))],
+        periods.map((p) => [String(p).slice(0, 7),
+          ...metrics.map((m) => {
+            const v = e.growth_trends[m][p];
+            if (v == null) return coIsNm(e.growth_not_meaningful, m, p) ? coNm() : null;
+            return el('span', { class: clsPnl(v) }, fmtSigned(Number(v), 1) + '%');
+          })])));
+    }
+  }
+  const g = e.guidance;
+  if (g && typeof g === 'object') {
+    const cands = Array.isArray(g.candidates) ? g.candidates : [];
+    const box = el('details', { class: 'co-disclosure' },
+      el('summary', {}, '8-K guidance candidates (' + cands.length + ') — links to primary documents only'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    if (g.note) list.appendChild(el('div', { class: 'co-note faint' }, String(g.note)));
+    for (const cnd of cands.slice(0, 10)) {
+      const row = el('div', { class: 'news-item' });
+      if (cnd && cnd.url) {
+        row.appendChild(el('a', { href: String(cnd.url), target: '_blank', rel: 'noopener noreferrer' },
+          String(cnd.form || '8-K') + ' ' + String(cnd.filing_date || '')));
+      } else {
+        row.appendChild(document.createTextNode(String((cnd || {}).form || '8-K')));
+      }
+      if (cnd && cnd.excerpt) row.appendChild(el('div', { class: 'faint' }, coShort(cnd.excerpt, 240)));
+      list.appendChild(row);
+    }
+    if (!cands.length) list.appendChild(el('div', { class: 'faint' }, 'no candidates in window'));
+    box.appendChild(list);
+    body.push(box);
+  }
+  body.push(coDisclosure('earnings notes', e.errors, e.notes));
+  return coCard('Earnings', ...body);
+}
+
+/* Dividends card — ETF branch shows distributions + fund extras; company
+   branch shows the distribution history (empty is reported honestly). */
+function coDividendsCard(pkg) {
+  const d = pkg.dividends;
+  if (!d) return coCard('Dividends & distributions', emptyTable('dividends block unavailable'));
+  const isEtf = pkg.quote_type === 'etf' || d.etf_extras != null;
+  const body = [];
+  const dists = Array.isArray(d.distributions) ? d.distributions : [];
+  if (dists.length) {
+    body.push(table(
+      ['Ex-date', 'Amount'],
+      dists.slice(-14).reverse().map((r) => [
+        String((r || {}).ex_date || '—'),
+        (r || {}).amount != null ? fmtNum(Number(r.amount), 4) : '—',
+      ])));
+  } else {
+    body.push(emptyTable('no distributions in the available window'));
+  }
+  const at = d.annual_totals;
+  if (at && typeof at === 'object' && Object.keys(at).length) {
+    const years = Object.keys(at).sort();
+    const partialYrs = new Set((d.partial_years || []).map(String));
+    const bars = years.map((y) => ({ label: partialYrs.has(String(y)) ? y + '*' : y,
+      value: at[y] != null ? Number(at[y]) : null }));
+    const chart = opBarsSvg(bars, {
+      w: 560, h: 200, aria: 'distributions per year',
+      barFmt: (v) => fmtNum(v, 2), yFmt: (v) => fmtNum(v, 2),
+    });
+    if (chart) {
+      body.push(el('div', { class: 'co-sub' }, 'Distributions per year'));
+      body.push(el('div', { class: 'op-wrap' }, chart));
+      if (partialYrs.size) body.push(el('div', { class: 'co-note faint' }, '* partial year (not wholly inside the data window)'));
+    }
+  }
+  body.push(coStats([
+    stat('Frequency', d.frequency || null),
+    stat('Variable', d.variable_distributions != null ? (d.variable_distributions ? 'yes' : 'no') : null),
+    /* payout ratio / FCF coverage are company measures: hidden for funds */
+    isEtf ? null : stat('Payout ratio', d.payout_ratio != null ? fmtNum(Number(d.payout_ratio), 3) : null,
+      d.payout_ratio == null ? 'not scoreable' : null),
+    isEtf ? null : stat('Coverage', d.coverage != null ? fmtNum(Number(d.coverage), 2) : null),
+    stat('CAGR', d.cagr != null ? fmtNum(Number(d.cagr), 1) + '%' : null,
+      d.cagr != null ? 'full calendar years only' : null),
+  ]));
+  body.push(coDividendYearTable(d));
+  if (d.upcoming && typeof d.upcoming === 'object') {
+    const u = d.upcoming;
+    if (u.ex_dividend_date || u.dividend_date || u.amount != null) {
+      body.push(coStats([
+        stat('Next ex-date', u.ex_dividend_date || null),
+        stat('Next pay date', u.dividend_date || null),
+        stat('Amount', u.amount != null ? fmtNum(Number(u.amount), 4) : null),
+      ]));
+    }
+  }
+  if (d.pay_date_source_note) body.push(el('div', { class: 'co-note faint' }, d.pay_date_source_note));
+  const ex = d.etf_extras;
+  if (ex && typeof ex === 'object') {
+    /* category / family / legal type / assets live in the Fund overview card */
+    body.push(el('div', { class: 'co-sub' }, 'Fund return'));
+    body.push(coStats([
+      (() => {
+        const w = ex.total_return_proxy_window;
+        return stat('Total return (proxy)', ex.total_return_proxy != null
+          ? fmtNum(Number(ex.total_return_proxy) * 100, 1) + '%' : null,
+          w ? w.start + ' → ' + w.end + ': ' + fmtUsd(Number(w.start_close), 2) + ' → ' + fmtUsd(Number(w.end_close), 2)
+            + ' + ' + fmtUsd(Number(w.distributions), 2) + ' distributions; price-based, not NAV' : null);
+      })(),
+    ]));
+    if (ex.nav_note) body.push(el('div', { class: 'co-note faint' }, 'NAV: ' + ex.nav_note));
+    const th = Array.isArray(ex.top_holdings) ? ex.top_holdings : [];
+    if (th.length) {
+      body.push(el('div', { class: 'co-sub' }, 'Top holdings'));
+      body.push(table(['Holding', '% of fund'], th.slice(0, 10).map((h) => [
+        String((h || {}).name || '—'),
+        (h || {}).pct != null ? fmtNum(Number(h.pct) * 100, 2) + '%' : '—',
+      ])));
+    }
+    const sw = ex.sector_weightings;
+    if (sw && typeof sw === 'object') {
+      const entries = Object.entries(sw)
+        .map(([k, v]) => ({ label: k.replace(/_/g, ' '), value: v != null ? Number(v) * 100 : null }))
+        .sort((a, b) => (b.value || 0) - (a.value || 0))
+        .slice(0, 8);
+      const chart = opBarsSvg(entries, {
+        w: 560, h: 210, aria: 'sector weightings by percent',
+        barFmt: (v) => fmtNum(v, 1) + '%', yFmt: (v) => fmtNum(v, 0) + '%',
+      });
+      if (chart) {
+        body.push(el('div', { class: 'co-sub' }, 'Sector weightings (%)'));
+        body.push(el('div', { class: 'op-wrap' }, chart));
+      }
+    }
+  }
+  if (!isEtf && d.composition && typeof d.composition === 'object') {
+    body.push(el('div', { class: 'co-note faint' },
+      'Distribution composition: ordinary ' + (d.composition.ordinary == null ? 'n/a' : d.composition.ordinary)
+      + ', return of capital ' + (d.composition.return_of_capital == null ? 'n/a' : d.composition.return_of_capital)
+      + (d.composition.note ? ' — ' + d.composition.note : '')));
+  }
+  body.push(coDisclosure('dividends notes', d.errors, d.notes));
+  return coCard(isEtf ? 'Dividends & fund profile' : 'Dividends & distributions', ...body);
+}
+
+/* Distributions per calendar year: total and YoY growth. Years not wholly
+   inside the data window (server: partial_years) show "partial year" and
+   are never used for growth. */
+function coDividendYearTable(d) {
+  const at = d.annual_totals;
+  if (!at || typeof at !== 'object' || !Object.keys(at).length) return null;
+  const partial = new Set((d.partial_years || []).map(String));
+  const yoy = d.yoy_growth && typeof d.yoy_growth === 'object' ? d.yoy_growth : {};
+  const rows = Object.keys(at).sort().reverse().map((y) => {
+    const g = yoy[y];
+    let growth = null;
+    if (g != null) growth = el('span', { class: clsPnl(g) }, fmtSigned(Number(g), 1) + '%');
+    else if (partial.has(String(y))) growth = el('span', { class: 'dim' }, 'partial year');
+    return [String(y), at[y] != null ? fmtUsd(Number(at[y]), 4) : null, growth];
+  });
+  return el('div', {},
+    el('div', { class: 'co-sub' }, 'Distributions by year'),
+    table(['Year', { label: 'Total', num: true }, { label: 'YoY growth', num: true }], rows));
+}
+
+/* Fundamental score card: total + per-component bars. */
+function coScoreCard(pkg) {
+  const s = pkg.score;
+  if (!s || typeof s !== 'object') return coCard('Fundamental score', emptyTable('score unavailable'));
+  const total = s.total != null ? Number(s.total) : null;
+  const cls = total == null ? '' : total >= 70 ? 'pos' : total >= 40 ? '' : 'neg';
+  const body = [];
+  body.push(el('div', { class: 'co-score-head' },
+    el('div', { class: 'co-score-total ' + cls }, total == null ? '—' : fmtNum(total, 1)),
+    el('div', {},
+      el('div', { class: 'co-chiprow' },
+        chip(String(s.methodology || 'unknown'), false),
+        chip('rubric ' + String(s.rubric_version || '?'), false)),
+      el('div', { class: 'co-score-bar' },
+        el('div', {
+          class: 'co-score-fill ' + cls,
+          style: 'width:' + (total == null ? 0 : Math.max(0, Math.min(100, total))) + '%',
+        })))));
+  const comps = s.components && typeof s.components === 'object' ? s.components : null;
+  if (comps && Object.keys(comps).length) {
+    const rows = Object.entries(comps).map(([name, c]) => {
+      const sc = c && c.score != null ? Number(c.score) : null;
+      const missing = c && Array.isArray(c.missing) ? c.missing : [];
+      const used = c && Array.isArray(c.inputs_used) ? c.inputs_used : [];
+      return el('div', { class: 'co-comp' },
+        el('div', { class: 'co-comp-name' }, name.replace(/_/g, ' ')),
+        el('div', { class: 'co-comp-bar' },
+          el('div', {
+            class: 'co-comp-fill ' + (sc == null ? 'co-comp-na' : sc >= 70 ? 'pos' : sc >= 40 ? '' : 'neg'),
+            style: 'width:' + (sc == null ? 0 : Math.max(0, Math.min(100, sc))) + '%',
+          })),
+        el('div', { class: 'co-comp-score ' + (sc == null ? 'faint' : clsPnl(sc - 50)) },
+          sc == null ? 'n/a' : fmtNum(sc, 0)),
+        el('div', { class: 'co-comp-meta faint' },
+          used.length ? 'uses: ' + used.slice(0, 3).join(', ') : '',
+          missing.length ? ' · missing: ' + missing.slice(0, 3).join(', ') : ''));
+    });
+    body.push(...rows);
+  }
+  if (Array.isArray(s.missing) && s.missing.length) {
+    body.push(el('div', { class: 'co-note faint' },
+      'components excluded from scoring: ' + s.missing.map((m) => String(m)).join(', ')));
+  }
+  if (s.weights_used && typeof s.weights_used === 'object' && Object.keys(s.weights_used).length) {
+    const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Component weights (renormalised)'));
+    const list = el('div', { class: 'co-disclosure-body' });
+    list.appendChild(table(['Component', { label: 'Weight', num: true }],
+      Object.entries(s.weights_used).map(([k, wv]) =>
+        [k.replace(/_/g, ' '), wv != null ? fmtNum(Number(wv) * 100, 1) + '%' : '—'])));
+    box.appendChild(list);
+    body.push(box);
+  }
+  body.push(coDisclosure('score notes', null, s.notes));
+  return coCard('Fundamental score', ...body);
+}
+
+VIEWS.company = {
+  title: 'Company Research',
+  async render(c, param, query) {
+    const host = el('div');
+    c.innerHTML = ''; /* drop the router's "Loading <view>…" placeholder */
+    c.appendChild(host);
+    const initial = ((param || (query && query.symbol) || getStoredSym() || '')).trim().toUpperCase();
+    host.appendChild(symbolBar(initial, (s) => {
+      location.hash = '#/company/' + encodeURIComponent(s);
+    }));
+    const content = el('div');
+    host.appendChild(content);
+    if (!initial) {
+      content.appendChild(el('div', { class: 'loading-box dim' }, 'Enter a symbol to load company research.'));
+      return;
+    }
+    if (!CO_SYMBOL_RE.test(initial)) {
+      content.appendChild(unavailable('Invalid symbol "' + initial + '" — use 1-12 letters/digits, dots or hyphens (e.g. AAPL, BRK.B).', null));
+      return;
+    }
+    const sym = initial;
+    setStoredSym(sym);
+    content.innerHTML = '';
+    content.appendChild(spinner('Loading company package for ' + sym + '…'));
+    let pkg;
+    try {
+      pkg = await api('/company/' + encodeURIComponent(sym));
+    } catch (e) {
+      content.innerHTML = '';
+      content.appendChild(unavailable(e.message || String(e), () => renderRoute()));
+      return;
+    }
+    content.innerHTML = '';
+    /* Header strip. */
+    const prof = pkg.profile || {};
+    const header = el('div', { class: 'co-header' },
+      el('div', { class: 'co-header-title' },
+        el('h2', {}, String(prof.name || sym) + ' ', el('span', { class: 'mono dim' }, sym)),
+        el('div', { class: 'co-chiprow' },
+          chip(String(pkg.quote_type || 'unknown'), false),
+          pkg.as_of ? chip('as of ' + pkg.as_of, false) : null,
+          pkg.generated_at_utc ? chip('generated ' + fmtUtc(pkg.generated_at_utc), false) : null,
+          el('button', {
+            class: 'btn btn-sm', type: 'button',
+            onclick: () => { location.hash = '#/compare?symbols=' + encodeURIComponent(sym); },
+          }, 'Compare…'))),
+      pkg.source ? el('div', { class: 'source-label' }, 'source: ' + pkg.source) : null);
+    content.appendChild(header);
+    content.appendChild(coHeadline(pkg));
+    const grid = el('div', { class: 'co-grid' });
+    /* Sections the server marks not applicable (ETFs: statements, health,
+       DCF, historical, SEC, earnings) collapse into one line — never cards
+       full of "—" or 0 counts. */
+    const na = new Set(Array.isArray(pkg.not_applicable) ? pkg.not_applicable : []);
+    grid.appendChild(coScoreCard(pkg));
+    grid.appendChild(coOverviewCard(pkg));
+    if (!na.has('statements')) grid.appendChild(coStatementsCard(pkg));
+    if (!na.has('health')) grid.appendChild(coHealthCard(pkg));
+    grid.appendChild(coValuationCard(pkg, sym));
+    if (!na.has('historical')) grid.appendChild(coHistoricalCard(pkg));
+    if (!na.has('sec')) grid.appendChild(coSecCard(pkg));
+    if (!na.has('earnings')) grid.appendChild(coEarningsCard(pkg));
+    grid.appendChild(coDividendsCard(pkg));
+    content.appendChild(grid);
+    if (na.size) {
+      const names = { statements: 'financial statements', health: 'financial health',
+        dcf: 'DCF calculator', historical: 'historical valuation',
+        sec: 'SEC filings, insiders & dilution', earnings: 'earnings' };
+      content.appendChild(el('div', { class: 'co-note faint co-na-line' },
+        'Not applicable to ' + (pkg.quote_type === 'etf' ? 'ETFs' : 'this instrument') + ': '
+        + [...na].map((k) => names[k] || k).join(', ') + '.'));
+    }
+    content.appendChild(coPackageIssues(pkg));
+  },
+};
+
+/* Headline tiles under the page title: price and, for ETFs and dividend
+   payers, trailing yield (last year of distributions / price) and forward
+   yield when the provider gives a forward rate. */
+function coHeadline(pkg) {
+  const v = pkg.valuation || {};
+  const d = pkg.dividends || {};
+  const tiles = [stat('Price', v.spot != null ? fmtUsd(Number(v.spot), 2) : null)];
+  const pays = Array.isArray(d.distributions) && d.distributions.length > 0;
+  if (pkg.quote_type === 'etf' || pays) {
+    const b = d.trailing_yield_basis;
+    tiles.push(stat('Trailing yield', d.trailing_yield != null ? fmtNum(Number(d.trailing_yield), 2) + '%' : null,
+      b ? 'last ' + b.payments + ' distributions ' + fmtUsd(Number(b.amount), 2) + ' (' + b.from + ' – ' + b.to + ') / price'
+        : (pays ? null : 'no distributions')));
+    if (d.forward_yield != null) {
+      tiles.push(stat('Forward yield', fmtNum(Number(d.forward_yield), 2) + '%', 'forward annual rate / price'));
+    }
+  }
+  if (pkg.quote_type === 'etf') {
+    const ex = d.etf_extras || {};
+    tiles.push(stat('Category', ex.category || (pkg.profile || {}).category || null));
+    tiles.push(stat('Holdings P/E', v.pe != null ? fmtNum(Number(v.pe), 1) : null, 'P/E of the fund\'s holdings'));
+  }
+  return el('div', { class: 'co-headline' }, coStats(tiles));
+}
+
+/* Overview/research card — profile + business summary. */
+function coOverviewCard(pkg) {
+  const p = pkg.profile || {};
+  const isEtf = pkg.quote_type === 'etf';
+  const ex = ((pkg.dividends || {}).etf_extras) || {};
+  const body = [];
+  body.push(coStats(isEtf ? [
+    /* Funds have no sector/industry/employees: show the fund's category. */
+    stat('Category', ex.category || p.category || null),
+    stat('Fund family', ex.family || p.fund_family || null),
+    stat('Legal type', ex.legal_type || null),
+    stat('Total assets', ex.total_assets != null ? fmtUsdCompact(Number(ex.total_assets)) : null),
+  ] : [
+    stat('Sector', p.sector || null),
+    stat('Industry', p.industry || null),
+    stat('Employees', p.employees != null || p.fullTimeEmployees != null
+      ? fmtInt(Number(p.employees != null ? p.employees : p.fullTimeEmployees)) : null),
+    stat('Quote type', pkg.quote_type || null),
+  ]));
+  if (p.business_summary) {
+    const txt = String(p.business_summary);
+    if (txt.length > 280) {
+      const box = el('details', { class: 'co-disclosure' }, el('summary', {}, 'Business summary'));
+      box.appendChild(el('div', { class: 'co-disclosure-body' }, txt));
+      body.push(box);
+    } else {
+      body.push(el('div', { class: 'co-note' }, txt));
+    }
+  }
+  for (const key of ['segments', 'customer_concentration', 'competitive_positioning', 'research_signals']) {
+    /* skip empty containers (e.g. research_signals {backlog: [], …}) */
+    const val = p[key];
+    const empty = val == null || (Array.isArray(val) && !val.length)
+      || (typeof val === 'object' && !Array.isArray(val)
+        && Object.values(val).every((x) => x == null || (Array.isArray(x) && !x.length)));
+    if (!empty) {
+      const box = el('details', { class: 'co-disclosure' }, el('summary', {}, key.replace(/_/g, ' ')));
+      const list = el('div', { class: 'co-disclosure-body' });
+      if (Array.isArray(p[key])) {
+        for (const item of p[key]) list.appendChild(genericItem(item));
+      } else if (typeof p[key] === 'object') {
+        list.appendChild(quoteTable(p[key]));
+      } else {
+        list.appendChild(document.createTextNode(String(p[key])));
+      }
+      box.appendChild(list);
+      body.push(box);
+    }
+  }
+  if (pkg.quote_type !== 'etf') {
+    body.push(el('div', { class: 'co-note' },
+      'Revenue segments, customer concentration and competitive positioning: not yet available.'));
+  }
+  return coCard(isEtf ? 'Fund overview' : 'Company overview', ...body);
+}
+
+/* ============================================================================
+   VIEW: Compare (v0.5 §5)
+   #/compare?symbols=A,B[,C,D] — side-by-side core metrics from /api/compare.
+   ========================================================================== */
+
+const CO_CMP_COLS = [
+  { key: 'score_total', label: 'Score', fmt: (v) => el('span', { class: v >= 70 ? 'pos' : v >= 40 ? '' : 'neg' }, fmtNum(v, 1)) },
+  { key: 'quote_type', label: 'Type', fmt: (v) => chip(String(v || '—'), false) },
+  { key: 'pe', label: 'P/E', fmt: (v) => fmtNum(v, 1) },
+  { key: 'ps', label: 'P/S', fmt: (v) => fmtNum(v, 2) },
+  { key: 'pb', label: 'P/B', fmt: (v) => fmtNum(v, 2) },
+  { key: 'fcf_yield', label: 'FCF yield', fmt: (v) => fmtNum(v * 100, 2) + '%' },
+  { key: 'revenue_growth', label: 'Rev growth', period: 'revenue_growth_period', fmt: (v) => fmtNum(v, 1) + '%' },
+  { key: 'net_margin', label: 'Net margin', period: 'net_margin_period', fmt: (v) => fmtNum(v, 1) + '%' },
+  { key: 'dividend_yield', label: 'Div yield', fmt: (v) => fmtNum(v, 2) + '%' },
+  { key: 'distribution_stability', label: 'Dist. stability', na: true, fmt: (v) => (v ? 'yes' : 'no') },
+];
+
+/* One compare cell: value (+ its fiscal period), n/m, n/a or "—". */
+function cmpCell(col, r) {
+  const v = r[col.key];
+  if ((r.not_applicable || []).includes(col.key)) return el('span', { class: 'dim' }, 'n/a');
+  if (v == null) {
+    if ((r.not_meaningful || []).includes(col.key)) {
+      return col.period && r[col.period] ? el('span', {}, coNm(), ' ', el('span', { class: 'dim' }, r[col.period])) : coNm();
+    }
+    return col.na ? el('span', { class: 'dim' }, 'n/a') : '—';
+  }
+  let shown;
+  try { shown = col.fmt(v); } catch (_) { shown = String(v); }
+  return col.period && r[col.period] ? el('span', {}, shown, ' ', el('span', { class: 'dim' }, r[col.period])) : shown;
+}
+
+/* Compare errors & notes: one line per symbol, details per symbol. */
+function cmpIssues(data) {
+  const issues = data.issues || {};
+  const syms = Object.keys(issues);
+  if (!syms.length) return null;
+  const nErr = syms.reduce((a, s) => a + (issues[s].errors || []).length, 0);
+  const nNote = syms.reduce((a, s) => a + (issues[s].notes || []).length, 0);
+  const box = el('details', { class: 'co-disclosure', open: nErr > 0 },
+    el('summary', {}, 'Errors & notes: ' + (nErr ? nErr + ' error' + (nErr === 1 ? '' : 's') : 'no errors') +
+      ' · ' + nNote + ' informational note' + (nNote === 1 ? '' : 's')));
+  const body = el('div', { class: 'co-disclosure-body' });
+  for (const s of syms) {
+    const e = (issues[s].errors || []).length;
+    const n = (issues[s].notes || []).length;
+    body.appendChild(el('div', { class: 'co-sub' },
+      s + ': ' + (e ? e + ' error' + (e === 1 ? '' : 's') : 'no errors') + ' · ' + n + ' note' + (n === 1 ? '' : 's')));
+    body.appendChild(coPackageIssues(issues[s]));
+  }
+  box.appendChild(body);
+  return box;
+}
+
+VIEWS.compare = {
+  title: 'Compare',
+  async render(c, param, query) {
+    const host = el('div');
+    c.innerHTML = ''; /* drop the router's "Loading <view>…" placeholder */
+    c.appendChild(host);
+    const fromQuery = ((query && query.symbols) || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+    const initial = fromQuery.length ? fromQuery.join(', ') : getStoredSym();
+    const input = el('input', {
+      class: 'input', type: 'text', value: initial,
+      placeholder: 'AAPL, MSFT, SCHD', spellcheck: 'false',
+      style: 'text-transform:uppercase;min-width:220px',
+    });
+    const go = () => {
+      const syms = [];
+      for (const raw of input.value.split(',')) {
+        const s = raw.trim().toUpperCase();
+        if (!s) continue;
+        if (!CO_SYMBOL_RE.test(s)) { toast('Invalid symbol: ' + s, 'warn'); return; }
+        if (!syms.includes(s)) syms.push(s);
+      }
+      if (syms.length < 2 || syms.length > 4) {
+        toast('Compare needs 2-4 distinct symbols', 'warn');
+        return;
+      }
+      location.hash = '#/compare?symbols=' + encodeURIComponent(syms.join(','));
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    host.appendChild(el('div', { class: 'form-row' },
+      el('div', { class: 'form-field' }, el('label', {}, 'Symbols (comma-separated, 2-4)'), input),
+      el('button', { class: 'btn btn-primary', type: 'button', onclick: go }, 'Compare')));
+    const content = el('div');
+    host.appendChild(content);
+    const syms = fromQuery;
+    if (syms.length < 2) {
+      content.appendChild(el('div', { class: 'loading-box dim' },
+        'Enter 2-4 symbols (e.g. AAPL, MSFT) and press Compare.'));
+      return;
+    }
+    content.appendChild(spinner('Comparing ' + syms.join(', ') + '…'));
+    let data;
+    try {
+      data = await api('/compare?symbols=' + encodeURIComponent(syms.join(',')));
+    } catch (e) {
+      content.innerHTML = '';
+      content.appendChild(unavailable(e.message || String(e), () => renderRoute()));
+      return;
+    }
+    content.innerHTML = '';
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    if (!rows.length) {
+      content.appendChild(unavailable('No comparison rows returned.', null));
+    } else {
+      const headers = [{ label: 'Symbol' }, ...CO_CMP_COLS.map((col) => ({ label: col.label, num: col.key !== 'quote_type' }))];
+      const body = rows.map((r) => {
+        const sym = String((r || {}).symbol || '?');
+        return [
+          el('a', { href: '#/company/' + encodeURIComponent(sym), class: 'mono' }, sym),
+          ...CO_CMP_COLS.map((col) => cmpCell(col, r || {})),
+        ];
+      });
+      content.appendChild(el('div', { class: 'co-note faint' },
+        'Same figures as each company page. Revenue growth and net margin are for the fiscal year shown; ' +
+        'dividend yield is trailing (last 4 distributions / price); FCF yield is free cash flow / market value.'));
+      content.appendChild(table(headers, body));
+    }
+    const notes = cmpIssues(data);
+    if (notes) content.appendChild(notes);
+  },
+};
+
 /* ============================== Boot ===================================== */
 
+/* Shell-only service worker (see /sw.js: never caches /api/). Browsers allow
+   it only in a secure context (HTTPS or localhost); over plain HTTP this is
+   a no-op and the site still works as a normal page. */
+function registerShellWorker() {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
 function boot() {
+  registerShellWorker();
   buildNav();
   initLogin();
   window.addEventListener('hashchange', renderRoute);

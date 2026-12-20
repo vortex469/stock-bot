@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from .config import REPORT_DIR, SOURCE_LABELS, finnhub_available
+from . import config
+from .config import SOURCE_LABELS, finnhub_available
 
 
 def _fmt(val, nd=2, suffix=""):
@@ -216,6 +217,6 @@ def _footer() -> list[str]:
 
 
 def _save(md: str, now: datetime) -> str:
-    path = REPORT_DIR / f"report_{now:%Y%m%d_%H%M%S}.md"
+    path = config.REPORT_DIR / f"report_{now:%Y%m%d_%H%M%S}.md"
     path.write_text(md)
     return str(path)

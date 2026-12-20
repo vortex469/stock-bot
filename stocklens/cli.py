@@ -147,6 +147,45 @@ def cmd_facts(args) -> int:
     return 0
 
 
+def _portfolio_change(db, args) -> int:
+    """edit / delete / undo / history. Every change is audited (source
+    "cli"); errors print {"error": ...} and exit 1; usage errors exit 2."""
+    from .portfolio import LedgerConflict, TransactionNotFound
+
+    def need(flag, value):
+        if value is None:
+            print(f"error: portfolio {args.portfolio_cmd} needs {flag}", file=sys.stderr)
+            return True
+        return False
+
+    try:
+        if args.portfolio_cmd == "history":
+            _out({"audit": db.audit_log(limit=args.limit or 50, tx_id=args.id)})
+            return 0
+        if args.portfolio_cmd == "undo":
+            if need("--audit-id N", args.audit_id):
+                return 2
+            _out(dict(ok=True, **db.undo(args.audit_id, source="cli")))
+            return 0
+        if need("--id N", args.id):
+            return 2
+        if args.portfolio_cmd == "delete":
+            if not args.yes:
+                # no prompt (non-interactive callers): show the row and stop
+                _out({"ok": False, "would_delete": db.get_transaction(args.id),
+                      "hint": "re-run with --yes to delete (undo via 'portfolio undo')"})
+                return 2
+            _out(dict(ok=True, **db.delete_transaction(args.id, source="cli")))
+            return 0
+        changes = {k: getattr(args, k) for k in
+                   ("date", "symbol", "tx_type", "quantity", "price", "fees", "note")}
+        _out(dict(ok=True, **db.update_transaction(args.id, changes, source="cli")))
+        return 0
+    except (TransactionNotFound, LedgerConflict, ValueError) as exc:
+        _out({"ok": False, "error": str(exc)})
+        return 1
+
+
 def cmd_portfolio(args) -> int:
     from .portfolio import PortfolioDB
 
@@ -172,8 +211,11 @@ def cmd_portfolio(args) -> int:
         _out({"ok": True, "distribution_id": dist_id, "duplicate": dist_id is None})
         return 0
     if args.portfolio_cmd == "list":
-        _out({"transactions": db.trades(args.symbol)})
+        # newest first, with ids for edit / delete
+        _out({"transactions": db.list_transactions(args.symbol)})
         return 0
+    if args.portfolio_cmd in ("edit", "delete", "undo", "history"):
+        return _portfolio_change(db, args)
     if args.portfolio_cmd == "positions":
         price_map = None
         if args.prices:
@@ -195,9 +237,40 @@ def cmd_portfolio(args) -> int:
         if not args.file:
             print("error: portfolio import needs --file CSV_PATH", file=sys.stderr)
             return 2
-        result = db.import_csv(args.file)
-        _out(result)
-        return 0 if result.get("ok") else 1
+        from pathlib import Path
+
+        from . import portfolio_import as pim
+        try:
+            planned = pim.plan(Path(args.file).read_bytes(), opening_date=args.opening_date)
+        except (OSError, ValueError) as exc:
+            _out({"ok": False, "error": str(exc)})
+            return 1
+        if planned["needs_opening_date"]:
+            _out({"ok": False, "format": planned["format_label"], "as_of": planned["as_of"],
+                  "error": "a Schwab Positions export needs --opening-date YYYY-MM-DD "
+                           f"(the export is as of {planned['as_of'] or 'unknown'})"})
+            return 2
+        res = db.run_import(planned["ops"], commit=not args.dry_run, fmt=planned["format"],
+                            source="cli")
+        _out({"ok": res["added"] > 0, "dry_run": bool(args.dry_run),
+              "format": planned["format_label"], "batch_id": res["batch_id"],
+              "added": res["added"], "skipped": res["skipped"], "errors": res["errors"],
+              "unmapped": planned["unmapped"], "rows": res["rows"]})
+        return 0 if res["added"] > 0 or args.dry_run else 1
+    if args.portfolio_cmd == "imports":
+        _out({"batches": db.import_batches(limit=args.limit or 20)})
+        return 0
+    if args.portfolio_cmd == "undo-import":
+        from .portfolio import LedgerConflict, TransactionNotFound
+        if not args.batch_id:
+            print("error: portfolio undo-import needs --batch-id ID", file=sys.stderr)
+            return 2
+        try:
+            _out(dict(ok=True, **db.undo_import(args.batch_id, source="cli")))
+            return 0
+        except (TransactionNotFound, LedgerConflict, ValueError) as exc:
+            _out({"ok": False, "error": str(exc)})
+            return 1
     _out({"error": f"unknown portfolio command '{args.portfolio_cmd}'"})
     return 2
 
@@ -312,14 +385,17 @@ def cmd_screen(args) -> int:
 
 def cmd_backtest(args) -> int:
     from . import data as D
-    from .backtest import run_backtest
+    from . import backtest as B
 
     hist = D.fetch_history(args.symbol, "1d", args.period)
-    res = run_backtest(
+    res = B.run_backtest(
         hist["df"], strategy=args.strategy, symbol=args.symbol,
         fast=args.fast, slow=args.slow,
         buy_threshold=args.buy, sell_threshold=args.sell,
-        commission_bps=args.commission_bps, slippage_bps=args.slippage_bps,
+        commission_bps=(B.DEFAULT_COMMISSION_BPS if args.commission_bps is None
+                        else args.commission_bps),
+        slippage_bps=(B.DEFAULT_SLIPPAGE_BPS if args.slippage_bps is None
+                      else args.slippage_bps),
     )
     d = res.__dict__.copy()
     d.pop("equity_curve", None)
@@ -562,7 +638,7 @@ def cmd_options(args) -> int:
     bes = payoff_block.get("breakevens") or []
     print(f"breakevens: {', '.join(str(b) for b in bes) if bes else 'none'}")
     if payoff_block.get("premium_missing"):
-        print("warning: premium data missing — payoff uses model prices "
+        print("warning: premium data missing — payoff not computed "
               "(see note)")
     if payoff_block.get("note"):
         print(f"note: {payoff_block['note']}")
@@ -627,6 +703,240 @@ def cmd_report(args) -> int:
     return 0
 
 
+def _fmt_scalar(v) -> str:
+    """Best-effort scalar formatting for the human report (never raises)."""
+    if v is None:
+        return "n/a"
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if isinstance(v, float):
+        return f"{v:,.4f}".rstrip("0").rstrip(".")
+    return str(v)
+
+
+def _print_block(title: str, block) -> None:
+    """Print one package section defensively: scalars directly, small dicts
+    inline, anything else skipped (the --json escape hatch carries detail)."""
+    print(f"-- {title} --")
+    if not isinstance(block, dict):
+        print(f"  {_fmt_scalar(block)}")
+        return
+    printed = False
+    for key, val in block.items():
+        if val is None or isinstance(val, (str, int, float, bool)):
+            print(f"  {key}: {_fmt_scalar(val)}")
+            printed = True
+        elif isinstance(val, dict) and len(val) <= 10:
+            inner = ", ".join(f"{ik}={_fmt_scalar(iv)}"
+                              for ik, iv in list(val.items())[:10]
+                              if iv is None or isinstance(iv, (str, int, float, bool)))
+            if inner:
+                print(f"  {key}: {inner}")
+                printed = True
+    if not printed:
+        print("  (see --json for nested detail)")
+
+
+def _print_company(pkg: dict) -> None:
+    name = pkg.get("name") or pkg.get("symbol")
+    print(f"=== {pkg.get('symbol')} — {name} "
+          f"({pkg.get('quote_type') or 'unknown type'}) ===")
+    print(f"as_of: {pkg.get('as_of')} | generated: {pkg.get('generated_at_utc')}")
+    src = pkg.get("source")
+    if isinstance(src, dict):
+        print("sources: " + ", ".join(f"{k}={v}" for k, v in src.items()))
+    elif src:
+        print(f"source: {src}")
+    for section in ("profile", "statements", "health", "valuation", "dcf",
+                    "scenarios", "historical", "sec", "earnings", "dividends",
+                    "score"):
+        if section in pkg:
+            _print_block(section, pkg[section])
+    errs = pkg.get("errors") or []
+    if errs:
+        print("-- errors --")
+        for e in errs:
+            print(f"  {e}")
+    notes = pkg.get("notes") or []
+    if notes:
+        print(f"-- notes ({len(notes)}; full list via --json) --")
+        for n in notes[:5]:
+            print(f"  {n}")
+
+
+def _print_compare(out: dict) -> None:
+    syms = out.get("symbols") or []
+    print(f"=== comparison: {', '.join(syms) or 'n/a'} ===")
+    rows = out.get("rows")
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, dict):
+                sym = row.get("symbol", "?")
+                print(f"-- {sym} --")
+                for key, val in row.items():
+                    if key == "symbol":
+                        continue
+                    if val is None or isinstance(val, (str, int, float, bool)):
+                        print(f"  {key}: {_fmt_scalar(val)}")
+                    elif isinstance(val, dict) and len(val) <= 10:
+                        inner = ", ".join(f"{ik}={_fmt_scalar(iv)}"
+                                          for ik, iv in list(val.items())[:10]
+                                          if iv is None or isinstance(iv, (str, int, float, bool)))
+                        if inner:
+                            print(f"  {key}: {inner}")
+            else:
+                print(f"  {_fmt_scalar(row)}")
+    else:
+        print(f"  rows: {_fmt_scalar(rows)}")
+    errs = out.get("errors") or []
+    if errs:
+        print("-- errors --")
+        for e in errs:
+            print(f"  {e}")
+
+
+def _company_historical(toks: list, as_json: bool) -> int:
+    """stocklens company historical SYMBOL [--years N] [--json] (blocker #6)."""
+    from . import company as C
+    from . import valuation as V
+
+    if not toks:
+        print("error: SYMBOL required: company historical SYMBOL [--years N]",
+              file=sys.stderr)
+        return 2
+    years = 5
+    if "--years" in toks:
+        i = toks.index("--years")
+        try:
+            years = int(toks[i + 1])
+        except (IndexError, ValueError):
+            print("error: --years needs an integer 1–10", file=sys.stderr)
+            return 2
+        toks = toks[:i] + toks[i + 2:]
+    if not 1 <= years <= 10 or len(toks) != 1:
+        print("error: usage: company historical SYMBOL [--years 1-10]", file=sys.stderr)
+        return 2
+    try:
+        sym = C._validate_symbol(toks[0])
+        out = V.historical_valuation(sym, years=years)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        print(f"historical failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if as_json:
+        _out(out)
+        return 0
+    cov = out.get("coverage") or {}
+    print(f"=== {sym} historical valuation ({years}y, monthly) ===")
+    print(f"source: {out.get('source')}")
+    print(f"method: {out.get('method')}")
+    if cov:
+        print(f"coverage: any {cov.get('any')}% | pe {cov.get('pe')}% | "
+              f"ps {cov.get('ps')}% | pb {cov.get('pb')}% of {cov.get('months')} months")
+    fmt = lambda v: "—" if v is None else f"{v:,.2f}"  # noqa: E731
+    print(f"{'month':<8} {'P/E':>10} {'P/S':>10} {'P/B':>10}")
+    for m in (out.get("months") or [])[-24:]:
+        print(f"{m['month']:<8} {fmt(m.get('pe')):>10} {fmt(m.get('ps')):>10} "
+              f"{fmt(m.get('pb')):>10}")
+    for n in out.get("notes") or []:
+        print(f"note: {n}")
+    return 0
+
+
+def cmd_company(args) -> int:
+    """v0.5 company research package / comparison (frozen v0.5 contract §5).
+
+    Forms:
+      stocklens company SYMBOL [--sections csv] [--dcf-growth X]
+          [--dcf-discount X] [--dcf-terminal X] [--dcf-years N] [--json]
+      stocklens company compare SYM1 SYM2 [SYM3] [SYM4] [--json]
+      stocklens company historical SYMBOL [--years N] [--json]
+
+    Read-only research — no trade execution anywhere (contract §0).
+    Exit 0 success, 2 invalid input/symbol, 1 unexpected failure.
+    """
+    from . import company as C
+
+    toks = list(args.company_args)
+    as_json = "--json" in toks
+    toks = [t for t in toks if t != "--json"]
+
+    if toks and toks[0] == "compare":
+        try:
+            out = C.compare_symbols(toks[1:])
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:  # noqa: BLE001
+            print(f"compare failed: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return 1
+        if as_json:
+            _out(out)
+        else:
+            _print_compare(out)
+        return 0
+
+    if toks and toks[0] == "historical":
+        return _company_historical(toks[1:], as_json)
+
+    if not toks:
+        print("error: SYMBOL required (or 'compare SYM1 SYM2 ...')",
+              file=sys.stderr)
+        return 2
+    symbol = toks[0]
+    sections = None
+    dcf: dict = {}
+    try:
+        i = 1
+        while i < len(toks):
+            t = toks[i]
+            if t == "--sections" and i + 1 < len(toks):
+                sections = tuple(s.strip() for s in toks[i + 1].split(",")
+                                 if s.strip())
+                i += 2
+                continue
+            if t == "--dcf-growth" and i + 1 < len(toks):
+                dcf["growth_rate"] = float(toks[i + 1])
+                i += 2
+                continue
+            if t == "--dcf-discount" and i + 1 < len(toks):
+                dcf["discount_rate"] = float(toks[i + 1])
+                i += 2
+                continue
+            if t == "--dcf-terminal" and i + 1 < len(toks):
+                dcf["terminal_growth"] = float(toks[i + 1])
+                i += 2
+                continue
+            if t == "--dcf-years" and i + 1 < len(toks):
+                dcf["years"] = int(toks[i + 1])
+                i += 2
+                continue
+            print(f"error: unknown argument {t!r}", file=sys.stderr)
+            return 2
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        pkg = C.company_package(symbol, sections=sections,
+                                dcf_assumptions=dcf or None)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001
+        print(f"company package failed: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 1
+    if as_json:
+        _out(pkg)
+    else:
+        _print_company(pkg)
+    return 0
+
+
 def cmd_verify(args) -> int:
     """Installation verification: deps, modules, DBs, optional live fetch."""
     checks: list[dict] = []
@@ -661,7 +971,8 @@ def cmd_verify(args) -> int:
     for mod in ("config", "data", "sec", "indicators", "patterns", "analysis",
                 "charts", "portfolio", "screener", "backtest", "alerts", "report",
                 "volume", "vwap", "fibonacci", "relative", "regime", "scenarios",
-                "ta", "options", "options_intel"):
+                "ta", "options", "options_intel", "fundamentals", "valuation",
+                "sec_intel", "earnings_div", "fundamental_score", "company"):
         check(f"module stocklens.{mod}", lambda m=mod: __import__(f"stocklens.{m}", fromlist=["x"]).__name__)
     from .config import CREDENTIALS_FILE, finnhub_available
 
@@ -672,10 +983,71 @@ def cmd_verify(args) -> int:
     from . import alerts as A
 
     check("alerts db init", lambda: (A.init_db(), "ok")[1])
+
+    def _company_composition():
+        """OFFLINE wiring check only (contract §5): the five v0.5 research
+        modules are replaced by stubs, so this verifies company_package's
+        composition and NOT the modules themselves. The live v0.5 smoke
+        checks below (skipped with --offline) call the real modules."""
+        from unittest import mock
+
+        from . import company as C
+
+        class _Stub:
+            """Permissive stand-in: every attribute call returns {}."""
+
+            def __getattr__(self, _name):
+                return lambda *a, **k: {}
+
+        with mock.patch.object(C, "fundamentals", _Stub()), \
+                mock.patch.object(C, "valuation", _Stub()), \
+                mock.patch.object(C, "sec_intel", _Stub()), \
+                mock.patch.object(C, "earnings_div", _Stub()), \
+                mock.patch.object(C, "fundamental_score", _Stub()):
+            pkg = C.company_package("VERIFY")
+        if not isinstance(pkg, dict) or pkg.get("symbol") != "VERIFY":
+            raise AssertionError("company_package did not compose")
+        return f"{len(pkg)}-key package composed offline"
+
+    check("company_package wiring (offline, v0.5 modules stubbed — "
+          "not a module test)", _company_composition)
     if not args.offline:
         from . import data as D
 
         check("live quote AAPL", lambda: D.get_quote("AAPL").get("last_price"))
+
+        def _live(fn, *a, **k):
+            """Call a real v0.5 entry point; fail on exception or non-dict."""
+            out = fn(*a, **k)
+            if not isinstance(out, dict):
+                raise AssertionError(f"returned {type(out).__name__}, not dict")
+            errs = out.get("errors") or []
+            return f"{len(out)} keys, {len(errs)} error(s)" + (
+                f"; first: {str(errs[0])[:80]}" if errs else "")
+
+        from . import company as C
+        from . import earnings_div as ED
+        from . import fundamentals as FU
+        from . import sec_intel as SI
+        from . import valuation as VA
+
+        check("live v0.5 fundamentals.financial_health AAPL",
+              lambda: _live(FU.financial_health, "AAPL"))
+        check("live v0.5 valuation.multiples AAPL",
+              lambda: _live(VA.multiples, "AAPL"))
+        check("live v0.5 earnings_div.earnings_intelligence AAPL",
+              lambda: _live(ED.earnings_intelligence, "AAPL"))
+        check("live v0.5 sec_intel.insider_transactions AAPL",
+              lambda: _live(SI.insider_transactions, "AAPL", count=5))
+
+        def _live_score():
+            pkg = C.company_package("AAPL", sections=["score"])
+            sc = pkg.get("score")
+            if not isinstance(sc, dict):
+                raise AssertionError(f"score section missing: {pkg.get('errors')}")
+            return _live(lambda: sc)
+
+        check("live v0.5 company_package(score) → fundamental_score AAPL", _live_score)
     ok = all(c["ok"] for c in checks)
     _out({"verification": "PASS" if ok else "FAIL", "checks": checks})
     return 0 if ok else 1
@@ -729,9 +1101,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_facts)
 
     sp = sub.add_parser("portfolio", help="portfolio database management")
-    sp.add_argument("portfolio_cmd", choices=["add", "dividend", "list", "positions", "dividends", "import"])
+    sp.add_argument("portfolio_cmd", choices=["add", "dividend", "list", "positions", "dividends", "import",
+                                              "edit", "delete", "undo", "history",
+                                              "imports", "undo-import"])
+    sp.add_argument("--opening-date", dest="opening_date", default=None,
+                    help="'import' of a Schwab Positions export: date for the opening BUYs")
+    sp.add_argument("--dry-run", dest="dry_run", action="store_true",
+                    help="'import': show what would be added/skipped; write nothing")
+    sp.add_argument("--batch-id", dest="batch_id", default=None, help="import batch for 'undo-import'")
+    sp.add_argument("--id", type=int, default=None, help="transaction id for edit / delete / history")
+    sp.add_argument("--audit-id", dest="audit_id", type=int, default=None, help="audit entry for undo")
+    sp.add_argument("--yes", action="store_true", help="confirm 'delete'")
+    sp.add_argument("--limit", type=int, default=None, help="entries for 'history' (default 50)")
     sp.add_argument("--db", default=None)
-    sp.add_argument("--file", default=None, help="CSV path for 'import'")
+    sp.add_argument("--file", default=None,
+                    help="CSV for 'import': StockLens CSV, Schwab Positions or Schwab Transactions export")
     sp.add_argument("--symbol", default=None)
     sp.add_argument("--tx-type", dest="tx_type", default=None, choices=["BUY", "SELL", "SPLIT"])
     sp.add_argument("--quantity", type=float, default=None)
@@ -760,8 +1144,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--slow", type=int, default=200)
     sp.add_argument("--buy", type=float, default=30.0)
     sp.add_argument("--sell", type=float, default=70.0)
-    sp.add_argument("--commission-bps", dest="commission_bps", type=float, default=0.0)
-    sp.add_argument("--slippage-bps", dest="slippage_bps", type=float, default=0.0)
+    sp.add_argument("--commission-bps", dest="commission_bps", type=float, default=None,
+                    help="per-fill commission in bps (default: backtest.DEFAULT_COMMISSION_BPS)")
+    sp.add_argument("--slippage-bps", dest="slippage_bps", type=float, default=None,
+                    help="per-fill slippage in bps (default: backtest.DEFAULT_SLIPPAGE_BPS)")
     sp.set_defaults(fn=cmd_backtest)
 
     sp = sub.add_parser("ta", help="v0.3 technical analysis package (multi-timeframe)")
@@ -801,6 +1187,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--news", type=int, default=3)
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(fn=cmd_report)
+
+    # v0.5: `company` doubles as a namespace — REMAINDER keeps the direct
+    # form working while `compare` acts as a subcommand word (same manual
+    # convention as `options`).
+    sp = sub.add_parser("company", help="v0.5 company research package (company | compare)")
+    sp.add_argument("company_args", nargs=argparse.REMAINDER,
+                    help="SYMBOL [--sections csv] [--dcf-*] [--json] | compare SYM1 SYM2 [SYM3] [SYM4] [--json]")
+    sp.set_defaults(fn=cmd_company)
 
     sp = sub.add_parser("verify", help="installation verification")
     sp.add_argument("--offline", action="store_true", help="skip the live-quote check")

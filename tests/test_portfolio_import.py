@@ -20,7 +20,9 @@ def test_import_buy_sell_dividend_roundtrip(tmp_path):
         "2026-09-12,YMAX,DIVIDEND,,0.35,,,return,return_of_capital\n"  # per-share + ROC
     ))
     res = db.import_csv(csv)
-    assert res == {"ok": True, "imported": 4, "skipped": 0, "errors": []}
+    assert {k: res[k] for k in ("ok", "imported", "skipped", "errors")} == \
+        {"ok": True, "imported": 4, "skipped": 0, "errors": []}
+    assert res["format"] == "stocklens" and res["batch_id"]
 
     pos = db.positions()
     assert pos["SCHD"]["shares"] == pytest.approx(2.5)
@@ -103,8 +105,9 @@ def test_split_row(tmp_path):
 def test_missing_columns_raise(tmp_path):
     db = PortfolioDB(tmp_path / "p.db")
     csv = _write(tmp_path, "symbol,tx_type\nAAA,BUY\n")
-    with pytest.raises(ValueError, match="missing required column"):
+    with pytest.raises(ValueError, match="unrecognised CSV") as exc:
         db.import_csv(csv)
+    assert "date,symbol,tx_type" in str(exc.value) and "Schwab Positions" in str(exc.value)
 
 
 def test_empty_csv_reported(tmp_path):
@@ -113,3 +116,21 @@ def test_empty_csv_reported(tmp_path):
     res = db.import_csv(csv)
     assert res["ok"] is False and res["imported"] == 0
     assert res["errors"][0]["row"] == 0
+
+def test_stocklens_csv_rejects_non_positive_dividend_and_negative_fees(tmp_path):
+    # v0.5 review R12: the v0.4 validation is back in the new planner
+    from stocklens import portfolio_import as pim
+    db = PortfolioDB(tmp_path / "p.db")
+    raw = ("date,symbol,tx_type,quantity,price,amount,fees,note,dist_type\n"
+           "2026-01-02,KO,BUY,10,50,,,,\n"
+           "2026-02-01,KO,DIVIDEND,,-0.5,,,,dividend\n"
+           "2026-02-02,KO,DIVIDEND,,0,,,,dividend\n"
+           "2026-01-03,KO,BUY,1,50,,-100,,\n").encode()
+    p = pim.plan(raw)
+    res = db.run_import(p["ops"], commit=True, fmt=p["format"])
+    by_line = {r["line"]: r for r in res["rows"]}
+    assert res["added"] == 1 and res["errors"] == 3, res["rows"]
+    assert all("per share > 0" in r["reason"] or "fees" in r["reason"]
+               for r in by_line.values() if r["status"] == "error")
+    assert db.positions()["KO"]["dividends_received"] == 0
+    assert db.positions()["KO"]["avg_cost"] == pytest.approx(50)

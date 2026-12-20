@@ -35,7 +35,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from .config import ALERTS_DB
+from . import config
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS alerts (
@@ -106,7 +106,7 @@ def _utcnow() -> str:
 
 @contextmanager
 def _conn(path=None):
-    con = sqlite3.connect(str(path or ALERTS_DB))
+    con = sqlite3.connect(str(path or config.data_path("ALERTS_DB")))
     con.row_factory = sqlite3.Row
     try:
         yield con

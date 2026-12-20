@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
+from . import provider as _provider
 from .config import TIMEFRAMES, get_finnhub_key
 
 VALID_TIMEFRAMES = tuple(TIMEFRAMES.keys())
@@ -31,12 +32,15 @@ def _utcnow() -> str:
 # Yahoo Finance (yfinance)
 # --------------------------------------------------------------------------- #
 def fetch_history(
-    symbol: str, timeframe: str = "1d", period: str | None = None
+    symbol: str, timeframe: str = "1d", period: str | None = None,
+    auto_adjust: bool = True,
 ) -> dict:
     """Fetch OHLCV history. Returns {"df", "meta", "source", "fetched_at_utc"}.
 
     df columns: open, high, low, close, volume (DatetimeIndex, auto-adjusted).
     `period` overrides the default max lookback for the timeframe.
+    ``auto_adjust=False`` gives closes adjusted for splits only, not for
+    dividends (needed wherever distributions are added back separately).
     Raises DataError if the symbol cannot be fetched at all.
     """
     import yfinance as yf
@@ -49,8 +53,8 @@ def fetch_history(
     interval, default_period = TIMEFRAMES[tf]
     period = period or default_period
 
-    ticker = yf.Ticker(symbol.upper())
-    df = ticker.history(interval=interval, period=period, auto_adjust=True)
+    ticker = _provider.ticker(symbol.upper())
+    df = ticker.history(interval=interval, period=period, auto_adjust=auto_adjust)
     if df is None or df.empty:
         raise DataError(
             f"No data returned for '{symbol}' at interval '{interval}' "
@@ -103,7 +107,7 @@ def get_quote(symbol: str) -> dict:
     """Latest quote snapshot from Yahoo. Raises DataError on hard failure."""
     import yfinance as yf
 
-    ticker = yf.Ticker(symbol.upper())
+    ticker = _provider.ticker(symbol.upper())
     out: dict = {"symbol": symbol.upper(), "source": "yahoo", "fetched_at_utc": _utcnow()}
     try:
         fi = ticker.fast_info
@@ -143,7 +147,7 @@ def get_news(symbol: str, limit: int = 10) -> list[dict]:
     import yfinance as yf
 
     try:
-        items = yf.Ticker(symbol.upper()).news or []
+        items = _provider.ticker(symbol.upper()).news or []
     except Exception:
         return []
     out = []
@@ -166,7 +170,7 @@ def get_earnings(symbol: str) -> dict:
     """Earnings dates + EPS history/estimates. Keys may be empty when unknown."""
     import yfinance as yf
 
-    ticker = yf.Ticker(symbol.upper())
+    ticker = _provider.ticker(symbol.upper())
     out: dict = {"symbol": symbol.upper(), "source": "yahoo"}
     try:
         ed = ticker.earnings_dates
@@ -194,7 +198,7 @@ def get_financials(symbol: str, quarterly: bool = False) -> dict:
     """Income statement / balance sheet / cash flow. Empty frames -> {}."""
     import yfinance as yf
 
-    ticker = yf.Ticker(symbol.upper())
+    ticker = _provider.ticker(symbol.upper())
     out: dict = {"symbol": symbol.upper(), "source": "yahoo", "frequency": "quarterly" if quarterly else "annual"}
     if quarterly:
         getters = (
@@ -225,7 +229,7 @@ def get_profile(symbol: str) -> dict:
     import yfinance as yf
 
     try:
-        info = yf.Ticker(symbol.upper()).info or {}
+        info = _provider.ticker(symbol.upper()).info or {}
     except Exception:
         info = {}
     keys = (

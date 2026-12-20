@@ -33,10 +33,20 @@ Strata/Qwen4 backend) drives it conversationally.
 │   ├── indicators.py       # RSI/MACD/Stoch/VWAP/SMA/EMA/ATR/BB/RelVol
 │   ├── patterns.py         # candlestick pattern detection
 │   ├── analysis.py         # support/resistance, divergences, summaries
+│   ├── ta.py               # v0.3 indicator engine (RSI/MACD/StochRSI/VWAP/BB)
 │   ├── charts.py           # interactive plotly candlestick charts -> HTML
 │   ├── portfolio.py        # SQLite portfolio (fractional shares, dividends, RoC)
 │   ├── screener.py         # rule-based screening
 │   ├── backtest.py         # sma_cross / rsi_reversion backtests
+│   ├── options.py          # v0.4 options chain analytics (greeks, IV, PCR)
+│   ├── options_intel.py    # v0.4 options intelligence layer
+│   ├── fundamentals.py     # v0.5 instrument classification + research bundle
+│   ├── valuation.py        # v0.5 multiples, DCF, scenarios
+│   ├── fundamental_score.py# v0.5 deterministic scoring rubric (equity + ETF)
+│   ├── earnings_div.py     # v0.5 earnings history/estimates + dividend analysis
+│   ├── sec_intel.py        # v0.5 filing intelligence, insiders, offerings, risk diffs
+│   ├── company.py          # v0.5 company package composer (20-key payload)
+│   ├── provider.py         # v0.5 per-package provider memo (request budget)
 │   ├── alerts.py           # SQLite price/indicator alerts + cooldown dedupe
 │   ├── report.py           # markdown market report generator
 │   └── cli.py              # command-line interface
@@ -69,7 +79,34 @@ $VENV -m stocklens portfolio add --symbol SCHD --tx-type BUY --quantity 2.5 --pr
 $VENV -m stocklens portfolio dividend --symbol SCHD --date 2026-12-15 --amount 12.30 --dist-type dividend
 $VENV -m stocklens portfolio positions --prices SCHD,YMAX
 $VENV -m stocklens portfolio dividends --symbol SCHD
+$VENV -m stocklens portfolio list                              # newest first, with ids
+$VENV -m stocklens portfolio edit --id 7 --price 34.01 --note "broker fix"
+$VENV -m stocklens portfolio delete --id 7 --yes              # without --yes: shows the row, exit 2
+$VENV -m stocklens portfolio history                           # audit log (newest first)
+$VENV -m stocklens portfolio undo --audit-id 3
+$VENV -m stocklens portfolio import --file export.csv --opening-date 2026-12-19 --dry-run
+$VENV -m stocklens portfolio import --file export.csv --opening-date 2026-12-19
+$VENV -m stocklens portfolio imports                           # import batches
+$VENV -m stocklens portfolio undo-import --batch-id 1a2b3c4d5e6f
 ```
+
+Imports detect the format: StockLens CSV
+(`date,symbol,tx_type,quantity,price,amount,fees,note,dist_type`), a Schwab
+**Positions** export (one opening BUY per holding at cost basis / quantity on
+the `--opening-date` you choose; cash, money-market, totals and option rows
+skipped, symbols already held skipped) or a Schwab **Transactions** export
+(Buy, Sell, Reinvest Shares, Qualified / Non-Qualified / Cash Dividend,
+Return Of Capital; anything else is listed as unmapped, never guessed). Each
+import is one audited batch that can be undone as a whole. The account name
+and number in a Schwab export are never stored.
+
+Every edit/delete keeps the previous row in the `transaction_audit` table
+(schema v2, `PRAGMA user_version = 2`; v2 added import batches) and can be undone once. A change that
+would leave a later SELL selling more than is held is refused and nothing is
+written. Deleting a DIVIDEND transaction also removes its distribution record
+(both restored by undo); a dividend's date and note are its only editable
+fields. Edits, deletes and undos are owner-only: the Hermes skill may list and
+add, not change history.
 
 Alerts, screening, backtesting:
 
@@ -78,6 +115,15 @@ $VENV -m stocklens alert add --symbol LUNR --condition price_below --threshold 8
 $VENV -m stocklens alert check        # exit code 3 when alerts fired (cron-friendly)
 $VENV -m stocklens screen --symbols AAPL,MSFT,LUNR --rule rsi_below:35 --rule relvol_above:1.5
 $VENV -m stocklens backtest AAPL --strategy sma_cross --fast 50 --slow 200 --period 5y
+```
+
+Company research (v0.5 — fundamentals, valuation, score, SEC intelligence):
+
+```bash
+$VENV -m stocklens company LUNR                      # full 18-section package (JSON)
+$VENV -m stocklens company AAPL --sections score,valuation,dcf
+$VENV -m stocklens company MSFT --dcf-growth 0.10 --dcf-discount 0.09 --dcf-terminal 0.03
+$VENV -m stocklens company compare SCHD YMAX VTI AAPL --json   # side-by-side core metrics
 ```
 
 Timeframes: `1m 2m 5m 15m 30m 1h 60m 1d 1wk 1mo` (provider limits apply:
@@ -90,6 +136,19 @@ cd ~/stock-analyst && .venv/bin/python -m pytest        # offline suite (default
 .venv/bin/python -m pytest -m network                   # live-data smoke tests
 ```
 
+Another data folder: set `STOCKLENS_DATA_DIR` (and optionally
+`STOCKLENS_CHART_DIR`, `STOCKLENS_REPORT_DIR`, `STOCKLENS_CREDENTIALS`,
+`STOCKLENS_DASHBOARD_CONFIG`) before starting; every data file follows it.
+
+Release smoke (live data, isolated temp data/config, throwaway password, port 8731):
+
+```bash
+export SMOKE_DIR=$(mktemp -d)
+.venv/bin/python scripts/smoke/launch.py &   # never touches data/, credentials or dashboard.json
+.venv/bin/python scripts/smoke/smoke.py      # auth, company/ETF/compare, DCF, chart, portfolio edit/undo, import
+kill %1
+```
+
 ## Scheduled reports (Hermes cron)
 
 See `docs/cron-reports.md`. Short version: a Hermes cron job runs
@@ -100,9 +159,9 @@ See `docs/cron-reports.md`. Short version: a Hermes cron job runs
 Free key at https://finnhub.io → then either:
 
 ```bash
-echo '{"finnhub_api_key": "***"}' > ~/.config/stock-analyst/credentials.json
+echo '{"finnhub_api_key": "YOUR_FINNHUB_API_KEY"}' > ~/.config/stock-analyst/credentials.json
 chmod 600 ~/.config/stock-analyst/credentials.json
 ```
 
-or `export STOCKLENS_FINNHUB_KEY=*** Free-tier realtime is limited; the
+or `export STOCKLENS_FINNHUB_KEY=YOUR_FINNHUB_API_KEY`. Free-tier realtime is limited; the
 skill labels every Finnhub payload with its source and timestamp.

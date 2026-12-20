@@ -25,6 +25,15 @@
   --tabbar-h: 58px;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  /* notch / camera cutout / gesture bar (viewport-fit=cover); 0 elsewhere */
+  --sa-top: env(safe-area-inset-top, 0px);
+  --sa-right: env(safe-area-inset-right, 0px);
+  --sa-bottom: env(safe-area-inset-bottom, 0px);
+  --sa-left: env(safe-area-inset-left, 0px);
+  /* The UI is dark by design. Declaring it (with <meta name="color-scheme">)
+     tells Chrome's auto-dark and Samsung Internet's dark mode not to
+     recolour it, and gives native controls/scrollbars dark styling. */
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -49,7 +58,7 @@ a:hover { text-decoration: underline; }
 
 #main-col {
   min-width: 0;
-  padding-bottom: calc(var(--tabbar-h) + 16px);
+  padding-bottom: calc(var(--tabbar-h) + var(--sa-bottom) + 16px);
 }
 
 #topbar {
@@ -59,11 +68,12 @@ a:hover { text-decoration: underline; }
   background: rgba(11, 14, 20, 0.92);
   backdrop-filter: blur(6px);
   border-bottom: 1px solid var(--border-soft);
-  padding: 10px 14px;
+  /* clear the status bar / camera cutout (portrait: top; landscape: side) */
+  padding: calc(10px + var(--sa-top)) calc(14px + var(--sa-right)) 10px calc(14px + var(--sa-left));
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 52px;
+  min-height: calc(52px + var(--sa-top));
 }
 
 #view-title {
@@ -87,7 +97,7 @@ a:hover { text-decoration: underline; }
 }
 
 #view {
-  padding: 14px;
+  padding: 14px calc(14px + var(--sa-right)) 14px calc(14px + var(--sa-left));
   max-width: 1280px;
   margin: 0 auto;
   width: 100%;
@@ -147,17 +157,16 @@ a:hover { text-decoration: underline; }
   position: fixed;
   bottom: 0; left: 0; right: 0;
   z-index: 50;
-  height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  height: calc(var(--tabbar-h) + var(--sa-bottom));
+  padding: 0 var(--sa-right) var(--sa-bottom) var(--sa-left);
   background: var(--bg-elev);
   border-top: 1px solid var(--border);
-  display: flex;
-  overflow-x: auto;
-  overflow-y: hidden;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
+  /* 4 primary sections + More: equal columns, never scrolls or truncates */
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-#nav-mobile::-webkit-scrollbar { display: none; }
+#nav-mobile .nav-item { min-width: 0; padding: 6px 2px; }
+#nav-mobile .nav-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .nav-item {
   flex: 0 0 auto;
@@ -195,7 +204,10 @@ a:hover { text-decoration: underline; }
 
 /* ---------- desktop ---------- */
 
-@media (min-width: 900px) {
+/* Desktop layout needs width AND height: a phone in landscape (915×412)
+   keeps the mobile layout, so tables get the full width instead of
+   losing 220px to the sidebar. */
+@media (min-width: 900px) and (min-height: 501px) {
   #app { display: flex; }
   #sidebar {
     display: flex;
@@ -362,6 +374,25 @@ table.data tbody tr:hover { background: rgba(77, 163, 255, 0.05); }
 table.data tbody tr:last-child td { border-bottom: none; }
 table.data td.num, table.data th.num { text-align: right; font-family: var(--mono); }
 table.data td.sym { font-weight: 700; color: var(--text); }
+
+/* statement tables: sticky, opaque label column (cells scroll beneath it) */
+.co-sticky-first table.data th:first-child,
+.co-sticky-first table.data td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg-card);
+  box-shadow: 1px 0 0 var(--border-soft);
+}
+.co-sticky-first table.data th:first-child { z-index: 3; background: var(--bg-elev); }
+.co-row-label {
+  display: inline-block;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+@media (max-width: 560px) { .co-row-label { max-width: 130px; } }
 
 .table-empty {
   padding: 18px;
@@ -551,7 +582,7 @@ label.inline-check {
 
 #toasts {
   position: fixed;
-  bottom: calc(var(--tabbar-h) + 14px);
+  bottom: calc(var(--tabbar-h) + var(--sa-bottom) + 14px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 200;
@@ -561,7 +592,7 @@ label.inline-check {
   width: min(92vw, 420px);
   pointer-events: none;
 }
-@media (min-width: 900px) {
+@media (min-width: 900px) and (min-height: 501px) {
   #toasts { bottom: 18px; left: auto; right: 18px; transform: none; }
 }
 
@@ -597,7 +628,7 @@ label.inline-check {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px;
+  padding: calc(18px + var(--sa-top)) calc(18px + var(--sa-right)) calc(18px + var(--sa-bottom)) calc(18px + var(--sa-left));
 }
 #login-overlay.hidden { display: none; }
 
@@ -717,6 +748,12 @@ label.inline-check {
   border-radius: var(--radius);
 }
 .chart-controls { margin-bottom: 12px; }
+/* the volume pane clears the tab bar + gesture bar */
+#chart-container { margin-bottom: calc(12px + var(--sa-bottom)); overflow: hidden; }
+/* static chart on touch: vertical swipes scroll the page */
+.chart-plot { touch-action: pan-y pinch-zoom; }
+.chart-plot.chart-live { touch-action: none; }
+.chart-touch-bar { display: flex; justify-content: flex-end; padding: 6px 8px 0; }
 
 /* ---------- chat ---------- */
 
@@ -878,6 +915,7 @@ details.collapse[open] > summary { color: var(--text); }
 .op-swatch { display: inline-block; width: 16px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 5px; }
 .op-swatch-call { border-color: var(--accent); }
 .op-swatch-put { border-color: var(--cyan); }
+.op-swatch-purple { border-color: var(--purple); }
 
 /* expiration calendar strip */
 .op-exp-strip { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -895,4 +933,207 @@ details.collapse[open] > summary { color: var(--text); }
   .op-exp-chip { padding: 5px 8px; font-size: 11px; }
   .op-svg text { font-size: 9px; }
   .op-chart-wrap { margin-top: 8px; }
+}
+
+/* ===== v0.5 Company Research & Compare (.co-*) =====
+   Card grid reuses the .card palette and the minmax(0,1fr) convention;
+   charts reuse the .op-svg classes. Missing values render as "—" via the
+   shared .stat/.table helpers — never as zero (contract §1). */
+
+.co-op-wrap, .op-wrap { margin-top: 8px; }
+
+.co-header { margin-bottom: 12px; }
+.co-header-title h2 { margin: 0 0 6px; font-size: 20px; color: var(--text); }
+.co-chiprow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+
+.co-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+  gap: 14px;
+  margin-top: 4px;
+}
+.co-grid > * { min-width: 0; }
+
+.co-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  padding: 14px;
+}
+.co-card-title {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: 0.3px;
+}
+.co-sub {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-dim);
+}
+
+.co-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 10px;
+  margin: 8px 0;
+}
+.co-stats > .stat { min-width: 0; }
+
+.co-flag { border-color: var(--red); color: var(--red); }
+
+.co-disclosure {
+  margin: 10px 0 0;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  background: var(--bg-elev);
+}
+.co-disclosure summary { cursor: pointer; font-size: 12px; color: var(--text-dim); }
+.co-disclosure-body {
+  max-height: 320px;
+  overflow: auto;
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.co-err { color: var(--red); margin: 3px 0; }
+.co-note { color: var(--text-dim); margin: 3px 0; }
+/* provider/source strings carry long unbreakable tokens (e.g. XBRL concept
+   names); let them wrap so a note never widens the page on a phone */
+.co-err, .co-note, .source-label { overflow-wrap: anywhere; }
+
+.co-dcf-form { align-items: flex-end; }
+.co-dcf-form .form-field { flex: 1; min-width: 108px; }
+
+.co-score-head { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+.co-score-total {
+  font-size: 34px;
+  font-weight: 700;
+  font-family: var(--mono);
+  min-width: 86px;
+  color: var(--text);
+}
+.co-score-total.pos { color: var(--green); }
+.co-score-total.neg { color: var(--red); }
+.co-score-bar {
+  height: 10px;
+  min-width: 160px;
+  background: var(--border-soft);
+  border-radius: 5px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+.co-score-fill { height: 100%; background: var(--accent); border-radius: 5px; }
+.co-score-fill.pos { background: var(--green); }
+.co-score-fill.neg { background: var(--red); }
+
+.co-comp {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr) 44px;
+  gap: 8px;
+  align-items: center;
+  margin: 7px 0;
+  font-size: 12px;
+}
+.co-comp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+.co-comp-bar { height: 8px; background: var(--border-soft); border-radius: 4px; overflow: hidden; }
+.co-comp-fill { height: 100%; background: var(--accent); border-radius: 4px; }
+.co-comp-fill.pos { background: var(--green); }
+.co-comp-fill.neg { background: var(--red); }
+.co-comp-score { text-align: right; font-family: var(--mono); }
+.co-comp-meta { grid-column: 1 / -1; font-size: 11px; }
+
+@media (max-width: 560px) {
+  .co-grid { grid-template-columns: 1fr; }
+  .co-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .co-score-total { font-size: 28px; min-width: 70px; }
+  .co-comp { grid-template-columns: 96px minmax(0, 1fr) 40px; }
+}
+/* Company headline tiles (price, yields) and the not-applicable line. */
+.co-headline { margin: 4px 0 14px; }
+.co-na-line { margin: 14px 2px 4px; }
+.co-flag-good { border-color: var(--green); color: var(--green); }
+
+/* Portfolio transactions: inline edit inputs, row actions, toast Undo. */
+.input-sm { padding: 4px 6px; font-size: 12px; }
+.tx-actions { display: inline-flex; gap: 6px; white-space: nowrap; }
+.toast-action { margin-left: 10px; }
+
+
+/* ============================================================
+   Touch devices (phones/tablets): 44px tap targets, 16px inputs
+   (inputs under 16px make mobile browsers zoom on focus).
+   Desktop (fine pointer) keeps the denser sizes.
+   ============================================================ */
+@media (pointer: coarse) {
+  .btn, .btn-sm, .chip, select.input, .nav-item, summary,
+  .co-disclosure > summary {
+    min-height: 44px;
+  }
+  .btn, .btn-sm { display: inline-flex; align-items: center; justify-content: center; }
+  .btn-sm { min-width: 44px; padding: 6px 12px; font-size: 13px; }
+  .chip { padding-top: 8px; padding-bottom: 8px; }
+  summary, .co-disclosure > summary { display: flex; align-items: center; }
+  input, select, textarea, .input, .input-sm, .login-card input {
+    font-size: 16px;
+  }
+  .input, .input-sm, select.input { min-height: 44px; }
+  input[type="checkbox"], input[type="radio"] { width: 22px; height: 22px; }
+}
+
+/* Phone landscape (e.g. 915×412): use the width, save the height. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .table-wrap { max-height: none; }          /* no nested scroll box */
+  table.data td { padding: 6px 10px; }
+  #topbar { min-height: calc(44px + var(--sa-top)); padding-top: calc(6px + var(--sa-top)); padding-bottom: 6px; }
+  .co-row-label { max-width: 240px; }
+  .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+
+/* ---------- "More" sheet (mobile) ---------- */
+.sheet-backdrop {
+  position: fixed; inset: 0; z-index: 60;
+  background: rgba(6, 8, 12, 0.6);
+  display: flex; align-items: flex-end;
+}
+.sheet {
+  width: 100%;
+  background: var(--bg-elev);
+  border-top: 1px solid var(--border);
+  border-radius: 14px 14px 0 0;
+  padding: 10px calc(12px + var(--sa-right)) calc(var(--tabbar-h) + var(--sa-bottom) + 10px) calc(12px + var(--sa-left));
+  max-height: 80vh; overflow-y: auto;
+}
+.sheet-head { display: flex; align-items: center; justify-content: space-between;
+  font-weight: 650; color: var(--text-dim); padding: 2px 4px 8px; }
+.sheet-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .sheet-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+.sheet-grid .nav-item {
+  min-width: 0; min-height: 64px; border-radius: var(--radius-sm);
+  background: var(--bg-card); font-size: 12px; text-align: center;
+}
+.sheet-grid .nav-item.active { color: var(--accent); background: rgba(77, 163, 255, 0.10); }
+
+/* ---------- server status chip (mobile header) ---------- */
+.health-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--border); font-size: 12px; color: var(--text-dim);
+}
+.health-chip.ok { color: var(--green); border-color: rgba(52, 211, 153, 0.35); }
+.health-chip.ok .health-dot { background: var(--green); }
+.health-chip.bad { color: var(--red); border-color: rgba(248, 113, 113, 0.45); }
+.health-chip.bad .health-dot { background: var(--red); }
+@media (min-width: 900px) and (min-height: 501px) {
+  .health-chip { display: none; }          /* desktop: the sidebar shows status */
+  .sheet-backdrop { display: none; }
 }

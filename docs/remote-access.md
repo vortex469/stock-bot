@@ -70,7 +70,39 @@ systemctl --user daemon-reload && systemctl --user restart stocklens-dashboard.s
 3. Log in with the dashboard password (set via
    `.venv/bin/python -m stocklens dashboard set-password`).
 
-The layout is responsive; all 11 views are verified at 390 px width.
+The layout is responsive and targets 390×844, Galaxy Note 412×915
+(portrait) and 915×412 (landscape):
+
+- `viewport-fit=cover` + `env(safe-area-inset-*)` padding: the header clears
+  the camera cutout (top in portrait, side in landscape) and the tab bar
+  clears the gesture bar.
+- Dark mode is declared (`<meta name="color-scheme" content="dark">` and CSS
+  `color-scheme: dark` on `:root`), so Chrome's auto-dark and Samsung
+  Internet's dark mode leave the UI's own colours alone. Not yet checked on a
+  real device in Samsung Internet; if it still recolours, check that the
+  browser's "Dark mode for websites" is not forced on for this site.
+- Touch screens: tap targets ≥ 44 px, inputs 16 px (no zoom on focus).
+- Bottom bar: Market, Chart, Portfolio, Company and **More** (a sheet with
+  the other sections; "More" is highlighted while one of them is open).
+- Header chip = server status: green **Online** (the StockLens server
+  answers), red **Offline** (it does not; figures on screen may be stale),
+  grey **Sign in** (session expired). Tap/hover for the explanation.
+- Landscape phones keep the mobile layout (the sidebar needs ≥ 900 px wide
+  AND ≥ 501 px tall), so tables use the full width.
+
+### Add to home screen (PWA)
+
+`/manifest.json` (name StockLens, standalone, dark theme, 192/512 icons) and
+a shell-only service worker `/sw.js` are served. The worker never handles
+`/api/*` (no cached prices or portfolio data) and is network-first for the
+app shell, so a restart's new code is never hidden behind a cache.
+
+**Installing requires HTTPS** (browsers register service workers and offer
+"Install app" only in a secure context). Over plain `http://<ip>:8730` the
+site still works, just without install/offline. With `tailscale serve`
+(section 2) open `https://<machine>.<tailnet>.ts.net/` in Chrome or Samsung
+Internet → menu → **Add to home screen / Install app**. To regenerate the
+icons: `.venv/bin/python scripts/make_icons.py`.
 
 ## 5. Zero-install alternative: SSH tunnel
 

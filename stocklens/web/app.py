@@ -14,20 +14,19 @@ from __future__ import annotations
 import logging
 import math
 import re
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, UploadFile
+from fastapi import Body, Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from stocklens import (alerts, analysis, charts, config, data, monitor,
-                       options_intel, scenarios, screener, sec, ta,
-                       __version__)
+from stocklens import (alerts, analysis, charts, company, config, data,
+                       monitor, options_intel, scenarios, screener, sec, ta,
+                       valuation, __version__)
 from stocklens.portfolio import PortfolioDB
 from stocklens.web import analyst, auth
 from stocklens.web.auth import require_session
@@ -439,13 +438,15 @@ def create_app() -> FastAPI:
         sym = _symbol(symbol)
         hist = _history(sym, timeframe, period)
         df = hist["df"]
+        pane_list = [p for p in panes.split(",") if p]
         fig = charts.build_chart(
             df,
             meta={"symbol": sym, "timeframe": timeframe, "period": period,
                   "source": hist.get("source"),
                   "fetched_at_utc": hist.get("fetched_at_utc")},
             overlays=[o for o in overlays.split(",") if o],
-            panes=[p for p in panes.split(",") if p],
+            panes=pane_list,
+            volume="volume" in pane_list,       # the Volume chip, not a pane row
         )
         figure = fig.to_dict()
         figure["meta"] = {"symbol": sym, "timeframe": timeframe, "period": period,
@@ -555,8 +556,10 @@ def create_app() -> FastAPI:
         divs = totals.get("dividends_total", 0.0)
         roc = totals.get("roc_total", 0.0)
         total_return = None
+        total_pnl = None  # dollars; total_return is the same over invested
         if priced and pos and invested:
-            total_return = (market_value + realized + divs + roc - invested) / invested
+            total_pnl = market_value + realized + divs + roc - invested
+            total_return = total_pnl / invested
         return _json({
             "totals": {
                 "invested": invested,
@@ -565,6 +568,7 @@ def create_app() -> FastAPI:
                 "realized_pnl": realized,
                 "dividends_total": divs,
                 "roc_total": roc,
+                "total_pnl": total_pnl,
                 "total_return": total_return,
                 "total_return_pct": total_return * 100.0 if total_return is not None else None,
                 "first_date": first_date,
@@ -590,6 +594,44 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             return _err(str(exc), status=400)
         return _json({"ok": True, "transaction_id": tx_id})
+
+    # -- transactions: list / edit / delete / audit / undo ---------------- #
+    # 400 bad value, 404 unknown id, 409 the change would break a later
+    # transaction (oversell) or the row changed since it was audited.
+    def _tx_call(fn):
+        from stocklens.portfolio import LedgerConflict, TransactionNotFound
+        try:
+            return _json(fn())
+        except TransactionNotFound as exc:
+            return _err(str(exc), status=404)
+        except LedgerConflict as exc:
+            return _err(str(exc), status=409)
+        except ValueError as exc:
+            return _err(str(exc), status=400)
+
+    @app.get("/api/portfolio/transactions")
+    def portfolio_transactions(_: str = Depends(require_session)):
+        return _json({"transactions": PortfolioDB().list_transactions()})
+
+    @app.put("/api/portfolio/transactions/{tx_id}")
+    def portfolio_edit_transaction(tx_id: int, payload: dict = Body(...),
+                                   _: str = Depends(require_session)):
+        return _tx_call(lambda: dict(ok=True, **PortfolioDB().update_transaction(
+            tx_id, payload, source="web")))
+
+    @app.delete("/api/portfolio/transactions/{tx_id}")
+    def portfolio_delete_transaction(tx_id: int, _: str = Depends(require_session)):
+        return _tx_call(lambda: dict(ok=True, **PortfolioDB().delete_transaction(
+            tx_id, source="web")))
+
+    @app.get("/api/portfolio/audit")
+    def portfolio_audit(limit: int = Query(20, ge=1, le=500),
+                        _: str = Depends(require_session)):
+        return _json({"audit": PortfolioDB().audit_log(limit=limit)})
+
+    @app.post("/api/portfolio/audit/{audit_id}/undo")
+    def portfolio_undo(audit_id: int, _: str = Depends(require_session)):
+        return _tx_call(lambda: dict(ok=True, **PortfolioDB().undo(audit_id, source="web")))
 
     @app.post("/api/portfolio/dividend")
     def portfolio_add_dividend(payload: dict = Body(...),
@@ -618,29 +660,66 @@ def create_app() -> FastAPI:
                           "detail": "identical distribution already recorded"})
         return _json({"ok": True, "duplicate": False, "distribution_id": row_id})
 
-    @app.post("/api/portfolio/import")
-    async def portfolio_import(file: UploadFile,
-                               _: str = Depends(require_session)):
-        if not file.filename:
-            return _err("missing file")
-        # Read at most limit+1 bytes so an oversized upload is rejected before
-        # the rest is buffered into memory.
+    # -- import: preview (dry run) -> confirm (one audited batch) -> undo -- #
+    async def _read_upload(file: UploadFile):
+        if not file or not file.filename:
+            raise ValueError("missing file")
+        # read at most limit+1 bytes: an oversized upload is rejected before
+        # the rest is buffered. Parsed in memory; never written to disk.
         raw = await file.read(5_000_001)
         if len(raw) > 5_000_000:
-            return _err("file too large (max 5 MB)")
-        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
-            tmp.write(raw)
-            tmp_path = Path(tmp.name)
+            raise ValueError("file too large (max 5 MB)")
+        return raw
+
+    def _import_run(raw, opening_date, commit, digest=None):
+        from stocklens import portfolio_import as pim
+        from stocklens.portfolio import LedgerConflict
         try:
-            result = PortfolioDB().import_csv(tmp_path)
+            planned = pim.plan(raw, opening_date=opening_date or None)
         except ValueError as exc:
             return _err(str(exc), status=400)
-        finally:
-            tmp_path.unlink(missing_ok=True)
-        errors = [f"row {e.get('row')}: {e.get('error')}"
-                  for e in result.get("errors", [])]
-        return _json({"ok": result.get("ok"), "imported": result.get("imported", 0),
-                      "skipped": result.get("skipped", 0), "errors": errors})
+        head = {"format": planned["format"], "format_label": planned["format_label"],
+                "as_of": planned["as_of"], "unmapped": planned["unmapped"],
+                "columns_hint": pim.COLUMNS_HINT}
+        if planned["needs_opening_date"]:
+            return _json({**head, "needs_opening_date": True, "rows": [],
+                          "added": 0, "skipped": 0, "errors": 0})
+        try:
+            res = PortfolioDB().run_import(planned["ops"], commit=commit, fmt=planned["format"],
+                                           source="web", expect_digest=digest)
+        except LedgerConflict as exc:
+            return _err(str(exc), status=409)
+        return _json({**head, "needs_opening_date": False, "ok": True, **res})
+
+    @app.post("/api/portfolio/import/preview")
+    async def portfolio_import_preview(file: UploadFile, opening_date: str = Form(""),
+                                       _: str = Depends(require_session)):
+        try:
+            raw = await _read_upload(file)
+        except ValueError as exc:
+            return _err(str(exc))
+        return _import_run(raw, opening_date, commit=False)
+
+    @app.post("/api/portfolio/import")
+    async def portfolio_import(file: UploadFile, opening_date: str = Form(""),
+                               digest: str = Form(""), _: str = Depends(require_session)):
+        """Writes only a previewed import: ``digest`` from the preview is
+        required, and the import is refused (409) if the outcome changed."""
+        try:
+            raw = await _read_upload(file)
+        except ValueError as exc:
+            return _err(str(exc))
+        if not digest:
+            return _err("preview the import first, then confirm it (missing preview digest)")
+        return _import_run(raw, opening_date, commit=True, digest=digest)
+
+    @app.get("/api/portfolio/import/batches")
+    def portfolio_import_batches(_: str = Depends(require_session)):
+        return _json({"batches": PortfolioDB().import_batches()})
+
+    @app.post("/api/portfolio/import/batches/{batch_id}/undo")
+    def portfolio_import_undo(batch_id: str, _: str = Depends(require_session)):
+        return _tx_call(lambda: dict(ok=True, **PortfolioDB().undo_import(batch_id, source="web")))
 
     # ------------------------------ dividends ----------------------------- #
     @app.get("/api/dividends")
@@ -830,6 +909,159 @@ def create_app() -> FastAPI:
             "errors": errors,
             "as_of_utc": _now_utc(),
         })
+
+    # ------------------------- company / compare -------------------------- #
+    @app.get("/api/company/{symbol}")
+    def company_view(symbol: str,
+                     sections: str = Query("",
+                                           description="CSV subset"),
+                     dcf_growth: float | None = Query(None),
+                     dcf_discount: float | None = Query(None),
+                     dcf_terminal: float | None = Query(None),
+                     dcf_years: int | None = Query(None),
+                     _: str = Depends(require_session)):
+        """v0.5 company research package (contract §5).
+
+        ValueError (bad symbol/sections) -> 422; unexpected provider/data
+        failures -> 502 with a structured message (never a bare stack
+        trace). Section-level degradations ride inside the package itself
+        (R3/R4), so a partially degraded package is still a 200.
+        """
+        sym = _symbol(symbol)
+        secs = tuple(s.strip() for s in sections.split(",") if s.strip())
+        assumptions: dict = {}
+        if dcf_growth is not None:
+            assumptions["growth_rate"] = dcf_growth
+        if dcf_discount is not None:
+            assumptions["discount_rate"] = dcf_discount
+        if dcf_terminal is not None:
+            assumptions["terminal_growth"] = dcf_terminal
+        if dcf_years is not None:
+            assumptions["years"] = dcf_years
+        try:
+            pkg = company.company_package(
+                sym, sections=secs or None,
+                dcf_assumptions=assumptions or None)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        except Exception as exc:  # noqa: BLE001 - provider failure -> 502
+            return _err(f"company package failed for {sym}: "
+                        f"{type(exc).__name__}: {exc}", status=502)
+        return _json(pkg)
+
+    @app.get("/api/company/{symbol}/dcf")
+    def company_dcf(symbol: str,
+                    growth: float | None = Query(None),
+                    discount: float | None = Query(None),
+                    terminal: float | None = Query(None),
+                    years: int | None = Query(None),
+                    _: str = Depends(require_session)):
+        """DCF calculator with live recompute (contract §5 frontend).
+
+        Custom assumptions ride the frozen §3.2 scenario deltas; here the
+        r <= g_t guard is a 422 input error (assumption sensitivity is the
+        endpoint's purpose), while a scenario-level guard violation degrades
+        only that scenario. One data bundle feeds all four DCFs.
+        """
+        sym = _symbol(symbol)
+        overrides: dict = {}
+        if growth is not None:
+            overrides["growth_rate"] = growth
+        if discount is not None:
+            overrides["discount_rate"] = discount
+        if terminal is not None:
+            overrides["terminal_growth"] = terminal
+        if years is not None:
+            overrides["years"] = years
+        try:
+            overrides = valuation.validate_dcf_overrides(overrides)
+        except ValueError as exc:  # bad assumption (e.g. years outside 1–20)
+            return _err(str(exc), status=422)
+        base = {**valuation.DCF_DEFAULTS, **overrides}
+        if base["discount_rate"] <= base["terminal_growth"]:
+            return _err(valuation._GUARD_MSG, status=422)
+        try:
+            bundle, fetch_errors = valuation._get_bundle(
+                None, sym, ("info", "statements"))
+        except Exception as exc:  # noqa: BLE001 - provider failure -> 502
+            return _err(f"DCF data unavailable for {sym}: "
+                        f"{type(exc).__name__}: {exc}", status=502)
+        errors: list[str] = list(fetch_errors)
+        notes: list[str] = []
+        scenarios_out: dict = {}
+        for name in ("bullish", "neutral", "bearish"):
+            deltas = valuation.SCENARIO_DELTAS[name]
+            # centred on the user's case: every override carries through
+            # (years, terminal too); the frozen deltas shift from there, so
+            # neutral == the base DCF (review R7)
+            scen_overrides = {**overrides, **{k: base[k] + d for k, d in deltas.items()}}
+            derivations = {k: f"assumption {k!r} {d:+} ({name})"
+                           for k, d in deltas.items()}
+            try:
+                scenarios_out[name] = valuation._dcf_core(
+                    sym, bundle, scen_overrides, derivations)
+            except ValueError as exc:  # scenario-level guard -> degrade
+                scenarios_out[name] = None
+                notes.append(f"{name}: {exc}")
+            except Exception as exc:  # noqa: BLE001 - degrade, never fatal
+                scenarios_out[name] = None
+                errors.append(f"{name}: {type(exc).__name__}: {exc}")
+        errors.extend(valuation.enforce_scenario_order(scenarios_out))
+        try:
+            base_payload = valuation._dcf_core(sym, bundle, overrides, {})
+        except Exception as exc:  # noqa: BLE001 - unexpected -> 502
+            return _err(f"DCF computation failed for {sym}: "
+                        f"{type(exc).__name__}: {exc}", status=502)
+        return _json({
+            "symbol": sym,
+            "assumptions": base,
+            "dcf": base_payload,
+            "scenarios": scenarios_out,
+            "errors": errors,
+            "notes": notes,
+            "generated_at_utc": _now_utc(),
+        })
+
+    @app.get("/api/company/{symbol}/historical")
+    def company_historical(symbol: str,
+                           years: int = Query(5),
+                           _: str = Depends(require_session)):
+        """Monthly trailing pe/ps/pb history with coverage (blocker #6).
+
+        years 1–10 (else 422). Equity sources: SEC XBRL first-disclosure facts
+        gated on filing date, Yahoo monthly closes; Yahoo statements fallback.
+        """
+        sym = _symbol(symbol)
+        if not 1 <= years <= 10:
+            return _err("years must be an integer 1–10", status=422)
+        try:
+            out = valuation.historical_valuation(sym, years=years)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        except Exception as exc:  # noqa: BLE001 - provider failure -> 502
+            return _err(f"historical valuation failed for {sym}: "
+                        f"{type(exc).__name__}: {exc}", status=502)
+        return _json(out)
+
+    @app.get("/api/compare")
+    def compare_view(symbols: str = Query(...),
+                     _: str = Depends(require_session)):
+        """Side-by-side core comparison of 2-4 symbols (contract §5).
+
+        Malformed tickers -> 400 (dashboard _symbol policy); wrong symbol
+        count -> 422 via the composer's strict validation.
+        """
+        tokens = [t for t in re.split(r"[,\s]+", symbols) if t.strip()]
+        for t in tokens:
+            _symbol(t)  # 400 on malformed before any provider work
+        try:
+            out = company.compare_symbols(tokens)
+        except ValueError as exc:
+            return _err(str(exc), status=422)
+        except Exception as exc:  # noqa: BLE001 - provider failure -> 502
+            return _err(f"comparison failed: {type(exc).__name__}: {exc}",
+                        status=502)
+        return _json(out)
 
     # -------------------------------- alerts ------------------------------ #
     @app.get("/api/alerts")

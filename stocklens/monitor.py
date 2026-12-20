@@ -116,7 +116,7 @@ class MonitorConfig:
 
 
 def load_config(path: Path | None = None) -> MonitorConfig:
-    path = Path(path) if path else config.MONITOR_CONFIG_FILE
+    path = Path(path) if path else config.data_path("MONITOR_CONFIG_FILE")
     if path.exists():
         try:
             return MonitorConfig.from_dict(json.loads(path.read_text()))
@@ -126,7 +126,7 @@ def load_config(path: Path | None = None) -> MonitorConfig:
 
 
 def save_config(cfg: MonitorConfig, path: Path | None = None) -> None:
-    path = Path(path) if path else config.MONITOR_CONFIG_FILE
+    path = Path(path) if path else config.data_path("MONITOR_CONFIG_FILE")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg.to_dict(), indent=2))
@@ -134,7 +134,7 @@ def save_config(cfg: MonitorConfig, path: Path | None = None) -> None:
 
 
 def load_state(path: Path | None = None) -> dict:
-    path = Path(path) if path else config.MONITOR_CONFIG_FILE.with_name("monitor_state.json")
+    path = Path(path) if path else config.data_path("MONITOR_CONFIG_FILE").with_name("monitor_state.json")
     if path.exists():
         try:
             return json.loads(path.read_text())
@@ -144,7 +144,7 @@ def load_state(path: Path | None = None) -> dict:
 
 
 def save_state(state: dict, path: Path | None = None) -> None:
-    path = Path(path) if path else config.MONITOR_CONFIG_FILE.with_name("monitor_state.json")
+    path = Path(path) if path else config.data_path("MONITOR_CONFIG_FILE").with_name("monitor_state.json")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=2, default=str))

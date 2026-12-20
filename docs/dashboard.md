@@ -1,4 +1,4 @@
-# StockLens Dashboard (v0.2)
+# StockLens Dashboard (v0.5)
 
 A local, authenticated web dashboard over the StockLens engine. All numbers are
 computed deterministically by the Python engine; the local LLM only interprets
@@ -70,21 +70,38 @@ Symbol path parameters are validated strictly (1–12 chars, letters/digits/`.`/
 rewritten. AI-analyst upstream errors are logged server-side and returned to
 clients as a generic 503, never echoed.
 
-## Sections (11 views)
+## Sections (13 views)
 
 | Route | Contents |
 |---|---|
 | `#/market` | Watchlist quotes with staleness badges, monitor status, Quick Quote (per-feed) |
-| `#/chart` | Plotly candlesticks + SMA/EMA/BB/VWAP overlays, RSI/MACD/stochastic/volume panes |
+| `#/chart` | Plotly candlesticks + SMA/EMA/BB/VWAP overlays, support/resistance zones, RSI/MACD/stochastic/volume panes (each lower pane ~20%, at most 45% together; price takes the rest; no empty pane), legend below the plot; on touch screens the chart is static so swipes scroll the page, "Pan / zoom chart" enables pan + pinch zoom |
 | `#/analyze` | Indicators, support/resistance, divergences, patterns, scenario outlook |
-| `#/portfolio` | Positions, totals, transactions, CSV import |
+| `#/portfolio` | Positions, totals, transactions (newest first; inline Edit, Delete with confirm, Undo in the toast and under "Recent changes"), CSV import (StockLens CSV, Schwab Positions, Schwab Transactions: Preview table of what is added/skipped and why, then Confirm; each import undoable as one batch) |
 | `#/dividends` | Distribution history + projected income (an estimate, never a forecast) |
 | `#/screen` | Rule-based screener over the watchlist |
 | `#/options` | Chain analytics: greeks, IV, PCR, expected move, ITM probabilities, liquidity warnings |
 | `#/fundamentals` | Key metrics + income/balance/cash-flow statements (period-keyed) |
+| `#/company` | v0.5 company research: score rubric, statements, health, valuation + interactive DCF, SEC intelligence, earnings, dividends. ETFs: yield headline, fund score, company-only sections collapsed as "not applicable" |
+| `#/compare` | Side-by-side comparison of 2–4 symbols, same figures as each company page (fiscal year shown for growth and margin; per-symbol errors & notes summary) |
 | `#/sec` | EDGAR filings + news |
 | `#/alerts` | Alert CRUD + on-demand check |
 | `#/ai` | Local LLM chat — interprets engine-computed figures only |
+
+### v0.5 company research API
+
+All routes are session-authenticated (`Depends(require_session)`) and covered
+by the provider rate-limit middleware. Symbols are validated against
+`^[A-Za-z0-9][A-Za-z0-9.\-]{0,11}$` before any provider call.
+
+| Endpoint | Notes |
+|---|---|
+| `GET /api/company/{symbol}` | Full 20-key package (ETFs: `statements`, `health`, `dcf`, `historical`, `sec`, `earnings` are `null` and listed in `not_applicable`, one note each). Optional query: `sections` (csv), `dcf_growth`, `dcf_discount`, `dcf_terminal`, `dcf_years`. Degraded sections still return HTTP 200 with per-section `errors`/`notes`; invalid assumptions → 422. |
+| `GET /api/company/{symbol}/dcf` | DCF alone with the same assumption query params. |
+| `GET /api/compare?symbols=A,B[,C,D]` | 2–4 symbols; each row is read from the full company package (same as `/api/company/{symbol}`), packages built in parallel. |
+
+ETFs (e.g. SCHD, YMAX, VTI) skip statement/earnings sections per contract
+§1.1 — the payload says so explicitly instead of fabricating fundamentals.
 
 ## Data classification & provenance
 
@@ -109,6 +126,16 @@ wide spreads / zero activity / stale quotes per contract.
 3. Portfolio is empty by default — never seeded with estimated holdings.
 4. Projected dividend income is labelled an estimate, not a forecast.
 5. Provider rate limits are enforced process-wide (`monitor.RateLimiter`).
+6. Portfolio history is never changed silently: every edit/delete (web or
+   CLI) is audited in `transaction_audit` with the previous row and can be
+   undone; changes that would break a later transaction are refused (HTTP 409).
+   Routes: `GET /api/portfolio/transactions`, `PUT|DELETE
+   /api/portfolio/transactions/{id}`, `GET /api/portfolio/audit`,
+   `POST /api/portfolio/audit/{audit_id}/undo`. Imports: `POST
+   /api/portfolio/import/preview` (dry run, returns a digest), `POST
+   /api/portfolio/import` (requires that digest; 409 if the outcome
+   changed), `GET /api/portfolio/import/batches`, `POST
+   /api/portfolio/import/batches/{batch_id}/undo`.
 
 ## Tests
 

@@ -33,10 +33,12 @@ is amended **before** implementation lands.
    rates; payout ratios and sustainability; dividend coverage; distribution
    composition including return of capital; ex-dividend and payment calendars;
    special handling for ETFs, covered-call funds and variable distributions.
-7. **Company research** — business model and revenue segments; competitive
-   positioning; industry and sector comparisons; growth catalysts; material
-   business risks; customer concentration where disclosed; government
-   contracts and backlog where applicable.
+7. **Company research** — business model; industry and sector comparisons;
+   growth catalysts; material business risks; government contracts and
+   backlog where applicable. *Amended 2026-12-19:* revenue segments,
+   customer concentration and competitive positioning are **out of scope
+   for v0.5, deferred to v0.6** (§8); the payload keys stay, always None +
+   a "deferred to v0.6" note.
 8. **Fundamental scoring** — transparent, configurable 0–100 framework covering
    financial health, profitability, growth, valuation, cash flow, shareholder
    dilution, dividend sustainability where applicable. Separate methodologies
@@ -115,10 +117,20 @@ Frontend (single owner): `web/static/app.js`, `web/static/style.css` —
   holders ×2, dividends ×1, price history ×1, research/segments ×1) and
   ≤ 8 SEC EDGAR calls (submissions ×1, XBRL facts ×1, primary documents ≤ 5
   [risk-factor diff 2 + guidance scan ≤ 3], full-text search ≤ 2 searches of
-  ≤ 3 pages each). ETF packages skip statement/earnings fetches after
+  ≤ 3 pages each).
+  *Amended 2026-12-20 (owner approval; review R6):* the SEC limit is
+  **≤ 16 SEC EDGAR requests per company page, ≤ 5 requests/second, cached,
+  User-Agent set** — replacing "≤ 8", which was below its own itemised list
+  and did not count Form 4 XML parses (≤ 5). Cached = each URL fetched at
+  most once per package (`stocklens.provider`); rate = ≥ 0.2 s between SEC
+  requests across threads (implemented: 0.25 s); every SEC request sends
+  the declared `SEC_USER_AGENT`. Measured per equity package: 14.
+  Pinned by `tests/test_budget.py`. ETF packages skip statement/earnings fetches after
   `classify_instrument` returns `etf` (provider returns empty anyway — but
-  the budget rule still applies). `compare_symbols` uses core-only sections
-  (≤ 6 Yahoo calls per symbol, max 4 symbols).
+  the budget rule still applies). `compare_symbols` builds each symbol's
+  full package with the company page's own call (amended 2026-12-19: was
+  core-only sections), in parallel, so the per-symbol budget above applies
+  to each of at most 4 symbols; SEC pacing is shared across threads.
 - Yahoo unit traps (probed 2026-12-18, must be normalized and documented):
   `info["yield"]` is a **fraction** (0.0298); `info["dividendYield"]` is a
   **percent** (2.98). `earnings_dates` index is tz-aware datetimes. ETFs
@@ -176,11 +188,23 @@ financial_statements(symbol, frequency="quarterly", years=5, fetch=None) -> dict
 #  "periods": [ISO date, ...] ascending,
 #  "income": {field: {period: value|None}},        # transposed frames,
 #  "balance_sheet": {...}, "cash_flow": {...},     # yfinance row names preserved
+#      # *Amended 2026-12-19:* a net-income-family row (Net Income, Net Income
+#      # Common Stockholders, Diluted NI Availto Com Stockholders, ... see
+#      # fundamentals.NET_INCOME_FAMILY) that is exactly 0 while a sibling row
+#      # for the same period is non-zero is a provider placeholder -> None +
+#      # note (LUNR FY2022 "Net Income" 0 vs continuing ops -6.405M). Applies
+#      # to financial_health's frames too. Missing renders "—", never 0.
 #  "derived": {"revenue_growth": {period: pct|None},
 #              "earnings_growth": {...}, "gross_profit_growth": {...},
 #              "operating_income_growth": {...},   # YoY on the same frequency
 #              "free_cash_flow": {period: value},  # from cashflow frame row
 #              "operating_cash_flow": {period: value}},
+#  "growth_not_meaningful": {growth key: [period, ...]},
+#      # *Amended 2026-12-19 (growth rule, everywhere growth is computed):*
+#      # growth is only computed from a POSITIVE base to a non-negative value.
+#      # Negative/zero base or a sign change -> None, listed here + note
+#      # ("n/m", not a percentage; dashboard shows "n/m"). Score and compare
+#      # treat an n/m LATEST period as None — never an older period's value.
 #  "ttm": {...}|None,        # only when frequency=="ttm": sum of last 4
 #                            # eligible quarters per field; None + note when
 #                            # fewer than 4 complete quarters (R3, R5)
@@ -197,10 +221,12 @@ financial_health(symbol, frequency="quarterly", fetch=None) -> dict
 #  "cash_and_equivalents", "total_debt", "net_debt",          # latest period
 #  "current_ratio", "quick_ratio",                             # (CA/CL);
 #                                                              # (CA−Inventory)/CL
-#  "debt_to_equity", "interest_coverage",                      # EBIT/interest
-#                                                              # expense where row
-#                                                              # "Interest Expense"
-#                                                              # present & != 0
+#  "debt_to_equity", "interest_coverage",                      # see below
+#  # interest_coverage *amended 2026-12-19*: Operating Income / |Interest
+#  # Expense| from the SAME period (latest with both; provider EBIT only if
+#  # no Operating Income row, noted — Yahoo EBIT folds in non-operating
+#  # gains). Operating loss -> NEGATIVE ratio + note (kept so the rubric
+#  # scores it at its floor); interest 0/absent -> None + note.
 #  "cash_burn_quarterly": float|None,     # mean OCF of last 4 eligible quarters
 #                                          # (negative = burn); None if <4 quarters
 #  "cash_runway_quarters": float|None,    # cash / |burn| when burn < 0, else None
@@ -218,16 +244,14 @@ financial_health(symbol, frequency="quarterly", fetch=None) -> dict
 company_research(symbol, fetch=None) -> dict
 # {"symbol", "business_summary": str|None,   # info longBusinessSummary, source=yahoo
 #  "sector", "industry", "employees",
-#  "segments": [{"segment": str, "revenue": float}]|None,   # XBRL business-segment
-#      # revenue facts when disclosed (sec.company_facts extension), else None+note
-#  "customer_concentration": [{"description": str, "pct": float|None}]|None,
-#      # XBRL CustomerConcentrationRisk concepts when disclosed, else None+note
+#  "segments": None,                # deferred to v0.6 (§8) — always None+note
+#  "customer_concentration": None,  # deferred to v0.6 (§8) — always None+note
 #  "research_signals": {"backlog": [filing links], "government_contracts": [...]},
 #      # EDGAR full-text search hits via sec.full_text_search (links only —
 #      # R3: no parsed values; the API exposes no snippets), each
 #      # {"form", "filing_date", "accession", "url", "company"}; uses
 #      # sec.get_entity_name for the company-name phrase
-#  "competitive_positioning": None,  # no provider in v0.5 — note explains;
+#  "competitive_positioning": None,  # deferred to v0.6 (§8) — None+note;
 #      # sector comparison is covered by /api/compare
 #  "errors": [...], "notes": [...]}
 ```
@@ -237,7 +261,17 @@ company_research(symbol, fetch=None) -> dict
 ```python
 multiples(symbol, fetch=None) -> dict
 # {"symbol", "as_of": spot date, "spot": float|None,
-#  "pe": ..., "forward_pe": ..., "ps": ..., "pb": ...,          # info-backed
+#  "pe": ..., "ps": ...,                                         # info-backed
+#  "pb": marketCap / latest stockholders' equity (parent; period_end <=
+#      as_of) — *amended 2026-12-19*: equity <= 0 → None + "pb: n/m" note
+#      and "pb" listed in "not_meaningful"; Yahoo priceToBook only as a
+#      labelled fallback when statement equity/marketCap is missing.
+#  "not_meaningful": [metric, ...],  # None because the ratio is meaningless
+#  "forward_pe": spot / NEXT-fiscal-year consensus EPS (Yahoo earnings_estimate
+#      "+1y"); fallback = sum of 4 forward quarterly estimates when all 4 exist;
+#      NEVER a single quarter; EPS <= 0 → None + note.
+#      *Amended 2026-12-19 (owner blocker #1); was calendar "Earnings Average"
+#      (next-quarter EPS), which overstated forward P/E ~4x.*
 #  "ev_ebitda": ..., "ev_revenue": ...,                          # computed where
 #  "fcf_yield": ...,      # TTM FCF / market cap (info marketCap)
 #  "peg": ...,            # only when pe and a growth input exist, else None+note
@@ -253,6 +287,14 @@ dcf(symbol, assumptions=None, fetch=None) -> dict
 # assumptions keys: base_fcf, growth_rate, years, terminal_growth,
 #   discount_rate, net_debt, shares  (missing key → DCF_DEFAULTS or derived
 #   from statements/info; derivation labelled in "assumptions_used")
+#   *Amended 2026-12-19 (AAPL):* derived net_debt = latest quarterly balance
+#   sheet (Total Debt, else Long Term + Current Debt, − cash), the same
+#   figure and date as financial_health; Yahoo info totalDebt − totalCash
+#   only when the balance sheet lacks them. Derivation names the date.
+# years must be an integer 1–20 (validate_dcf_overrides); invalid assumptions
+#   → ValueError → HTTP 422 on /api/company/{symbol}[/dcf], CLI exit 2, checked
+#   before any provider call. *Amended 2026-12-19 (owner blocker #5); years=0
+#   previously crashed the /dcf route with a 502 IndexError.*
 # Two-stage closed form (deterministic):
 #   FCF_t = base_fcf * (1+g)^t, t=1..N;  TV = FCF_N*(1+g_t)/(r−g_t);
 #   PV = Σ FCF_t/(1+r)^t + TV/(1+r)^N;  equity = PV − net_debt;
@@ -260,6 +302,9 @@ dcf(symbol, assumptions=None, fetch=None) -> dict
 # Validation: r <= g_t → {"per_share": None, "errors": ["discount rate must
 #   exceed terminal growth"]}; base_fcf missing → None + note (R3); shares
 #   missing → per_share None but equity value still returned.
+#   base_fcf <= 0 → all values None + note "DCF not meaningful: negative free
+#   cash flow" (growing a negative FCF inverts bull/bear).
+#   *Amended 2026-12-19 (owner blocker #2).*
 # {"symbol", "assumptions_used": {...}, "present_value_fcfs": float,
 #  "terminal_value": float, "enterprise_value": float, "equity_value": float|None,
 #  "per_share": float|None, "source": "calculated", "errors": [...], "notes": [...]}
@@ -268,13 +313,29 @@ scenarios(symbol, fetch=None) -> dict
 # {"bullish": <dcf with g+0.05, r−0.02>, "neutral": <dcf defaults>,
 #  "bearish": <dcf with g−0.05, r+0.02>}  — deltas frozen; each entry carries
 #  its own assumptions_used; any entry may be None-with-note.
+# Invariant: bullish >= neutral >= bearish (per_share, else enterprise_value)
+#  whenever all three exist; a violation withholds all three + error
+#  (scenarios() and /api/company/{symbol}/dcf). *Amended 2026-12-19 (blocker #2).*
 
 historical_valuation(symbol, years=5, as_of=None, fetch=None) -> dict
-# Monthly price history × point-in-time financials (R5): for each month-end,
-# use the latest statement period with period_end <= price date; compute
-# trailing pe/ps/pb series. {"symbol", "months": [{month, pe, ps, pb}],
-# "method": "period-end approximation; actual filing availability lags",
-# "errors", "notes"}; None+note when history unavailable.
+# Monthly price history × point-in-time financials (R5); trailing pe/ps/pb.
+# {"symbol", "months": [{month, pe, ps, pb}], "method", "source",
+#  "coverage": {"pe","ps","pb","any": % of months with a value, "months": n}|None,
+#  "errors", "notes"}; months None+note when price history unavailable.
+# *Amended 2026-12-19 (blocker #6):*
+# - Primary source: SEC XBRL companyfacts (sec.valuation_history_facts) —
+#   3-month revenue / net income (fiscal Q4 derived as FY − Q1..Q3 when no
+#   3-month Q4 is filed), equity and share-count instants, diluted weighted
+#   shares. Each value is its FIRST disclosure and counts only from its
+#   filing date (method "filed-date point-in-time ..."; no period-end
+#   approximation). TTM = 4 consecutive quarters filed by the price date,
+#   else None. Shares are split-adjusted for splits after their filing date
+#   (prices are split-adjusted); share spikes are rejected (sec_intel rule).
+# - Fallback: Yahoo statements (~5-7 quarters) with the period-end
+#   approximation method and a note.
+# - P/S is computed (TTM revenue). pe/pb None when earnings/equity <= 0.
+# - coverage < 50% of months ("any") → note "coverage: only N% ... fewer
+#   than half; treat the history as partial". Dashboard shows coverage too.
 ```
 
 ### §3.3 `sec_intel.py` (Agent F3)
@@ -310,12 +371,24 @@ institutional_ownership(symbol) -> dict
 #  "institutions_float_pct", "source": "yahoo", "errors", "notes"}
 # ETFs typically empty → None + note ("where available").
 
-offerings_and_dilution(symbol, as_of=None) -> dict
+offerings_and_dilution(symbol, as_of=None, fetch=None) -> dict
 # Offering filings (from filing_intelligence grouping) + share-count steps
-# from sec.share_count_history where |Δ| > 2% between consecutive periods:
-# {"offerings": [entries], "share_count_history": [...],
+# where |Δ| > 2% between consecutive periods.
+# *Amended 2026-12-19 (owner blocker #4):*
+#  - share series: income-statement diluted weighted-average shares (XBRL
+#    us-gaap:WeightedAverageNumberOfDilutedSharesOutstanding, 3-month
+#    durations, latest filing per period on/before as_of) — yfinance 1.8 does
+#    not expose "Diluted Average Shares"; fallback = sec.share_count_history
+#    (shares outstanding) + note. Every point is split-adjusted to the as_of
+#    basis by splits dated after its filing date.
+#  - an interior point > 50% off BOTH neighbours with no matching split is
+#    rejected (data error, noted); endpoints only on a ≥10x jump.
+#  - increases → dilution_events; decreases → buyback_events (separate);
+#    residual steps matching a split → split_steps.
+# {"offerings": [entries], "share_count_history": [...], "share_series_source",
 #  "dilution_events": [{"from_period", "to_period", "shares_from",
-#    "shares_to", "pct_change"}], "errors", "notes"}
+#    "shares_to", "pct_change"}], "buyback_events": [...same...],
+#  "split_steps": [...+ "split_ratio"], "errors", "notes"}
 
 risk_factor_diff(symbol) -> dict
 # Fetch the two most recent 10-K primary documents (size cap 5 MB each),
@@ -329,7 +402,7 @@ guidance_candidates(symbol, as_of=None) -> dict
 # Scan recent 8-K titles + primary-document text (size cap) for guidance
 # keywords ("guidance", "outlook", "forecast", "expects", "projects"):
 # {"candidates": [{form, filing_date, url, matched_keyword}],
-#  "note": "links only — v0.5 does not parse guidance numbers (R3)"}
+#  "note": "links only — guidance figures are not extracted from the filings"}
 ```
 
 ### §3.4 `earnings_div.py` (Agent F4)
@@ -338,8 +411,14 @@ guidance_candidates(symbol, as_of=None) -> dict
 earnings_intelligence(symbol, fetch=None) -> dict
 # {"symbol", "next_earnings_date": ISO|None,     # future earnings_dates row
 #                                       # or calendar["Earnings Date"]
-#  "surprises": [{"period", "eps_estimate", "eps_actual", "surprise_pct",
-#                 "methodology"}],               # rows with date <= as_of (R5)
+#  "surprises": [{"period", "reported_date",     # both = report date (R5:
+#                 "eps_estimate", "eps_actual",  #  <= as_of)
+#                 "surprise_pct", "surprise_usd", "surprise_not_meaningful",
+#                 "methodology"}],
+#      # *Amended 2026-12-19:* surprise_pct None + surprise_not_meaningful
+#      # True when |eps_estimate| < 0.05 or estimate and actual differ in
+#      # sign (LUNR est 0.01 -> act 0.10 printed +900%); surprise_usd =
+#      # actual - estimate is always given when both exist.
 #  "estimates": {"next_eps_estimate": float|None, "next_revenue_estimate": ...,
 #                "revenue_estimate_range": [low, high]|None,
 #                "source": "yahoo:calendar|earnings_dates"},
@@ -347,7 +426,13 @@ earnings_intelligence(symbol, fetch=None) -> dict
 #              "period"}|None,                   # latest recommendations row
 #  "price_targets": {"current", "high", "low", "mean", "median"}|None,
 #  "growth_trends": {"revenue_yoy": {period: pct}, "eps_yoy": {period: pct}},
+#      # *Amended 2026-12-19 (AAPL):* eps_yoy falls back to SEC fiscal-year
+#      # diluted EPS (sec.annual_eps: us-gaap:EarningsPerShareDiluted, else
+#      # NetIncomeLoss / diluted weighted shares; LATEST filing per year, so
+#      # split-restated) when Yahoo statements have no EPS row; SEC year ends
+#      # are keyed to the Yahoo period within 10 days. Same n/m rule.
 #                                       # via fundamentals.financial_statements
+#  "growth_not_meaningful": {"revenue_yoy"|"eps_yoy": [period, ...]},  # same rule
 #  "errors": [...], "notes": [...]}
 # ETFs: all blocks None + note (provider returns empty).
 
@@ -355,25 +440,51 @@ dividend_intelligence(symbol, years=5, fetch=None) -> dict
 # {"symbol", "distributions": [{"ex_date", "amount"}],   # yfinance dividends
 #      # index = ex-date; pay_date unknown from market data → omitted, noted
 #  "pay_date_source_note": "payment dates not available from provider",
-#  "annual_totals": {year: float}, "yoy_growth": {year: pct},
+#  "annual_totals": {year: float}, "yoy_growth": {year: pct},  # prior year > 0 only
 #  "cagr": float|None,
+#      # *Amended 2026-12-19 (SCHD):* yoy_growth and cagr use only calendar
+#      # years wholly inside [today - years, today]; the others are listed in
+#  "partial_years": [year, ...],       # (annual_totals still shows them)
+#  "trailing_yield": pct|None,         # last year of payments (quarterly: 4,
+#                                      # monthly: 12) / price; None when the
+#                                      # latest payment is overdue
+#  "trailing_yield_basis": {"payments", "amount", "price", "from", "to"}|None,
+#  "forward_yield": pct|None,          # info dividendRate / price; None when
+#  "forward_yield_source": str|None,   # absent (Yahoo has none for funds)
 #  "frequency": "weekly"|"monthly"|"quarterly"|"annual"|"irregular"|None,
 #      # from median inter-payment interval: ≤9d weekly, ≤40d monthly,
 #      # ≤100d quarterly, ≤400d annual, else irregular
-#  "variable_distributions": bool,     # CV(amounts, last 12) > 0.15
+#  "variable_distributions": bool|None, # CV(amounts, last 12) > 0.15
+#      # *Amended 2026-12-20 (review R5):* None when undetermined (< 2
+#      # payments, or mean amount 0) — a missing input, excluded from the
+#      # ETF score (§3.5), never scored as "stable".
 #  "payout_ratio": float|None,         # companies: latest FY DPS / EPS
-#  "coverage": float|None,             # companies: TTM FCF / annual dividends
+#      # *Clarified 2026-12-20 (review R4):* DPS = ex-dates inside the same
+#      # 12 months as the EPS period (fiscal year ending at the EPS period
+#      # end; trailing 12 months when info.trailingEps is the fallback) —
+#      # never the running calendar year. None (+ note) when no dividends
+#      # fall in that window.
+#  "coverage": float|None,             # companies: TTM FCF / TTM dividends paid,
+#                                     #  BOTH IN DOLLARS (same 4 quarters); fallback
+#                                     #  FCF/share / trailing-365d DPS; |x| > 100 →
+#                                     #  None + note. *Amended 2026-12-19 (blocker #3).*
 #  "composition": {"ordinary": None, "return_of_capital": None,
 #                  "unknown": True,
 #                  "note": "market data does not classify distribution types;
-#                   see fund tax documents (same rule as portfolio.py)"},
+#                   see fund tax documents"},
 #  "upcoming": {"ex_dividend_date": ISO|None, "dividend_date": ISO|None},
 #  "etf_extras": {"category", "family", "legal_type",   # funds_data
 #                 "top_holdings": [{"name", "pct"}], "sector_weightings": {...},
 #                 "total_return_proxy": float|None,     # price change +
 #                     # distributions summed over available window (labelled
-#                     # proxy, not NAV)
-#                 "nav_note": "NAV history not available from provider in v0.5"}
+#                     # proxy, not NAV). *Amended 2026-12-19:* closes are
+#                     # split-adjusted, NOT dividend-adjusted (adjusted closes
+#                     # double-counted distributions: SCHD 76.3% -> 51.9%);
+#                     # baseline = last month-end close on/before the first
+#                     # ex-date.
+#                 "total_return_proxy_window": {"start", "end", "start_close",
+#                     "end_close", "distributions"}|None,
+#                 "nav_note": "NAV history not available from the data provider"}
 #              }|None,                    # None for equities
 #  "errors": [...], "notes": [...]}
 ```
@@ -427,9 +538,10 @@ score_etf(dividends=None, research=None, price_history=None) -> dict
 - TTM: only complete quarters with `period_end <= as_of`; `< 4` → `None` + note.
 - SEC events / insider / guidance scan: `filing_date <= as_of`.
 - Earnings surprises: only rows dated `<= as_of`.
-- Historical valuation: trailing multiples use the latest period with
-  `period_end <= price_date` (documented period-end approximation; the
-  `method` field states it — actual filing availability lags period end).
+- Historical valuation: SEC facts count only from their filing date
+  (`filed <= price_date`, first disclosure; restatements never leak back).
+  The Yahoo fallback uses the latest period with `period_end <= price_date`
+  (documented period-end approximation; the `method` field states which).
 - Growth series: YoY pairs of eligible periods only; no future period may
   influence an earlier output (unit test asserts this with a synthetic fixture).
 
@@ -447,7 +559,8 @@ score_etf(dividends=None, research=None, price_history=None) -> dict
 company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
                 fetch=None) -> dict
 # sections: optional iterable limiting work, e.g. ("statements","health",
-#   "valuation","dcf","sec","earnings","dividends","score","research").
+#   "valuation","dcf","sec","earnings","dividends","score","research",
+#   "sec-deep","historical").
 # Default: all. ETFs: statement/earnings fetches still attempted once
 # (provider emptiness is the honest signal) unless sections say otherwise.
 # {"symbol", "name", "quote_type": "equity"|"etf"|"unknown",
@@ -455,11 +568,20 @@ company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
 #  "profile": {...},          # research block (company_research)
 #  "statements": {...}|None, "health": {...}|None,
 #  "valuation": {...}|None, "dcf": {...}|None, "scenarios": {...}|None,
+#  "historical": {...}|None,  # historical_valuation(years=5, as_of); None
+#                             # for ETFs (note). *Added 2026-12-19 (#6).*
 #  "sec": {...}|None,         # filing_intelligence merged with insiders +
 #                             # institutional + offerings + risk_factor_diff
 #                             # (risk diff only when sections include "sec-deep")
 #  "earnings": {...}|None,    # merged with guidance_candidates
 #  "dividends": {...}|None, "score": {...}|None,
+#  "not_applicable": [section, ...],
+#      # *Added 2026-12-19 (SCHD):* ETFs -> ["statements", "health", "dcf",
+#      # "historical", "sec", "earnings"]: each None (dcf also nulls
+#      # scenarios) with ONE "<section>: not applicable to ETFs — …" note,
+#      # never errors; [] for equities. ETF valuation keeps spot + pe with
+#      # "pe_basis": "holdings" and "not_applicable" listing the company
+#      # multiples (one note instead of one per multiple).
 #  "errors": [...], "notes": [...]}
 # Each sub-block keeps its own source/errors/notes (R4); package-level
 # lists aggregate with "section:" prefixes.
@@ -467,9 +589,16 @@ company_package(symbol, sections=None, dcf_assumptions=None, as_of=None,
 compare_symbols(symbols, fetch=None) -> dict
 # 2–4 symbols (strict validation, reuse _symbol pattern):
 # {"symbols": [...], "rows": [{symbol, quote_type, score_total, pe, ps, pb,
-#    fcf_yield, revenue_growth, net_margin, dividend_yield, distribution_
-#    stability}], "errors": [...], "notes": [...]}
-# Core-only sections per symbol (budget §1.1).
+#    fcf_yield, revenue_growth, revenue_growth_period, net_margin,
+#    net_margin_period, dividend_yield, dividend_yield_basis, distribution_
+#    stability, not_meaningful: [key, ...], not_applicable: [key, ...]}],
+#  "issues": {SYM: {"errors": [...], "notes": [...]}},
+#  "errors": [...], "notes": [...]}
+# Amended 2026-12-19: rows come from compare_row(company_package(sym)) — the
+# company page's package — so the same symbol shows the same values on both
+# pages. revenue_growth / net_margin are the latest fiscal year of the annual
+# statements (period given as "FY2025"); dividend_yield is the package's
+# trailing yield; distribution_stability is null without distributions.
 ```
 
 ---
@@ -482,6 +611,8 @@ compare_symbols(symbols, fetch=None) -> dict
   → `company_package` JSON. `ValueError` → 422; provider/data errors → 502
   with the package's `errors` (never a bare stack trace). DCF params override
   `dcf_assumptions` when supplied.
+- `GET /api/company/{symbol}/historical?years=N` → `historical_valuation`
+  JSON; years 1–10 else 422. *Added 2026-12-19 (blocker #6).*
 - `GET /api/compare?symbols=SYM1,SYM2[,SYM3,SYM4]` → `compare_symbols` JSON;
   `> 4` symbols or `< 2` → 422.
 
@@ -491,6 +622,8 @@ compare_symbols(symbols, fetch=None) -> dict
   [--dcf-terminal X] [--dcf-years N] [--json]` — human-readable sectioned
   report + `--json` escape hatch.
 - `stocklens company compare SYM1 SYM2 [SYM3] [SYM4] [--json]`.
+- `stocklens company historical SYMBOL [--years 1-10] [--json]` — monthly
+  P/E, P/S, P/B table (last 24 months) + coverage. *Added 2026-12-19 (#6).*
 - `stocklens verify` gains `company_package` composition check (offline,
   synthetic fixtures) alongside `options_intel`.
 
@@ -499,6 +632,8 @@ compare_symbols(symbols, fetch=None) -> dict
 Panels (company): overview/research, statements (tables + growth chart,
 inline SVG — **no Plotly**, consistent with v0.4), financial health,
 valuation + DCF calculator (assumption inputs, live recompute via API),
+historical valuation (P/E · P/S · P/B monthly chart, coverage %, partial-history
+note below 50%; *added 2026-12-19, #6*),
 SEC filings (grouped, source links), earnings (surprises table, calendar,
 ratings, targets), dividends (history, growth, composition note, ETF extras),
 score (0–100 gauge + component breakdown, methodology label).
@@ -518,7 +653,7 @@ DOM checks are the verification method — no image capability on this host).
 | 4 | SEC: filings, Form 4, institutions, offerings, risk diff, links | `test_sec_intel.py` (fixture submissions JSON) + live LUNR/AAPL |
 | 5 | Earnings: calendar, surprises, estimates, ratings, targets, guidance scan | `test_earnings_div.py` + live AAPL/LUNR |
 | 6 | Dividends: history, growth, payout, coverage, composition, ETF handling | `test_earnings_div.py` + live SCHD (quarterly stable) & YMAX (weekly variable → flag) |
-| 7 | Research: business model, segments, concentration, backlog/gov signals, positioning honesty | `test_fundamentals.py` + live LUNR (backlog/gov signals) |
+| 7 | Research: business model, backlog/gov signals; segments, concentration and positioning present as None + "deferred to v0.6" note (§8) | `test_fundamentals.py` + `tests/acceptance` (live LUNR/AAPL) |
 | 8 | Scoring 0–100, company vs ETF, missing ≠ 0 | `test_fundamental_score.py` (renormalization, exclusion, rubric monotonicity) + live all six instruments |
 | 9 | Dashboard: tables/charts/calculator/health/calendars/compare/responsive | integration smoke + structural DOM checks (desktop + 390×844) |
 | 10 | Skill extended | `SKILL.md` v0.5.0 section (commands, payload guide, limitations) |
@@ -560,8 +695,12 @@ DOM checks are the verification method — no image capability on this host).
 - Parsed guidance numbers from 8-K text (links-only `guidance_candidates`).
 - NAV history / ROC classification from fund documents (provider limitation;
   noted in payloads).
-- Peer/competitive ranking provider (None + note; `/api/compare` covers
-  side-by-side).
+- **Deferred to v0.6** (amended 2026-12-19, requirement 7): revenue
+  segments, customer concentration and competitive positioning. They need
+  primary-filing parsing (XBRL segment dimensions / concentration-risk
+  footnotes) and a peer-ranking provider. v0.5 keeps the keys in
+  `company_research` as None + a "deferred to v0.6" note; `/api/compare`
+  covers side-by-side comparison in the meantime.
 - DCF sensitivity grids (single-point scenarios only).
 - Caching layer for Yahoo responses (budget rules instead).
 

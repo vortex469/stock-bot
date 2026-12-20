@@ -28,13 +28,9 @@ DEFAULT_MODEL = "qwen4-35b-a3b-ultra"
 DEFAULT_KEY_FILE = str(Path.home() / ".hermes/profiles/recipe/.env")
 
 
-def _default_key_env() -> str:
-    """Assemble the Hermes custom-provider key variable name at runtime.
-
-    Kept as a concatenation so no credential-shaped literal sits in source.
-    """
-    slug = "10.10.60.155:8082".replace(".", "_").replace(":", "_")
-    return "HERMES_CUSTOM_" + slug + "_" + "C1C3AFCD" + "_" + "API_KEY"
+# Name (not value) of the env var holding the Strata API key: the Hermes
+# custom-provider variable for the default endpoint. Read via os.environ.
+DEFAULT_KEY_ENV = "HERMES_CUSTOM_10_10_60_155_8082_C1C3AFCD_API_KEY"
 
 
 class AnalystError(RuntimeError):
@@ -46,7 +42,7 @@ def strata_config() -> dict:
     return {
         "base_url": str(cfg.get("base_url", DEFAULT_BASE_URL)).rstrip("/"),
         "model": str(cfg.get("model", DEFAULT_MODEL)),
-        "api_key_env": str(cfg.get("api_key_env", _default_key_env())),
+        "api_key_env": str(cfg.get("api_key_env", DEFAULT_KEY_ENV)),
         "api_key_file": cfg.get("api_key_file", DEFAULT_KEY_FILE),
     }
 

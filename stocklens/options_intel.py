@@ -65,8 +65,10 @@ Payoff engine (contract §3.8):
   negative). ``max_profit`` = best-case P&L on the grid (None when unbounded);
   ``max_loss`` = worst-case loss MAGNITUDE on the grid, >= 0 (None when
   unbounded) — a long call therefore reports ``max_loss == premium``.
-  ``premium_missing`` flags option legs without a premium; their
-  payoff uses intrinsic value only.
+  ``premium_missing`` flags legs (option or stock) without a premium: the
+  payoff is then NOT computed (points empty, metrics None) — a missing
+  premium is never treated as 0. ``standard_payoffs`` skips such strategies
+  (``payoff: None`` + note).
 - ``standard_payoffs`` builds the 8 standard strategies from the chain's ATM
   strike, the adjacent strike step, and mid premiums when available. Entries
   that cannot be built (missing strikes/premises) carry ``payoff: None`` +
@@ -1039,7 +1041,7 @@ def _validate_leg(leg, idx: int) -> dict:
 
 def _leg_pnl(leg: dict, S: float) -> float:
     sign = 1.0 if leg["side"] == "long" else -1.0
-    prem = leg["premium"] or 0.0
+    prem = leg["premium"]  # payoff() guarantees non-None
     if leg["type"] == "stock":
         return sign * (S - prem) * leg["qty"]
     k = leg["strike"]
@@ -1053,8 +1055,9 @@ def payoff(legs, spot, contracts=None) -> dict:
     Per-share × qty units (no 100× multiplier — see module docstring). Grid:
     min/max leg strikes ±20%, 81 points inclusive. Boundedness of max_profit/
     max_loss is decided analytically (net exposure as S→∞): unbounded → None +
-    note, never Infinity. Missing premiums → intrinsic-only payoff +
-    ``premium_missing`` flag. ``calculated``. *contracts* is accepted for API
+    note, never Infinity. Any leg with a missing premium → payoff not
+    computed (points [], metrics None) + ``premium_missing`` flag; a missing
+    premium is never treated as 0. ``calculated``. *contracts* is accepted for API
     symmetry and currently unused.
     """
     out = {
@@ -1078,6 +1081,16 @@ def payoff(legs, spot, contracts=None) -> dict:
         out["note"] = f"invalid legs: {exc}"
         return out
     out["legs"] = norm
+
+    missing = [f"leg {i} ({l['side']} {l['type']}"
+               + (f" {l['strike']:g}" if l["strike"] is not None else "") + ")"
+               for i, l in enumerate(norm) if l["premium"] is None]
+    if missing:
+        out["premium_missing"] = True
+        out["note"] = ("premium_missing: no premium for " + ", ".join(missing)
+                       + " — payoff not computed (a missing premium is never "
+                       "treated as 0)")
+        return out
 
     strikes = [l["strike"] for l in norm if l["strike"] is not None]
     s = _num(spot)
@@ -1103,11 +1116,8 @@ def payoff(legs, spot, contracts=None) -> dict:
 
     # net premium: credits positive, debits negative (per share × qty)
     out["net_premium"] = round(
-        sum((-1.0 if l["side"] == "long" else 1.0) * (l["premium"] or 0.0) * l["qty"] for l in norm),
+        sum((-1.0 if l["side"] == "long" else 1.0) * l["premium"] * l["qty"] for l in norm),
         6,
-    )
-    out["premium_missing"] = any(
-        l["premium"] is None for l in norm if l["type"] in ("call", "put")
     )
 
     # breakevens: sign changes between consecutive grid points (linear
@@ -1163,11 +1173,6 @@ def payoff(legs, spot, contracts=None) -> dict:
     else:
         # loss MAGNITUDE on the grid (>= 0): long call -> max_loss == premium
         out["max_loss"] = round(max(0.0, -min(pnls)), 6)
-    if out["premium_missing"]:
-        notes.append(
-            "premium_missing: at least one option leg has no premium — its "
-            "payoff uses intrinsic value only"
-        )
     out["note"] = (
         "Payoff per share × qty on a grid of min/max leg strikes ±20% "
         f"({_PAYOFF_GRID_POINTS} points); net_premium is net cash received "
@@ -1262,13 +1267,15 @@ def _payoffs_from_chain(chain, notes: list | None = None) -> list[dict]:
                 {"strategy": name, "payoff": None, "note": "cannot build: " + "; ".join(missing)}
             )
             continue
+        if missing:
+            entries.append(
+                {"strategy": name, "payoff": None,
+                 "note": "payoff not computed — premium unavailable: " + "; ".join(missing)}
+            )
+            continue
         entry_note = ""
         try:
             p = payoff(legs, spot)
-            if p.get("premium_missing"):
-                entry_note = "built with missing premium(s): " + "; ".join(missing)
-            elif missing:
-                entry_note = "; ".join(missing)
         except Exception as exc:  # noqa: BLE001 — per-strategy isolation
             p = None
             entry_note = f"payoff computation failed: {exc}"
@@ -1369,7 +1376,7 @@ _PAYOFF_HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="sub">StockLens — analysis only, never trade execution.
     Calculated from provider (delayed) chain data.</div>
   <div id="warn" class="warn" style="display:none">premium_missing: at least
-    one leg has no premium — payoff uses intrinsic value only.</div>
+    one leg has no premium — payoff not computed.</div>
   <svg id="chart" viewBox="0 0 900 420" role="img" aria-label="Payoff chart"></svg>
   <div class="note" id="note"></div>
 </div>
