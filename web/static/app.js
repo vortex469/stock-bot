@@ -5521,21 +5521,57 @@ function intelNotes(list, cls) {
   return (list || []).map((n) => el('div', { class: 'co-note ' + (cls || '') }, String(n)));
 }
 
-/* Horizontal bars (inline SVG, no Plotly). rows: [[label, pct|null]]. */
+/* Split a label into lines of at most n characters, at spaces where possible. */
+function intelWrapLabel(s, n) {
+  const out = [];
+  let cur = '';
+  String(s).split(' ').forEach((word) => {
+    while (word.length > n) { if (cur) { out.push(cur); cur = ''; } out.push(word.slice(0, n)); word = word.slice(n); }
+    if (!word) return;
+    if (cur && (cur + ' ' + word).length > n) { out.push(cur); cur = word; } else cur = cur ? cur + ' ' + word : word;
+  });
+  if (cur) out.push(cur);
+  return out.length ? out : [''];
+}
+
+/* "low – high", or a single "—" when neither bound is known. */
+function intelRange(lo, hi) {
+  return lo == null && hi == null ? '—' : fmtUsd(lo) + ' – ' + fmtUsd(hi);
+}
+
+/* Horizontal bars (inline SVG, no Plotly). rows: [[label, pct|null]].
+   0% rows are hidden; labels wrap (never truncated) and carry a <title>. */
 function intelBars(rows) {
+  rows = rows.filter(([, v]) => !(v != null && Number(v) === 0));
   const valid = rows.filter(([, v]) => v != null && isFinite(Number(v)));
   if (!valid.length) return el('div', { class: 'co-note faint' }, '—');
-  const rowH = 22, labelW = 118, w = 360, h = rows.length * rowH + 6;
+  const lineH = 13, padY = 9, labelW = 118, w = 360, chars = 18;
+  const wrapped = rows.map(([label]) => intelWrapLabel(label, chars));
+  let h = 6;
+  wrapped.forEach((ls) => { h += ls.length * lineH + padY; });
   const max = Math.max(100, ...valid.map(([, v]) => Number(v)));
   const svg = opSvg('svg', { viewBox: '0 0 ' + w + ' ' + h, class: 'op-svg intel-bars', role: 'img',
     'aria-label': 'bars: ' + rows.map(([l, v]) => l + ' ' + intelPct(v)).join(', ') });
+  let y = 4;
   rows.forEach(([label, v], i) => {
-    const y = 4 + i * rowH;
-    const lab = String(label);
-    svg.appendChild(opSvgText(0, y + 14, lab.length > 16 ? lab.slice(0, 15) + '…' : lab, { class: 'intel-bar-label' }));
+    const lines = wrapped[i], rowH = lines.length * lineH + padY;
+    const g = opSvg('g', { class: 'intel-bar-row' });
+    const tip = opSvg('title', {});
+    tip.appendChild(document.createTextNode(String(label) + ' ' + intelPct(v)));
+    g.appendChild(tip);
+    const txt = opSvg('text', { x: 0, y: y + 14, class: 'intel-bar-label' });
+    lines.forEach((ln, k) => {
+      const ts = opSvg('tspan', { x: 0, dy: k ? lineH : 0 });
+      ts.appendChild(document.createTextNode(ln));
+      txt.appendChild(ts);
+    });
+    g.appendChild(txt);
+    const mid = y + (rowH - 14) / 2;
     const bw = v == null ? 0 : Math.max(1, (Number(v) / max) * (w - labelW - 58));
-    if (v != null) svg.appendChild(opSvg('rect', { x: labelW, y: y + 3, width: bw.toFixed(1), height: rowH - 8, class: 'intel-bar', rx: 2 }));
-    svg.appendChild(opSvgText(labelW + bw + 6, y + 14, intelPct(v), { class: 'intel-bar-value' }));
+    if (v != null) g.appendChild(opSvg('rect', { x: labelW, y: mid + 3, width: bw.toFixed(1), height: 14, class: 'intel-bar', rx: 2 }));
+    g.appendChild(opSvgText(labelW + bw + 6, mid + 14, intelPct(v), { class: 'intel-bar-value' }));
+    svg.appendChild(g);
+    y += rowH;
   });
   return svg;
 }
@@ -5671,14 +5707,14 @@ function intelIncome(i) {
   const tr = i.ttm_recorded || {}, tm = i.ttm_market || {}, fw = i.forward || {}, y = i.yield_on_cost_pct || {};
   const rocRows = (i.by_holding || []).filter((r) => r.roc_status).map((r) => [
     el('b', {}, r.symbol), r.roc_status === 'recorded' ? 'recorded in the ledger' : 'unknown',
-    (r.notes || []).filter((n) => n.indexOf('Return-of-capital') === 0).join(' ') || '—']);
+    el('span', { class: 'co-note intel-wrap' }, (r.notes || []).filter((n) => n.indexOf('Return-of-capital') === 0).join(' ') || '—')]);
   const rows = (i.by_holding || []).map((r) => [
     el('b', {}, r.symbol), r.frequency || '—', r.variable ? 'variable' : (r.frequency ? 'stable' : '—'),
     el('span', { class: 'mono' }, fmtUsd(r.forward_point)),
-    el('span', { class: 'mono' }, r.variable ? fmtUsd(r.forward_low) + ' – ' + fmtUsd(r.forward_high) : '—'),
+    el('span', { class: 'mono' }, r.variable ? intelRange(r.forward_low, r.forward_high) : '—'),
     el('span', { class: 'mono' }, fmtUsd(r.ttm_market)), el('span', { class: 'mono' }, fmtUsd(r.ttm_recorded)),
     el('span', { class: 'mono' }, intelPct(r.yoc_forward_pct)), el('span', { class: 'mono' }, intelPct(r.current_yield_pct)),
-    el('span', { class: 'co-note' }, (r.notes || []).filter((n) => n.indexOf('Return-of-capital') !== 0).join(' · ') || '')]);
+    el('span', { class: 'co-note intel-wrap' }, (r.notes || []).filter((n) => n.indexOf('Return-of-capital') !== 0).join(' · ') || '')]);
   const cal = (i.calendar || []).map((x) => [el('b', {}, x.symbol), x.ex_date || 'not announced',
     x.pay_date || '—', x.source || '—']);
   return intelPanel('Income', i,
@@ -5688,7 +5724,7 @@ function intelIncome(i) {
       intelTile('TTM from market data', fmtUsd(tm.total), 'coverage ' + intelPct(tm.coverage_pct, 1)
         + (tm.counts_from ? ' · only ex-dates on/after the opening date ' + tm.counts_from + ' count' : ''), i, 'ttm_market'),
       intelTile('Forward estimate', fmtUsd(fw.point),
-        fw.point == null ? null : 'range ' + fmtUsd(fw.low) + ' – ' + fmtUsd(fw.high) + ' · coverage ' + intelPct(fw.coverage_pct, 1), i, 'forward'),
+        fw.point == null ? null : 'range ' + intelRange(fw.low, fw.high) + ' · coverage ' + intelPct(fw.coverage_pct, 1), i, 'forward'),
       intelTile('Yield on cost', intelPct(y.forward), 'TTM market ' + intelPct(y.ttm_market)
         + ' · coverage ' + intelPct((y.coverage_pct || {}).forward, 1) + ' of cost'
         + (((y.excluded || {}).forward || []).length

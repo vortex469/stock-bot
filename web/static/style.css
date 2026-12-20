@@ -1154,6 +1154,8 @@ details.collapse[open] > summary { color: var(--text); }
 .intel-line { max-width: 760px; }
 .intel-bars .intel-bar { fill: var(--accent); }
 .intel-bars text.intel-bar-label, .intel-bars text.intel-bar-value { font-size: 11px; }
+/* long notes wrap inside nowrap tables (owner browser review, item 5) */
+.intel-wrap { display: block; white-space: normal; overflow-wrap: anywhere; min-width: 16em; max-width: 36em; }
 .intel-line .intel-grid { stroke: var(--border); stroke-width: 1; }
 .intel-line .intel-line-port { fill: none; stroke: var(--accent); stroke-width: 2; }
 .intel-line .intel-line-bench { fill: none; stroke: var(--text-faint); stroke-width: 1.5; stroke-dasharray: 4 3; }

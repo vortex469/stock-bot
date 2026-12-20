@@ -252,3 +252,61 @@ const t = all(host, hasCls('stat')).find((x) => text(x.children[0]) === 'TTM fro
 console.log(JSON.stringify({ sub: text(t.children[2]) }));
 """)
     assert out["sub"] == "coverage 100.0% · only ex-dates on/after the opening date 2026-01-02 count"
+
+
+@needs_node
+def test_range_without_bounds_is_a_single_dash(tmp_path):
+    p = payload_for(tmp_path)
+    for r in p["income"]["by_holding"]:
+        if r["symbol"] == "FXE2":
+            r.update(variable=True, forward_point=None, forward_low=None, forward_high=None)
+    out = run_view(tmp_path, p, PAINT + TABLES + r"""
+const inc = tablesIn(panel('income')).find((t) => t.head.includes('Range'));
+const i = inc.head.indexOf('Range');
+console.log(JSON.stringify({ r: inc.rows.map((row) => [row[0], row[i]]) }));
+""")
+    rng = dict(out["r"])
+    assert rng["FXE2"] == "—"
+    assert all("— – —" not in v for v in rng.values())
+
+
+@needs_node
+def test_zero_percent_bar_rows_hidden(tmp_path):
+    p = payload_for(tmp_path)
+    assert p["allocation"]["by_asset_type"]["unknown"] == 0.0
+    out = run_view(tmp_path, p, PAINT + r"""
+const alloc = all(host, (n) => n.dataset && n.dataset.panel === 'allocation')[0];
+const asvgs = all(alloc, (n) => n.tag === 'svg').map((s) => s.attrs['aria-label']);
+console.log(JSON.stringify({ types: asvgs[1] }));
+""")
+    assert "unknown" not in out["types"]
+    assert out["types"].startswith("bars: ") and "etf" in out["types"]
+
+
+@needs_node
+def test_bar_labels_wrap_and_are_never_truncated(tmp_path):
+    p = payload_for(tmp_path)
+    p["allocation"]["by_sector_direct"] = {"Communication Services": 40.0,
+                                          "ETF: Derivative Income": 60.0}
+    out = run_view(tmp_path, p, PAINT + r"""
+const alloc = all(host, (n) => n.dataset && n.dataset.panel === 'allocation')[0];
+const svg = all(alloc, (n) => n.tag === 'svg')[2];
+const labels = all(svg, hasCls('intel-bar-label')).map((t) => all(t, (n) => n.tag === 'tspan').map(text));
+const titles = all(svg, (n) => n.tag === 'title').map(text);
+console.log(JSON.stringify({ labels, titles, all: text(svg) }));
+""")
+    assert out["labels"] == [["Communication", "Services"], ["ETF: Derivative", "Income"]]
+    assert out["titles"] == ["Communication Services 40.00%", "ETF: Derivative Income 60.00%"]
+    assert "…" not in out["all"]
+
+
+@needs_node
+def test_income_notes_column_wraps(tmp_path):
+    out = run_view(tmp_path, payload_for(tmp_path), PAINT + r"""
+const inc = all(host, (n) => n.dataset && n.dataset.panel === 'income')[0];
+const wraps = all(inc, hasCls('intel-wrap')).map(text);
+console.log(JSON.stringify({ wraps }));
+""")
+    assert any("variable payer" in w for w in out["wraps"])
+    css = (STATIC / "style.css").read_text()
+    assert re.search(r"\.intel-wrap \{[^}]*white-space: normal", css)
