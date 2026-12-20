@@ -1051,3 +1051,85 @@ def risk(snapshot, lookback="3y") -> dict:
                       "trough": mdd_trough if mdd < 0 else None, "recovery": recovery},
         worst_month=worst(months), worst_quarter=worst(quarters), correlation=corr,
         method=RISK_METHOD, sources=sources, errors=errors, notes=notes)
+
+
+# --------------------------------------------------------------------------- #
+# §3.6 Quality
+# --------------------------------------------------------------------------- #
+def _distress_flags(dist: dict) -> list:
+    """The company page's red chips, same rules and wording (app.js)."""
+    flags = []
+    if dist.get("burning_cash") is True:
+        flags.append("burning cash")
+    if dist.get("debt_trend") == "rising":
+        flags.append("debt rising")
+    n = dist.get("negative_fcf_streak")
+    if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0:
+        flags.append(f"negative FCF ×{int(n)}")
+    return flags
+
+
+def quality(snapshot) -> dict:
+    as_of = snapshot["as_of"]
+    holdings = snapshot.get("holdings") or []
+    notes: list = []
+    sources = {"score": "company_package (fundamental score)",
+               "distress": "company_package (health.distress)", "weights": "ledger × yahoo:quote"}
+    if not holdings:
+        return _section(as_of, weighted_score=None, coverage_pct=None, by_methodology={},
+                        holdings=[], distress=[], sources=sources,
+                        notes=["No holdings in the portfolio"])
+    total = sum(h["market_value"] for h in holdings if h.get("market_value") is not None)
+    rows, distress = [], []
+    acc: dict = {}
+    for h in sorted(holdings, key=lambda x: x["symbol"]):
+        pkg = _pkg(h)
+        sc = pkg.get("score") if isinstance(pkg.get("score"), dict) else None
+        val = sc.get("total") if sc else None
+        meth = sc.get("methodology") if sc else None
+        mv = h.get("market_value")
+        reason = None
+        if not pkg:
+            reason = "company package unavailable"
+        elif not isinstance(val, (int, float)) or isinstance(val, bool):
+            reason = "no score in the company package (insufficient inputs)"
+            val = None
+        elif mv is None:
+            reason = "no price (weight unknown)"
+        rows.append({"symbol": h["symbol"], "score": _r(val, 2), "methodology": meth,
+                     "weight_pct": _pct(mv, total) if mv is not None else None,
+                     "package_generated_at_utc": pkg.get("generated_at_utc"),
+                     "reason": reason})
+        if reason is None:
+            a = acc.setdefault(meth or "unknown", [0.0, 0.0])
+            a[0] += mv * float(val)
+            a[1] += mv
+        if h.get("quote_type") != "etf" and pkg:
+            health = pkg.get("health") if isinstance(pkg.get("health"), dict) else None
+            dist = (health or {}).get("distress")
+            if not isinstance(dist, dict):
+                notes.append(f"{h['symbol']}: distress indicators unavailable in the company "
+                             "package")
+                continue
+            flags = _distress_flags(dist)
+            if flags:
+                distress.append({"symbol": h["symbol"], "flags": flags,
+                                 "as_of_period": health.get("as_of_period"),
+                                 "weight_pct": _pct(mv, total) if mv is not None else None})
+    scored_v = sum(a[1] for a in acc.values())
+    weighted = _r(sum(a[0] for a in acc.values()) / scored_v, 4) if scored_v else None
+    by_meth = {m: {"weighted_score": _r(a[0] / a[1], 4) if a[1] else None,
+                   "coverage_pct": _pct(a[1], total)} for m, a in sorted(acc.items())}
+    unscored = [r["symbol"] for r in rows if r["reason"]]
+    if unscored:
+        notes.append("weighted score covers scored holdings only; unscored: "
+                     + ", ".join(unscored) + " (reason per holding)")
+    if len(acc) > 1:
+        notes.append("company (company-v1) and ETF (etf-v1) scores use different "
+                     "methodologies; the combined figure mixes them, so by_methodology is "
+                     "shown alongside")
+    notes.append("distress: equities only (ETFs have no company health data)")
+    return _section(as_of, weighted_score=weighted,
+                    coverage_pct=_pct(scored_v, total) if total else None,
+                    by_methodology=by_meth, holdings=rows, distress=distress,
+                    sources=sources, notes=notes)

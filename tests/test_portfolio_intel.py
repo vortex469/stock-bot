@@ -500,3 +500,31 @@ def test_risk_default_lookback_3y_and_validation(snap):
     assert k["lookback"] == "3y" and k["window"]["start"] == "2023-06-30"
     with pytest.raises(ValueError):
         PI.risk(snap, "2y")
+
+
+# ----------------------------------------------------------------- §3.6 --- #
+def test_quality_weighted_over_scored_only(snap):            # Q1
+    q = PI.quality(snap)
+    # (3,960 × 72 + 800 × 30 + 8,900 × 65) / 13,660 = 887,620 / 13,660
+    assert q["weighted_score"] == approx(64.9795)
+    assert q["coverage_pct"] == approx(69.4812)               # 13,660 / 19,660
+    assert q["by_methodology"] == {
+        "company-v1": {"weighted_score": approx(64.9412), "coverage_pct": approx(24.2116)},
+        "etf-v1": {"weighted_score": 65.0, "coverage_pct": approx(45.2696)}}
+    rows = {r["symbol"]: r for r in q["holdings"]}
+    assert rows["FXE2"]["score"] is None and "insufficient" in rows["FXE2"]["reason"]
+    assert rows["FXA"]["package_generated_at_utc"] == "2026-06-30"
+    assert any("different methodologies" in n for n in q["notes"])
+
+
+def test_distress_list_fxb_only(snap):                        # Q2
+    q = PI.quality(snap)
+    assert q["distress"] == [{"symbol": "FXB", "flags": ["burning cash", "negative FCF ×3"],
+                              "as_of_period": "2026-03-31", "weight_pct": approx(4.0692)}]
+
+
+def test_distress_debt_rising_chip(snap):
+    snap["holdings"][0]["package"]["health"]["distress"]["debt_trend"] = "rising"
+    q = PI.quality(snap)
+    assert {"symbol": "FXA", "flags": ["debt rising"], "as_of_period": "2026-03-31",
+            "weight_pct": approx(20.1424)} in q["distress"]
