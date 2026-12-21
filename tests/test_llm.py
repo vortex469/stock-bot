@@ -1,5 +1,6 @@
 """F1: no provider access. Only synthetic inputs and loopback HTTP."""
 import http.client
+import io
 import json
 import logging
 import traceback
@@ -206,6 +207,33 @@ def test_log_filter(cfg, caplog):
     for record in caplog.records:
         assert '[REDACTED]' in record.getMessage()
         assert not record.args and not record.exc_info
+
+
+def test_app_log_handlers(cfg, caplog):
+    logger = logging.getLogger('unrelated.component')
+
+    def noisy(payload, timeout):
+        logger.warning('credential %s', SENTINEL)
+        logger.warning('Authorization: Bearer other-placeholder')
+        logging.getLogger('stocklens.web.app').warning('normal', extra={'unit': 'USD'})
+        return GOOD
+
+    analyst.chat('question', {}, transport=noisy)
+    logger.warning('after %s', SENTINEL)
+    assert 'credential [REDACTED]' in caplog.text
+    assert 'Authorization: [REDACTED]' in caplog.text
+    assert 'after [REDACTED]' in caplog.text
+    assert caplog.records[2].unit == 'USD'
+
+
+def test_isolated_log_handler(cfg, monkeypatch):
+    stream = io.StringIO()
+    logger = logging.getLogger('isolated.deep.component')
+    monkeypatch.setattr(logger, 'propagate', False)
+    monkeypatch.setattr(logger, 'handlers', [logging.StreamHandler(stream)])
+    analyst.chat('question', {}, transport=FakeTransport(GOOD))
+    logger.warning('value=%s', SENTINEL)
+    assert stream.getvalue() == 'value=[REDACTED]\n'
 
 
 def test_host_normalisation(cfg):

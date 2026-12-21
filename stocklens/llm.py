@@ -26,21 +26,52 @@ _LOG_FIELDS = frozenset(vars(logging.LogRecord('', 0, '', 0, '', (), None)))
 
 
 class _Redact(logging.Filter):
+    source = None
+
     def filter(self, record):
-        # Format before propagation; other handlers must not see the original args.
-        text = _BEARER.sub('[REDACTED]', record.getMessage())
         key = _active_key.get()
-        if key:
-            text = text.replace(key, '[REDACTED]')
-        record.msg, record.args = text, ()
-        record.exc_info = record.exc_text = record.stack_info = None
+        if not key and self.source:
+            key = resolve_key(self.source)
+
+        def clean(text):
+            text = _BEARER.sub('[REDACTED]', text)
+            return text.replace(key, '[REDACTED]') if key else text
+
+        message = record.getMessage()
+        safe = clean(message)
+        if safe != message:
+            record.msg, record.args = safe, ()
+        if record.exc_info:
+            trace = logging.Formatter().formatException(record.exc_info)
+            if clean(trace) != trace:
+                record.exc_info, record.exc_text = None, clean(trace)
+        if record.stack_info:
+            record.stack_info = clean(record.stack_info)
         for field in vars(record).keys() - _LOG_FIELDS:
-            delattr(record, field)  # No structured extras on this dedicated logger.
+            value = str(vars(record)[field])
+            if clean(value) != value:
+                vars(record)[field] = clean(value)
         return True
 
 
 _log = logging.getLogger(__name__)
-_log.addFilter(_Redact())
+_redact = _Redact()
+_log.addFilter(_redact)
+
+
+def _install_redaction(cfg):
+    # Logger filters don't run for propagated records. Cover each output handler,
+    # including non-propagating server loggers. Retain references, never values.
+    _redact.source = {name: cfg.get(name) for name in ('api_key_env', 'api_key_file')}
+    root = logging.getLogger()
+    # getChildren() misses dotted names with placeholder parents.
+    for logger in (root, *root.manager.loggerDict.copy().values()):
+        if not isinstance(logger, logging.Logger):
+            continue
+        for handler in logger.handlers:
+            handler.addFilter(_redact)
+    if logging.lastResort:
+        logging.lastResort.addFilter(_redact)
 
 
 def _check(text: str, key: str | None) -> None:
@@ -62,7 +93,7 @@ def resolve_key(cfg: dict) -> str | None:
                     value = value.strip().strip("'\"")
                     if value:
                         return value
-        except (OSError, UnicodeError, RuntimeError):
+        except (OSError, ValueError, RuntimeError, TypeError):
             pass
     return None
 
@@ -101,6 +132,7 @@ def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
     try:
         key = resolve_key(cfg)
         _active_key.set(key)
+        _install_redaction(cfg)
         _check(cfg['base_url'], key)
         endpoint = urlsplit(cfg['base_url'])
         if (endpoint.scheme != 'http' or not endpoint.hostname or endpoint.username is not None
