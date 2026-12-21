@@ -352,9 +352,31 @@ def test_ai_chat_endpoint(client, monkeypatch):
     r2 = client.post("/api/ai/chat", json={"message": "hi"})
     assert r2.status_code == 503
     detail = r2.json()["detail"]
-    # Raw endpoint errors are logged server-side, never leaked to the client.
+    # Endpoint diagnostics never reach the client.
     assert "endpoint down" not in detail
     assert "Strata endpoint" in detail
+
+
+def test_ai_transport_redaction(client, monkeypatch, caplog):
+    from fixtures.llm import FakeTransport
+
+    _set_password(client)
+    sentinel = 'web-placeholder-only'
+    monkeypatch.setenv('TEST_CHAT_INPUT', sentinel)
+    monkeypatch.setattr(analyst, 'strata_config', lambda: {
+        'api_key_env': 'TEST_CHAT_INPUT', 'base_url': 'http://127.0.0.1:1/v1', 'model': 'fixture'})
+    monkeypatch.setattr(analyst, 'build_context', lambda symbol: {'symbol': symbol})
+    fake = FakeTransport({'choices': [{'message': {'content': 'ok'}}]},
+                         OSError(f'private-detail Bearer {sentinel}'))
+    chat = analyst.llm.chat
+    monkeypatch.setattr(analyst.llm, 'chat', lambda cfg, messages, timeout, **kw:
+                        chat(cfg, messages, timeout, transport=fake))
+    ok, failure = [client.post('/api/ai/chat', json={'message': 'question'}) for _ in range(2)]
+    assert ok.status_code == 200 and ok.json()['reply'] == 'ok'
+    assert failure.status_code == 503 and '127.0.0.1' not in failure.text
+    assert 'OSError 127.0.0.1' in caplog.text
+    for secret in (sentinel, 'Bearer', 'private-detail'):
+        assert secret not in ok.text + failure.text + caplog.text + repr(fake.requests)
 
 
 def test_strata_key_resolution(tmp_path, monkeypatch):

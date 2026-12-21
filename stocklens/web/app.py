@@ -11,7 +11,6 @@ Routes match the static SPA in ``web/static/app.js`` exactly.
 """
 from __future__ import annotations
 
-import logging
 import math
 import re
 from datetime import datetime, timedelta, timezone
@@ -1205,10 +1204,8 @@ def create_app() -> FastAPI:
             context = {"symbol": symbol}
         try:
             result = analyst.chat(message, context)
-        except analyst.AnalystError as exc:
-            # AnalystError embeds the internal endpoint URL and raw OSError
-            # text — log it, return a generic message to the client.
-            logging.getLogger(__name__).warning("AI analyst error: %s", exc)
+        except analyst.AnalystError:
+            # The transport logs safe metadata only. Never log the exception here.
             return _err("AI analyst unavailable — check the Strata endpoint "
                         "configuration (details in server logs)", status=503)
         return _json({"reply": result["reply"], "model": result["model"],
