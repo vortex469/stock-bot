@@ -1,4 +1,4 @@
-"""A1: independent checks against frozen package values, not live providers."""
+"""A1: frozen package checks and a separately marked live indexing smoke test."""
 import json
 from pathlib import Path
 
@@ -153,6 +153,32 @@ def check(fields, path, value, expected):
     field = fields[path]
     assert field['value'] == value, path
     assert (field['kind'], field['unit'], field.get('scale')) == expected, path
+
+
+@pytest.mark.parametrize('symbol, label, value, unit', [
+    ('JPM', 'Preferred Shares Number', 391850000, SHARES),
+    ('JPM', 'Net Loan', 1467664000000, USD),
+    ('O', 'Investment Properties', 53413903000, USD),
+])
+def test_recorded_bank_and_reit_statements(symbol, label, value, unit):
+    from stocklens.citations import package_fields
+
+    pkg = load('public', symbol)
+    assert pkg['symbol'] == symbol
+    fields = package_fields(pkg)
+    assert fields.metadata['skipped_statement_labels'] == []
+    check(fields, f'statements.annual.balance_sheet.{label}.2025-12-31', value, unit)
+
+
+@pytest.mark.network
+@pytest.mark.parametrize('symbol', ['MSFT', 'NVDA', 'JPM', 'O', 'XOM'])
+def test_live_equity_package_indexes_statements(symbol):
+    from stocklens.citations import package_fields
+    from stocklens.company import company_package
+
+    fields = package_fields(company_package(symbol))
+    assert any(path.startswith('statements.annual.balance_sheet.') and field['kind'] == 'money'
+               for path, field in fields.items())
 
 
 @pytest.mark.parametrize('symbol', SYMBOLS)
@@ -311,8 +337,8 @@ def unregistered_families(intel_payload):
 
     observed = set(families(intel_payload, ('intel',)))
     for group in ('public', 'synthetic'):
-        for symbol in SYMBOLS:
-            observed.update(families(load(group, symbol)))
+        for recording in (ROOT / group).glob('*.json'):
+            observed.update(families(load(group, recording.stem)))
     return observed.difference(REGISTRY)
 
 
