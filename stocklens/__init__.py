@@ -5,4 +5,4 @@ yfinance, optionally Finnhub) and SEC EDGAR. This package never fabricates
 data: missing values are returned as NaN/None and reported as unavailable.
 """
 
-__version__ = "0.8.1"
+__version__ = "0.8.2"

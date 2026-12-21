@@ -3,6 +3,43 @@
 All notable changes to StockLens. Versions before 0.5.0 are recorded in
 their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 
+## [0.8.2] — 2026-12-21
+
+Fixes from the v0.8.1 independent review (`docs/reviews/v0.8.1-review.md`),
+which 0.8.1 shipped without: 2 MAJOR, 2 SIGNIFICANT and minor W5 fixed with
+regression tests (`tests/test_v082_review.py`); W6–W8 logged there. No schema
+change.
+
+### Fixed
+- **W1 (MAJOR)** `--replaces B`, where B itself replaced A, also restored A:
+  shares and cost were counted twice (opening balance + history). A replace
+  now removes B's rows only; A stays undone. `undo-import` of the new batch
+  restores B (live again), and of B then A: one step back at a time.
+- **W2 (MAJOR)** `undo-import` of a replacing batch restored a row of that
+  batch the owner had already removed with a single undo (and tagged it as the
+  old batch's). Only rows that were never the batch's own are restored now.
+- **W3 (SIGNIFICANT)** `--replaces` checked the ledger after removing the old
+  rows but before adding the new ones, so a valid replacement under a later
+  manual SELL was refused, and a history needing several buys for that SELL
+  could drop a buy as a row error. The ledger is now checked once, after the
+  replacement; an invalid end state still writes nothing.
+- **W4 (SIGNIFICANT)** A database path containing `#`, `?` or `%` broke the
+  read-only SQLite URI: the dry run previewed an empty stray database (every
+  row "add") and created a file at the truncated path. The URI is now built
+  percent-encoded (`Path.as_uri()`).
+- **W5 (minor, owner-requested)** A fully sold position built from
+  fractional DRIP buys could keep a float residue (~1e-12 shares) and so
+  still need a quote: an unquotable sold ticker blanked the Portfolio market
+  value and total P&L. One rule now: |shares| <= 1e-6 is closed for market
+  value, holdings, share series, Intelligence dollar gain / TWR, and the
+  dividends page's projection and quote list.
+
+### Added
+- `scripts/run-gates.sh`: sets `STOCKLENS_NODE` and Chromium's
+  `LD_LIBRARY_PATH`, checks both work (exit 2 otherwise), and runs every
+  release gate in order. Tests marked `needs_node` now fail, never skip,
+  without a JS runtime; the runner fails a gate on any skipped test.
+
 ## [0.8.1] — 2026-12-20
 
 Import fixes found while replacing the opening-balance import with the full

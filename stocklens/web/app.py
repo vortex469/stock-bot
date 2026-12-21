@@ -27,7 +27,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from stocklens import (alerts, analysis, charts, company, config, data,
                        monitor, options_intel, scenarios, screener, sec, ta,
                        valuation, __version__)
-from stocklens.portfolio import PortfolioDB
+from stocklens.portfolio import HELD_EPS, PortfolioDB
 from stocklens.web import analyst, auth
 from stocklens.web.auth import require_session
 
@@ -260,7 +260,7 @@ def _project_income(db: PortfolioDB, positions: dict, prices: dict) -> dict:
     for sym, pos in sorted(positions.items()):
         shares = pos.get("shares") or 0.0
         dists = db.distributions(sym)
-        if shares <= 0 or not dists:
+        if shares <= HELD_EPS or not dists:
             continue
         per_share = float(dists[-1]["amount_per_share"])
         ex_dates = []
@@ -792,7 +792,7 @@ def create_app() -> FastAPI:
     def dividends_view(_: str = Depends(require_session)):
         db = PortfolioDB()
         positions = db.positions()
-        syms = [s for s, p in positions.items() if (p.get("shares") or 0) > 0]
+        syms = [s for s, p in positions.items() if (p.get("shares") or 0) > HELD_EPS]
         prices = _price_map(syms) if syms else {}
         pos = db.positions(prices)
         totals = db.totals()

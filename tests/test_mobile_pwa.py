@@ -3,9 +3,7 @@
 Static checks of the markup/CSS that the layout depends on, plus the
 service worker's behaviour run in the JS runtime (STOCKLENS_NODE)."""
 import json
-import os
 import re
-import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -19,8 +17,7 @@ def _css():
     return (STATIC / "style.css").read_text()
 
 
-def _node():
-    return os.environ.get("STOCKLENS_NODE") or shutil.which("node")
+from jsruntime import node as _node  # noqa: E402
 
 
 def test_viewport_color_scheme_and_manifest_link():
@@ -107,7 +104,7 @@ def test_service_worker_registered_only_in_secure_context():
     assert "window.isSecureContext" in f and "register('/sw.js')" in f
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_service_worker_never_touches_api_and_is_network_first(tmp_path):
     sw = (STATIC / "sw.js").read_text()
     harness = r"""
@@ -193,7 +190,7 @@ def _run_js(tmp_path, names, body):
     return json.loads(res.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_mobile_nav_four_primary_plus_more_sheet(tmp_path):
     out = _run_js(tmp_path, ["el", "const NAV = [", "const NAV_PRIMARY = [", "navLink", "parseRoute",
                              "closeMoreSheet", "openMoreSheet", "buildNav", "setActiveNav"], r"""
@@ -218,7 +215,7 @@ console.log(JSON.stringify({ mob, desk, sheetItems, moreActive, sheetClosed,
     assert out["moreActive"] and out["sheetClosed"] and not out["moreAfterPrimary"]
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_header_status_chip_is_labelled_and_green_when_healthy(tmp_path):
     """Regression: the header dot was red while the server was fine
     (appendChild(dot, label) dropped the label; the success path then threw
