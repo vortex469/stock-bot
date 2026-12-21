@@ -24,9 +24,9 @@
   "valuation": {
     "spot": 100.0,
     "pe": 25.0,
-    "ps": 5.0,
-    "pb": 8.0,
-    "fcf_yield": 0.03,
+    "ps": null,
+    "pb": null,
+    "fcf_yield": null,
     "source": "yahoo",
     "errors": [],
     "notes": [

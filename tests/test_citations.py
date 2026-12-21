@@ -135,9 +135,14 @@ def test_frozen_packages(group, symbol):
             if sym == symbol:
                 check(fields, path, value, expected)
     else:
-        check(fields, 'valuation.fcf_yield', 0.03, FRACTION)
         if pkg['quote_type'] == 'equity':
+            check(fields, 'valuation.fcf_yield', 0.03, FRACTION)
             check(fields, 'statements.annual.revenue.2025-09-30', 100, USD)
+        else:
+            check(fields, 'valuation.pe', 25, RATIO)
+            for key in pkg['valuation']['not_applicable']:
+                assert pkg['valuation'].get(key) is None
+                assert 'valuation.' + key not in fields
     for field in fields.values():
         assert field['source'] and field['as_of']
         if field['kind'] == 'pct':
@@ -185,6 +190,17 @@ def test_split_step_ratio():
 
     fields = package_fields({'sec': {'offerings': {'split_steps': [{'split_ratio': 4}]}}})
     check(fields, 'sec.offerings.split_steps.0.split_ratio', 4, RATIO)
+
+
+def test_not_applicable_overrides_stale_values_and_aliases():
+    from stocklens.citations import package_fields
+
+    pkg = {'not_applicable': ['health'], 'health': {'net_debt': 42},
+           'valuation': {'not_applicable': ['ps', 'pb'], 'ps': 5, 'pb': 'n/m', 'pe': 25},
+           'statements': {'annual': {'income': {'not_applicable': ['Total Revenue'],
+                                                'Total Revenue': {'2025-12-31': 100}}}}}
+    fields = package_fields(pkg)
+    assert set(fields) == {'valuation.pe'}
 
 
 def test_text_is_not_numeric_evidence():

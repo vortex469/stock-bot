@@ -45,11 +45,16 @@ def _flatten(payload, prefix):
             sources = value.get('sources') or sources
             currency = value.get('currency') or currency
             as_of = _as_of(value, as_of)
+            excluded = value.get('not_applicable') or ()
             # Resolve §3.1's shorthand once, then reuse the original field's provenance.
             revenue = None
             if len(path) == 3 and path[0] == 'statements' and path[-1] == 'income':
-                revenue = next((n for n in (*REVENUE_ALIASES, 'revenue') if n in value), None)
+                if 'revenue' not in excluded and 'revenue' not in (row.get('not_applicable') or ()):
+                    revenue = next((n for n in (*REVENUE_ALIASES, 'revenue')
+                                    if n in value and n not in excluded), None)
             for key, child in value.items():
+                if key == 'not_applicable' or key in excluded:
+                    continue
                 key = str(key)
                 period = key if _PERIOD.fullmatch(key) else as_of
                 if key == 'shares_from':
