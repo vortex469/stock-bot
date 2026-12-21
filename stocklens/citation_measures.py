@@ -119,6 +119,10 @@ for root in _offerings:
 
 # Statement labels are provider-defined. Review new rows rather than assuming currency.
 _income = (*REVENUE_ALIASES, 'revenue', 'Basic EPS', 'Diluted EPS',
+           'Earnings From Equity Interest', 'Insurance And Claims', 'Occupancy And Equipment',
+           'Other Non Interest Expense', 'Other Taxes', 'Otherunder Preferred Stock Dividend',
+           'Professional Expense And Contract Services Expense', 'Provision For Doubtful Accounts',
+           'Salaries And Wages', 'Selling And Marketing Expense', 'Write Off',
            'Cost Of Revenue', 'Depreciation Amortization Depletion Income Statement',
            'Depreciation And Amortization In Income Statement', 'Depreciation Income Statement',
            'Diluted NI Availto Com Stockholders', 'EBIT', 'EBITDA', 'Gain On Sale Of Security',
@@ -138,6 +142,13 @@ _income = (*REVENUE_ALIASES, 'revenue', 'Basic EPS', 'Diluted EPS',
            'Tax Provision', 'Total Expenses', 'Total Operating Income As Reported',
            'Total Other Finance Cost', 'Total Unusual Items', 'Total Unusual Items Excluding Goodwill')
 _cash = (
+    'Amortization Cash Flow', 'Amortization Of Intangibles', 'Change In Accrued Expense',
+    'Change In Income Tax Payable', 'Change In Tax Payable', 'Dividend Paid Cfo',
+    'Dividend Received Cfo', 'Earnings Losses From Equity Investments', 'Effect Of Exchange Rate Changes',
+    'Gain Loss On Sale Of Business', 'Interest Paid Cfo', 'Net Foreign Currency Exchange Gain Loss',
+    'Net Investment Properties Purchase And Sale', 'Pension And Employee Benefit Expense',
+    'Preferred Stock Dividend Paid', 'Preferred Stock Payments', 'Purchase Of Investment Properties',
+    'Sale Of Business', 'Sale Of Investment Properties', 'Unrealized Gain Loss On Investment Securities',
     'Asset Impairment Charge', 'Beginning Cash Position', 'Capital Expenditure', 'Cash Dividends Paid',
     'Cash Flow From Continuing Financing Activities', 'Cash Flow From Continuing Investing Activities',
     'Cash Flow From Continuing Operating Activities', 'Change In Account Payable', 'Change In Inventory',
@@ -161,6 +172,12 @@ _cash = (
     'Short Term Debt Payments', 'Stock Based Compensation',
 )
 _balance = (
+    'Accrued Interest Receivable', 'Assets Held For Sale Current', 'Buildings And Improvements',
+    'Cash Cash Equivalents And Federal Funds Sold', 'Dividends Payable', 'Dueto Related Parties Non Current',
+    'Financial Assets', 'Financial Assets Designatedas Fair Value Through Profitor Loss Total',
+    'Hedging Assets Current', 'Held To Maturity Securities', 'Investment Properties', 'Loans Receivable',
+    'Long Term Equity Investment', 'Net Loan', 'Non Current Prepaid Assets', 'Notes Receivable',
+    'Other Payable', 'Taxes Receivable', 'Trading Securities',
     'Accounts Payable', 'Accounts Receivable', 'Accumulated Depreciation', 'Additional Paid In Capital',
     'Allowance For Doubtful Accounts Receivable', 'Available For Sale Securities', 'Capital Lease Obligations',
     'Capital Stock', 'Cash And Cash Equivalents', 'Cash Cash Equivalents And Short Term Investments',
@@ -198,7 +215,8 @@ for frequency in _FREQUENCIES:
         ('income', MONEY, _income), ('cash_flow', MONEY, _cash), ('balance_sheet', MONEY, _balance),
         ('income', FRACTION, ('Tax Rate For Calcs',)),
         ('income', COUNT, ('Basic Average Shares', 'Diluted Average Shares')),
-        ('balance_sheet', COUNT, ('Share Issued', 'Ordinary Shares Number', 'Treasury Shares Number')),
+        ('balance_sheet', COUNT, ('Share Issued', 'Ordinary Shares Number', 'Treasury Shares Number',
+                                  'Preferred Shares Number')),
         ('derived', MONEY, ('free_cash_flow', 'operating_cash_flow')),
         ('derived', POINTS, ('revenue_growth', 'earnings_growth', 'gross_profit_growth', 'operating_income_growth')),
     ):

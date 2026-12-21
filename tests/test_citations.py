@@ -202,6 +202,23 @@ def test_unknown_company_family_raises(payload):
         package_fields(payload)
 
 
+@pytest.mark.parametrize('frequency', ['annual', 'quarterly', 'ttm'])
+def test_reviewed_statement_units(frequency):
+    from stocklens.citations import package_fields
+
+    rows = {'income': ['Write Off', 'Otherunder Preferred Stock Dividend'],
+            'balance_sheet': ['Non Current Prepaid Assets', 'Preferred Shares Number'],
+            'cash_flow': ['Preferred Stock Payments', 'Preferred Stock Dividend Paid']}
+    block = {section: {name: {'2025-12-31': 42} for name in names}
+             for section, names in rows.items()}
+    fields = package_fields({'statements': {frequency: block}})
+    assert not fields.metadata['skipped_statement_labels']
+    for section, names in rows.items():
+        for name in names:
+            check(fields, f'statements.{frequency}.{section}.{name}.2025-12-31', 42,
+                  SHARES if name == 'Preferred Shares Number' else USD)
+
+
 def test_unknown_statement_rows_are_uncitable_and_recorded_by_name_only():
     from stocklens.citations import package_fields
 

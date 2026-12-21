@@ -8,7 +8,7 @@ from .fundamentals import REVENUE_ALIASES
 _SHARES = {
     'shares', 'shares_reported', 'shares_from', 'shares_to', 'net_insider_shares_90d',
     'Share Issued', 'Ordinary Shares Number', 'Treasury Shares Number',
-    'Basic Average Shares', 'Diluted Average Shares',
+    'Basic Average Shares', 'Diluted Average Shares', 'Preferred Shares Number',
 }
 _DATES = {
     'as_of', 'as_of_period', 'generated_at', 'generated_at_utc', 'period', 'period_end',
