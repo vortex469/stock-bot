@@ -1,7 +1,7 @@
 ---
 name: stock-analyst
 description: "Use for stock analysis, portfolio tracking, charts, alerts."
-version: 0.8.2
+version: 0.8.3
 author: Hermes Agent (recipe profile)
 license: MIT
 platforms: [linux]
