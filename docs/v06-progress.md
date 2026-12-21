@@ -71,6 +71,48 @@ Focused tests: 59 passed. Offline: 1208 passed. Network: 47 passed.
 gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
 ```
 
+## F1 review fixes, re-check — 2026-12-21 (Claude Code, outside the sandbox)
+
+Pull: `git fetch origin` failed (deploy key needs the owner's agent), and the
+remote has no `v0.6-wip`. The local branch is the latest. Fixes 1–5
+(`d31bae2`..`da7a50e`) were checked against the review instructions:
+
+1. Bearer text: OK. Only the key value and injected `Authorization:` headers
+   are refused. `tests/test_llm.py` contamination/bad-response cases were
+   updated (old line 175), and `test_ai_bearer_bonds` covers
+   "What are bearer bonds?" end-to-end through `/api/ai/chat`.
+2. Log filter: **gap found and fixed** in `f33e3b8`. The handler filters were
+   attached only inside `chat()`, so a key logged before the first AI call,
+   or through a handler added after the last one, was not redacted. A
+   log-record factory now redacts every record when it is created, on any
+   logger or handler. `create_app()` installs it at startup, and `chat()`
+   installs it again. Unformattable records are withheld instead of raising.
+   New tests: `test_redaction_before_first_call`,
+   `test_redaction_handler_added_later` and `test_redaction_bad_format`.
+   All three fail on the previous code.
+3. HTTPS: OK. `ssl.create_default_context()` with no option to turn
+   verification off. Trusted, untrusted and wrong-host loopback tests pass.
+   Redirects are refused on both schemes.
+4. 2 MiB cap: OK. Exactly 2 MiB is accepted; one byte more fails before
+   `json.loads`, on both schemes.
+5. Errors: OK. There are distinct messages for a key in the request, an
+   unsupported scheme and an oversized reply. No key or host appears in them.
+
+Offline: 1212 passed. Network: 47 passed. Smoke: 25/25. Fixture + D4: 31/31.
+`scripts/run-gates.sh`, run outside the sandbox, so owner gate 5 ran too:
+
+```text
+1 offline suite                    PASS
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        PASS
+6 fixture acceptance + D4          PASS
+gates: ALL PASS
+```
+
+Gate 8 does not apply until phase A6. F1 is awaiting the owner's re-review.
+
 ## Amendments
 
 ### A-2026-12-21-1 — F1 review (APPROVED by the owner 2026-12-21)
