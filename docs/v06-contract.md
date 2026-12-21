@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1, A-2026-12-21-2 and A-2026-12-21-3 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-4 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -257,13 +257,19 @@ records:
   ratio) | `multiple` | `count` | `date` | `text`
 - **scale** (`pct` fields only, required): `fraction` (0.25 means 25 %) or
   `percentage_points` (25 means 25 %). *(A-2026-12-21-2)*
+- **unit**: currency or shares
+- **as_of** and **source**
 
 A percentage measure is always kind `pct`, with the scale it is stored in
 (`fraction` or `percentage_points`). Kind `ratio` covers only
 non-percentage ratios (current ratio, debt/equity, P/E, coverage
 multiples). *(A-2026-12-21-3)*
-- **unit**: currency or shares
-- **as_of** and **source**
+
+Every numeric field belongs to a known family with a fixed kind and scale.
+A numeric value under an unknown financial-statement line-item label
+(`statements.<frequency>.<section>.<label>`) is skipped: it is not a field
+and cannot be cited. Any other unknown numeric family is an error.
+*(A-2026-12-21-4)*
 
 Only numeric and date fields are citable for numbers; `text` fields can be
 cited for quotes only.
@@ -638,6 +644,18 @@ Q&A follows A because it reuses the validator and fallback.
   both `pct` (scale `fraction`) and `ratio` ("a fraction"); A1's hand checks
   need one answer.
 
+### A-2026-12-21-4 — unknown statement labels are skipped (approved by the owner 2026-12-21)
+
+- **§3.1:** a numeric value under an unknown financial-statement line-item
+  label is skipped as uncitable. Every other unknown numeric family still
+  raises an error.
+- **Editorial:** the A-2026-12-21-3 paragraph is moved below the field list
+  it had split; its wording is unchanged.
+- **Why:** statement labels are provider-defined and vary by company. In the
+  A1 re-review, live packages for MSFT, NVDA, JPM, O and XOM raised on 51
+  unregistered labels (one of them a share count, so a blanket `money` kind
+  would be wrong).
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
@@ -645,3 +663,4 @@ Q&A follows A because it reuses the validator and fallback.
 - 2026-12-21 A-2026-12-21-1 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-2 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-3 approved by the owner (§10).
+- 2026-12-21 A-2026-12-21-4 approved by the owner (§10).

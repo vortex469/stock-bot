@@ -228,6 +228,30 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 
 ## Amendments
 
+### A-2026-12-21-4 — unknown statement labels are skipped (APPROVED by the owner 2026-12-21)
+
+**Owner decision, 2026-12-21:** unknown statement line-item labels are
+skipped as uncitable; every other unknown numeric family still raises.
+
+**What:** in `package_fields`, a numeric value under an unregistered
+`statements.<frequency>.<section>.<label>` is not indexed and cannot be cited.
+An unknown numeric family anywhere else still raises `ValueError`.
+
+**Why:** the A1 re-review (Claude Code) found that live packages for MSFT,
+NVDA, JPM, O and XOM raised on 51 statement labels the registry does not
+list, such as `Write Off`, `Non Current Prepaid Assets` and `Otherunder
+Preferred Stock Dividend`. AAPL, LUNR, SCHD, YMAX and VOO passed. One of the
+labels, `Preferred Shares Number`, is a share count, so a blanket `money`
+kind was rejected.
+
+**Impact:** a number the model takes from an unknown statement row is
+untraceable under §3.2, so the report retries or falls back instead of
+crashing. Registered statement labels are unchanged. Not yet implemented.
+
+**Approval:** approved by the owner on 2026-12-21. Applied to
+`docs/v06-contract.md` §3.1, §10 and §11, with an editorial fix: the
+A-2026-12-21-3 paragraph moved below the §3.1 field list it had split.
+
 ### A-2026-12-21-3 — percentages are always pct (APPROVED by the owner 2026-12-21)
 
 **What:** A percentage measure is always kind `pct`, with scale `fraction` or
