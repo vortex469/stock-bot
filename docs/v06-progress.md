@@ -12,7 +12,7 @@ is run by Claude Code outside the sandbox at each phase review.
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
-| A1 Citation fields | Sandbox gates complete; awaiting owner review |
+| A1 Citation fields | Review fixes complete; awaiting owner re-review and checks 1b and 5 |
 
 ## F1 — 2026-12-21
 
@@ -179,6 +179,38 @@ the synthetic packages and `tests/fixtures/portfolio_v08.py` in a temporary DB.
 Pre-commit review found that the revenue shorthand could lose a metric-specific
 source. Both override forms failed before the fix and now match the original
 field. Gate rerun: 1230 offline, 47 network, 25/25 smoke, 31/31 fixture + D4.
+
+`scripts/run-gates.sh`:
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## A1 review fixes — 2026-12-21
+
+Based on `4a8e893`. `tests/test_citations.py`: 34 passed.
+
+1. Company and intel numeric paths require registered kinds and scales.
+   Unknown families raise `ValueError`. Tests cover the five requested inputs,
+   SEC split steps, period formats and literal keys resembling registry slots.
+2. Exclude `not_applicable` markers and their targets before indexing or
+   aliasing. Cleared stale P/S, P/B and FCF yield in synthetic SCHD and YMAX;
+   the holdings P/E remains citable. Public recordings are unchanged.
+3. A raw-input guard checks all eight packages and the v0.8 intel fixture.
+   Removing one company and one intel registration in memory detects both.
+   The public hand-check list now has 84 entries, including the requested
+   percentage families and six valuation ratios.
+4. **A2 test case only:** `dividends.payout_ratio` is `pct` / `fraction`.
+   AAPL stores `0.1159`; the dashboard shows bare `0.116`. Test the rounded
+   bare value separately from percent notation. No A2 or dashboard change.
 
 `scripts/run-gates.sh`:
 
