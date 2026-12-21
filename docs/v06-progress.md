@@ -278,7 +278,7 @@ kind was rejected.
 
 **Impact:** a number the model takes from an unknown statement row is
 untraceable under §3.2, so the report retries or falls back instead of
-crashing. Registered statement labels are unchanged. Implemented in `11eb30d`.
+crashing. Implemented in `11eb30d`; existing labels keep their kinds; 51 labels added in `537dd4e`.
 
 **Approval:** approved by the owner on 2026-12-21. Applied to
 `docs/v06-contract.md` §3.1, §10 and §11, with an editorial fix: the
