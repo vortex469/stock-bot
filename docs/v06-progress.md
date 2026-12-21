@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -3). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -4). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -226,6 +226,38 @@ Based on `4a8e893`. `tests/test_citations.py`: 34 passed.
 gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
 ```
 
+## A1 re-review fixes — 2026-12-21
+
+Based on `440adbb`. Reproduced failures on all five live equities.
+
+1. `11eb30d`: unknown provider statement numbers are uncitable. The index's
+   `metadata['skipped_statement_labels']` contains sorted unique names only.
+   Other unknown numeric families still raise, including derived metrics.
+2. `537dd4e`: registered all 51 observed labels as money except `Preferred
+   Shares Number` (count, shares). Replaying the five full packages left no
+   skipped labels.
+3. `dfb4dc0`: recorded JPM and O using `company_package(symbol,
+   sections=('statements',))`. Offline checks cover both and the raw-family
+   guard includes all recordings. Full live indexing passed for MSFT, NVDA,
+   JPM, O and XOM.
+4. Fixed the v0.5 `stubs` builder and regenerated SCHD and YMAX. Both SHA-256
+   hashes matched the prior files. Tests compare the entire rebuilt packages.
+
+`scripts/run-gates.sh`: 1263 offline and 52 network tests passed (one warning
+in each suite); live smoke 25/25 passed.
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
 ## Amendments
 
 ### A-2026-12-21-4 — unknown statement labels are skipped (APPROVED by the owner 2026-12-21)
@@ -246,7 +278,7 @@ kind was rejected.
 
 **Impact:** a number the model takes from an unknown statement row is
 untraceable under §3.2, so the report retries or falls back instead of
-crashing. Registered statement labels are unchanged. Not yet implemented.
+crashing. Registered statement labels are unchanged. Implemented in `11eb30d`.
 
 **Approval:** approved by the owner on 2026-12-21. Applied to
 `docs/v06-contract.md` §3.1, §10 and §11, with an editorial fix: the

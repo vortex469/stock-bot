@@ -3,6 +3,7 @@
 All offline: every research module is monkeypatched with deterministic stubs.
 """
 import json
+from pathlib import Path
 
 import pytest
 
@@ -64,9 +65,12 @@ def stubs(monkeypatch):
             "score_company": [], "score_etf": [], "inst_fetch": [],
             "filing_fetch": []}
 
+    etfs = {"SCHD", "YMAX"}
+
     def classify(sym, fetch=None):
         seen["classify"].append(sym)
-        return {"quote_type": "equity", "category": None, "source": "yahoo"}
+        return {"quote_type": "etf" if sym in etfs else "equity",
+                "category": None, "source": "yahoo"}
 
     def research(sym, fetch=None):
         return {"name": "Test Co", "source": "yahoo", "errors": [],
@@ -80,7 +84,10 @@ def stubs(monkeypatch):
         return _health_block()
 
     def multiples(sym, fetch=None):
-        return _val_block()
+        block = _val_block()
+        if sym in etfs:
+            block.update(ps=None, pb=None, fcf_yield=None)
+        return block
 
     def dcf(sym, assumptions=None, fetch=None):
         return {"per_share": 120.0, "source": "yahoo", "errors": [],
@@ -481,6 +488,17 @@ def test_compare_revenue_growth_nm_latest_is_none(monkeypatch):
     assert all(r["revenue_growth"] is None for r in out["rows"])
     assert all("revenue_growth" in r["not_meaningful"] for r in out["rows"])
 
+
+
+@pytest.mark.parametrize("symbol", ["SCHD", "YMAX"])
+def test_synthetic_etf_matches_builder(symbol, stubs, monkeypatch):
+    monkeypatch.setattr(company, "_today_utc", lambda: "2026-12-21")
+    pkg = company.company_package(symbol)
+    path = Path(__file__).parent / "fixtures" / "packages" / "synthetic" / f"{symbol}.json"
+    assert pkg["quote_type"] == "etf"
+    assert pkg["valuation"]["pe"] == 25.0
+    assert all(pkg["valuation"][key] is None for key in ("ps", "pb", "fcf_yield"))
+    assert pkg == json.loads(path.read_text())
 
 
 def test_etf_skips_company_sections(stubs, monkeypatch):
