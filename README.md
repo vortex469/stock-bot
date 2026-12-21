@@ -160,7 +160,8 @@ Inside the Hermes `stocklens` sandbox the profile sets
 ledger, and `owner_env` tests such as the installed-skill check) are listed
 as `OWNER` instead of run, any other skip still fails, and the summary says
 `PASS IN SANDBOX MODE — owner checks pending`. The owner runs the full gates
-outside the sandbox. Sandbox mode refuses to run where `~/.hermes` is visible.
+outside the sandbox. Sandbox mode refuses to run where the real `~/.hermes` is visible (inside the
+sandbox it is an empty tmpfs holding only the `profiles` path).
 
 Another data folder: set `STOCKLENS_DATA_DIR` (and optionally
 `STOCKLENS_CHART_DIR`, `STOCKLENS_REPORT_DIR`, `STOCKLENS_CREDENTIALS`,

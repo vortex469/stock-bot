@@ -28,7 +28,8 @@
 # (any OTHER skip still fails), and gate 5 is not run. Both are listed as
 # "OWNER" in the summary, and the owner runs them outside the sandbox
 # (`scripts/run-gates.sh` with no flag). Sandbox mode refuses to run where
-# ~/.hermes is visible, so it cannot stand in for a full run on the host.
+# the real ~/.hermes is visible (anything besides the sandbox's "profiles"
+# path), so it cannot stand in for a full run on the host.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,7 +63,11 @@ EOF
 $(printf '%s\n' "$CHROME_ERR" | tail -15)"
 if [[ "$SANDBOX" == 1 ]]; then
     OWNER_HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
-    [[ -e "$OWNER_HOME/.hermes" ]] && die "STOCKLENS_GATES_SANDBOX=1 but $OWNER_HOME/.hermes is visible: sandbox mode runs only inside the Hermes sandbox; run the full gates without it"
+    # The sandbox hides ~/.hermes behind an empty tmpfs that holds only the
+    # path down to the active profile ("profiles"). Anything else in there
+    # means the real ~/.hermes is visible: this is the host, not the sandbox.
+    HERMES_SEEN="$(find "$OWNER_HOME/.hermes" -mindepth 1 -maxdepth 1 ! -name profiles -printf '%f\n' 2>/dev/null | head -3 | tr '\n' ' ')"
+    [[ -n "$HERMES_SEEN" ]] && die "STOCKLENS_GATES_SANDBOX=1 but the real $OWNER_HOME/.hermes is visible ($HERMES_SEEN...): sandbox mode runs only inside the Hermes sandbox; run the full gates without it"
     echo "preflight: SANDBOX MODE — owner checks (gate 5, owner_env tests) are listed, not run"
 fi
 echo "preflight: node $NODE_V ($STOCKLENS_NODE); Chromium launches (libs $CHROMIUM_LIBS)"
