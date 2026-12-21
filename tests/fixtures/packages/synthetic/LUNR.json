@@ -1,0 +1,191 @@
+{
+  "symbol": "LUNR",
+  "name": "Test Co",
+  "quote_type": "equity",
+  "generated_at_utc": "2026-12-21",
+  "as_of": "2026-12-21",
+  "source": "yahoo+sec_edgar",
+  "not_applicable": [],
+  "profile": {
+    "name": "Test Co",
+    "source": "yahoo",
+    "errors": [],
+    "notes": []
+  },
+  "statements": {
+    "annual": {
+      "income": {
+        "revenue": {
+          "2025-09-30": 100.0
+        }
+      },
+      "derived": {
+        "revenue_growth": {
+          "2025-09-30": 5.0
+        }
+      },
+      "source": "yahoo",
+      "errors": [],
+      "notes": []
+    },
+    "quarterly": {
+      "income": {
+        "revenue": {
+          "2025-09-30": 100.0
+        }
+      },
+      "derived": {
+        "revenue_growth": {
+          "2025-09-30": 5.0
+        }
+      },
+      "source": "yahoo",
+      "errors": [],
+      "notes": []
+    },
+    "ttm": {
+      "income": {
+        "revenue": {
+          "2025-09-30": 100.0
+        }
+      },
+      "derived": {
+        "revenue_growth": {
+          "2025-09-30": 5.0
+        }
+      },
+      "source": "yahoo",
+      "errors": [],
+      "notes": []
+    }
+  },
+  "health": {
+    "profitability_trends": {
+      "net_margin": {
+        "2025-09-30": 22.0
+      }
+    },
+    "source": "yahoo",
+    "errors": [],
+    "notes": []
+  },
+  "valuation": {
+    "spot": 100.0,
+    "pe": 25.0,
+    "ps": 5.0,
+    "pb": 8.0,
+    "fcf_yield": 0.03,
+    "source": "yahoo",
+    "errors": [],
+    "notes": []
+  },
+  "dcf": {
+    "per_share": 120.0,
+    "source": "yahoo",
+    "errors": [],
+    "notes": []
+  },
+  "historical": {
+    "symbol": "LUNR",
+    "months": [
+      {
+        "month": "2026-11",
+        "pe": 30.0,
+        "ps": 9.0,
+        "pb": 40.0
+      }
+    ],
+    "coverage": {
+      "pe": 100.0,
+      "ps": 100.0,
+      "pb": 100.0,
+      "any": 100.0,
+      "months": 1
+    },
+    "errors": [],
+    "notes": []
+  },
+  "scenarios": {
+    "bullish": {},
+    "neutral": {},
+    "bearish": {},
+    "errors": [],
+    "notes": []
+  },
+  "sec": {
+    "symbol": "LUNR",
+    "as_of": "2026-12-21",
+    "filing_intelligence": {
+      "filings": [],
+      "errors": [],
+      "notes": []
+    },
+    "insiders": {
+      "transactions": [],
+      "errors": [],
+      "notes": []
+    },
+    "institutional": {
+      "holders": [],
+      "errors": [],
+      "notes": []
+    },
+    "offerings": {
+      "events": [],
+      "errors": [],
+      "notes": []
+    },
+    "risk_factor_diff": {
+      "added": [],
+      "removed": [],
+      "errors": [],
+      "notes": []
+    }
+  },
+  "earnings": {
+    "calendar": [],
+    "surprises": [],
+    "source": "yahoo",
+    "errors": [],
+    "notes": [],
+    "guidance": {
+      "candidates": [],
+      "errors": [],
+      "notes": []
+    }
+  },
+  "dividends": {
+    "annual_totals": {
+      "2025": 4.0
+    },
+    "variable_distributions": false,
+    "distributions": [
+      {
+        "amount": 1.0
+      },
+      {
+        "amount": 1.0
+      },
+      {
+        "amount": 1.0
+      },
+      {
+        "amount": 1.0
+      }
+    ],
+    "source": "yahoo",
+    "errors": [],
+    "notes": []
+  },
+  "score": {
+    "total": 71.5,
+    "components": {},
+    "weights_used": {},
+    "missing": [],
+    "rubric_version": "v0.5",
+    "errors": [],
+    "notes": []
+  },
+  "errors": [],
+  "notes": []
+}

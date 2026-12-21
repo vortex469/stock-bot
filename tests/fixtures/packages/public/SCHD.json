@@ -1,0 +1,428 @@
+{
+  "symbol": "SCHD",
+  "name": "Schwab U.S. Dividend Equity ETF",
+  "quote_type": "etf",
+  "generated_at_utc": "2026-12-21",
+  "as_of": "2026-12-21",
+  "source": "yahoo+sec_edgar",
+  "not_applicable": [
+    "statements",
+    "health",
+    "dcf",
+    "historical",
+    "sec",
+    "earnings"
+  ],
+  "profile": {
+    "symbol": "SCHD",
+    "name": "Schwab U.S. Dividend Equity ETF",
+    "business_summary": "To pursue its goal, the fund generally invests in stocks that are included in the index. The index is designed to measure the performance of high dividend yielding stocks issued by U.S. companies that have a record of consistently paying dividends, selected for fundamental strength relative to their peers, based on financial ratios. The fund will invest at least 90% of its net assets in these stocks.",
+    "sector": null,
+    "industry": null,
+    "employees": null,
+    "segments": null,
+    "customer_concentration": null,
+    "research_signals": {
+      "backlog": [],
+      "government_contracts": []
+    },
+    "competitive_positioning": null,
+    "errors": [],
+    "notes": [
+      "etf: company-research fields describe the fund via Yahoo info; segments/customer concentration not applicable to funds",
+      "research_signals.backlog: unavailable (FTS not run or entity/CIK unknown)",
+      "research_signals.government_contracts: unavailable (FTS not run or entity/CIK unknown)",
+      "segments: not yet available — needs primary filing documents (planned for v0.6)",
+      "customer_concentration: not yet available — needs primary filing documents (planned for v0.6)",
+      "competitive_positioning: not yet available (planned for v0.6); use Compare for a side-by-side with peers"
+    ]
+  },
+  "statements": null,
+  "health": null,
+  "valuation": {
+    "symbol": "SCHD",
+    "as_of": "2026-12-21",
+    "spot": 34.085,
+    "pe": 18.383022,
+    "forward_pe": null,
+    "ps": null,
+    "pb": null,
+    "ev_ebitda": null,
+    "ev_revenue": null,
+    "fcf_yield": null,
+    "peg": null,
+    "not_meaningful": [],
+    "sources": {
+      "spot": "yahoo:info",
+      "pe": "yahoo:info trailingPE (fund holdings)"
+    },
+    "errors": [],
+    "notes": [
+      "ETF: P/E is the holdings' P/E; company multiples (forward P/E, P/S, P/B, EV/EBITDA, EV/revenue, FCF yield, PEG) not applicable"
+    ],
+    "pe_basis": "holdings",
+    "not_applicable": [
+      "forward_pe",
+      "ps",
+      "pb",
+      "ev_ebitda",
+      "ev_revenue",
+      "fcf_yield",
+      "peg"
+    ]
+  },
+  "dcf": null,
+  "historical": null,
+  "scenarios": null,
+  "sec": null,
+  "earnings": null,
+  "dividends": {
+    "symbol": "SCHD",
+    "distributions": [
+      {
+        "ex_date": "2022-03-23",
+        "amount": 0.172667
+      },
+      {
+        "ex_date": "2022-06-22",
+        "amount": 0.234667
+      },
+      {
+        "ex_date": "2022-09-21",
+        "amount": 0.212333
+      },
+      {
+        "ex_date": "2022-12-07",
+        "amount": 0.234333
+      },
+      {
+        "ex_date": "2023-03-22",
+        "amount": 0.199
+      },
+      {
+        "ex_date": "2023-06-21",
+        "amount": 0.221667
+      },
+      {
+        "ex_date": "2023-09-20",
+        "amount": 0.218333
+      },
+      {
+        "ex_date": "2023-12-06",
+        "amount": 0.247333
+      },
+      {
+        "ex_date": "2024-03-20",
+        "amount": 0.203667
+      },
+      {
+        "ex_date": "2024-06-26",
+        "amount": 0.274667
+      },
+      {
+        "ex_date": "2024-09-25",
+        "amount": 0.251667
+      },
+      {
+        "ex_date": "2024-12-11",
+        "amount": 0.265
+      },
+      {
+        "ex_date": "2025-03-26",
+        "amount": 0.249
+      },
+      {
+        "ex_date": "2025-06-25",
+        "amount": 0.26
+      },
+      {
+        "ex_date": "2025-09-24",
+        "amount": 0.26
+      },
+      {
+        "ex_date": "2025-12-10",
+        "amount": 0.278
+      },
+      {
+        "ex_date": "2026-03-25",
+        "amount": 0.257
+      },
+      {
+        "ex_date": "2026-06-24",
+        "amount": 0.253
+      },
+      {
+        "ex_date": "2026-09-23",
+        "amount": 0.267
+      },
+      {
+        "ex_date": "2026-12-09",
+        "amount": 0.28
+      }
+    ],
+    "pay_date_source_note": "payment dates not available from provider",
+    "annual_totals": {
+      "2022": 0.854,
+      "2023": 0.8863,
+      "2024": 0.995,
+      "2025": 1.047,
+      "2026": 1.057
+    },
+    "yoy_growth": {
+      "2023": 3.7822,
+      "2024": 12.2645,
+      "2025": 5.2261
+    },
+    "cagr": 7.0277,
+    "frequency": "quarterly",
+    "variable_distributions": false,
+    "partial_years": [
+      2026
+    ],
+    "trailing_yield": 3.1011,
+    "trailing_yield_basis": {
+      "payments": 4,
+      "amount": 1.057,
+      "price": 34.085,
+      "from": "2026-03-25",
+      "to": "2026-12-09"
+    },
+    "forward_yield": null,
+    "forward_yield_source": null,
+    "payout_ratio": null,
+    "coverage": null,
+    "composition": {
+      "ordinary": null,
+      "return_of_capital": null,
+      "unknown": true,
+      "note": "market data does not classify distribution types; see fund tax documents"
+    },
+    "upcoming": {
+      "ex_dividend_date": null,
+      "dividend_date": null
+    },
+    "etf_extras": {
+      "category": "Large Value",
+      "family": "Schwab ETFs",
+      "legal_type": "Exchange Traded Fund",
+      "top_holdings": [
+        {
+          "symbol": "PG",
+          "name": "Procter & Gamble Co",
+          "pct": 0.045671802
+        },
+        {
+          "symbol": "HD",
+          "name": "The Home Depot Inc",
+          "pct": 0.044352498
+        },
+        {
+          "symbol": "TXN",
+          "name": "Texas Instruments Inc",
+          "pct": 0.0431496
+        },
+        {
+          "symbol": "KO",
+          "name": "Coca-Cola Co",
+          "pct": 0.0430577
+        },
+        {
+          "symbol": "AMGN",
+          "name": "Amgen Inc",
+          "pct": 0.0417599
+        },
+        {
+          "symbol": "QCOM",
+          "name": "Qualcomm Inc",
+          "pct": 0.0411451
+        },
+        {
+          "symbol": "PEP",
+          "name": "PepsiCo Inc",
+          "pct": 0.040141102
+        },
+        {
+          "symbol": "CVX",
+          "name": "Chevron Corp",
+          "pct": 0.0391315
+        },
+        {
+          "symbol": "COP",
+          "name": "ConocoPhillips",
+          "pct": 0.0388448
+        },
+        {
+          "symbol": "ABT",
+          "name": "Abbott Laboratories",
+          "pct": 0.0381607
+        }
+      ],
+      "sector_weightings": {
+        "realestate": 0.0,
+        "consumer_cyclical": 0.073699996,
+        "basic_materials": 0.0,
+        "consumer_defensive": 0.207,
+        "technology": 0.16379999,
+        "communication_services": 0.060399998,
+        "financial_services": 0.09,
+        "utilities": 0.00090000004,
+        "industrials": 0.0769,
+        "energy": 0.1466,
+        "healthcare": 0.1807
+      },
+      "total_assets": 123371577344.0,
+      "total_return_proxy": 0.514371,
+      "total_return_proxy_window": {
+        "start": "2022-02-28",
+        "end": "2026-12-21",
+        "start_close": 25.7,
+        "end_close": 34.08,
+        "distributions": 4.839334
+      },
+      "nav_note": "NAV history not available from the data provider",
+      "proxy_note": "total_return_proxy is a price-change + distributions proxy over the available window, not NAV"
+    },
+    "errors": [],
+    "notes": [
+      "distributions: 41 payment(s) older than the 5-year window omitted from the analysis",
+      "yoy_growth/cagr: 2026 not a full calendar year inside the window (2021-12-21 to 2026-12-21); excluded from growth",
+      "frequency: median inter-payment interval 91.0d over 19 gap(s)",
+      "variable_distributions: CV 0.0741 over 12 payment(s) (threshold 0.15)",
+      "forward_yield: provider gives no forward dividend rate for this symbol; None",
+      "upcoming: the provider gives no future ex-dividend or payment date; both None",
+      "etf_extras.total_return_proxy: total_return_proxy is a price-change + distributions proxy over the available window, not NAV"
+    ]
+  },
+  "score": {
+    "methodology": "etf-v1",
+    "rubric_version": "v0.5",
+    "symbol": "SCHD",
+    "total": 89.15097860909091,
+    "components": {
+      "distribution_stability": {
+        "score": 100.0,
+        "inputs_used": [
+          "variable_flag",
+          "frequency"
+        ],
+        "missing": []
+      },
+      "distribution_growth": {
+        "score": 64.5076,
+        "inputs_used": [
+          "yoy_latest",
+          "cagr"
+        ],
+        "missing": []
+      },
+      "total_return_proxy": {
+        "score": 100.0,
+        "inputs_used": [
+          "total_return_proxy"
+        ],
+        "missing": []
+      },
+      "holdings_diversification": {
+        "score": 74.99639072727274,
+        "inputs_used": [
+          "top10_concentration",
+          "sector_weight_max"
+        ],
+        "missing": []
+      },
+      "scale_liquidity": {
+        "score": 100.0,
+        "inputs_used": [
+          "total_assets"
+        ],
+        "missing": []
+      }
+    },
+    "component_scores": {
+      "distribution_stability": 100.0,
+      "distribution_growth": 64.5076,
+      "total_return_proxy": 100.0,
+      "holdings_diversification": 74.99639072727274,
+      "scale_liquidity": 100.0
+    },
+    "component_details": {
+      "distribution_stability": {
+        "score": 100.0,
+        "inputs_used": [
+          "variable_flag",
+          "frequency"
+        ],
+        "missing": []
+      },
+      "distribution_growth": {
+        "score": 64.5076,
+        "inputs_used": [
+          "yoy_latest",
+          "cagr"
+        ],
+        "missing": []
+      },
+      "total_return_proxy": {
+        "score": 100.0,
+        "inputs_used": [
+          "total_return_proxy"
+        ],
+        "missing": []
+      },
+      "holdings_diversification": {
+        "score": 74.99639072727274,
+        "inputs_used": [
+          "top10_concentration",
+          "sector_weight_max"
+        ],
+        "missing": []
+      },
+      "scale_liquidity": {
+        "score": 100.0,
+        "inputs_used": [
+          "total_assets"
+        ],
+        "missing": []
+      }
+    },
+    "weights_used": {
+      "distribution_stability": 0.3,
+      "distribution_growth": 0.2,
+      "total_return_proxy": 0.25,
+      "holdings_diversification": 0.15,
+      "scale_liquidity": 0.1
+    },
+    "missing": [],
+    "missing_components": [],
+    "notes": [
+      "units: pct-labelled fields (margins, growth, dilution, distribution yoy/cagr) are percent numbers; total_return_proxy is a fraction over the available window; ratios are native; weights renormalized over scoreable components",
+      "total_return_proxy is a price-change + distributions proxy over the available window, not NAV"
+    ]
+  },
+  "errors": [],
+  "notes": [
+    "classify: ETF: fund_performance/fund_accounting/rating are null at the provider; NAV history unavailable",
+    "research: etf: company-research fields describe the fund via Yahoo info; segments/customer concentration not applicable to funds",
+    "research: research_signals.backlog: unavailable (FTS not run or entity/CIK unknown)",
+    "research: research_signals.government_contracts: unavailable (FTS not run or entity/CIK unknown)",
+    "research: segments: not yet available — needs primary filing documents (planned for v0.6)",
+    "research: customer_concentration: not yet available — needs primary filing documents (planned for v0.6)",
+    "research: competitive_positioning: not yet available (planned for v0.6); use Compare for a side-by-side with peers",
+    "statements: not applicable to ETFs — funds have no corporate financial statements",
+    "health: not applicable to ETFs — a fund has no corporate balance sheet",
+    "valuation: ETF: P/E is the holdings' P/E; company multiples (forward P/E, P/S, P/B, EV/EBITDA, EV/revenue, FCF yield, PEG) not applicable",
+    "dcf: not applicable to ETFs — no company free cash flow to discount",
+    "historical: not applicable to ETFs — no corporate P/E, P/S or P/B history",
+    "sec: not applicable to ETFs — no company filings, insider trades or dilution for a fund in SEC EDGAR's company index",
+    "earnings: not applicable to ETFs — funds report no earnings or surprises",
+    "dividends: distributions: 41 payment(s) older than the 5-year window omitted from the analysis",
+    "dividends: yoy_growth/cagr: 2026 not a full calendar year inside the window (2021-12-21 to 2026-12-21); excluded from growth",
+    "dividends: frequency: median inter-payment interval 91.0d over 19 gap(s)",
+    "dividends: variable_distributions: CV 0.0741 over 12 payment(s) (threshold 0.15)",
+    "dividends: forward_yield: provider gives no forward dividend rate for this symbol; None",
+    "dividends: upcoming: the provider gives no future ex-dividend or payment date; both None",
+    "dividends: etf_extras.total_return_proxy: total_return_proxy is a price-change + distributions proxy over the available window, not NAV",
+    "score: units: pct-labelled fields (margins, growth, dilution, distribution yoy/cagr) are percent numbers; total_return_proxy is a fraction over the available window; ratios are native; weights renormalized over scoreable components",
+    "score: total_return_proxy is a price-change + distributions proxy over the available window, not NAV"
+  ]
+}

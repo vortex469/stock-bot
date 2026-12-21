@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amended A-2026-12-21-1). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -3). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -12,6 +12,7 @@ is run by Claude Code outside the sandbox at each phase review.
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
+| A1 Citation fields | Sandbox gates complete; awaiting owner review |
 
 ## F1 — 2026-12-21
 
@@ -149,6 +150,40 @@ reads when the environment variable is absent. No key value is cached.
 Sandbox rerun after the fixture change (owner results above reported separately):
 
 ```text
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## A1 — 2026-12-21
+
+`stocklens/citations.py` indexes company packages and the v0.8 fixture payload
+(`intel_fields`, prefix `intel.`). Dotted paths use zero-based list indices.
+Percentage scales describe stored values without rescaling. Rubric points use
+`count`; P/E and coverage use `ratio`. Text stays text, including `n/m`.
+
+`tests/fixtures/packages/`: `public/` is a one-time recording of unmodified
+`company_package(symbol)` output. Yahoo returned missing-fundamentals 404s for
+SCHD and YMAX; both returned ETF packages with empty top-level error lists.
+`synthetic/` uses the v0.5 `tests/test_company.py::stubs` builder with its ETF
+classification override for SCHD/YMAX. All eight JSON packages are read offline.
+
+`tests/test_citations.py`: 13 passed. The 48 distinct public field checks
+include 13 fractional and 10 percentage-point values. Additional checks use
+the synthetic packages and `tests/fixtures/portfolio_v08.py` in a temporary DB.
+Pre-commit review found that the revenue shorthand could lose a metric-specific
+source. Both override forms failed before the fix and now match the original
+field. Gate rerun: 1230 offline, 47 network, 25/25 smoke, 31/31 fixture + D4.
+
+`scripts/run-gates.sh`:
+
+```text
+== summary
 1 offline suite (sandbox)          PASS
 1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
 2 network suite                    PASS

@@ -1,0 +1,96 @@
+{
+  "symbol": "YMAX",
+  "name": "Test Co",
+  "quote_type": "etf",
+  "generated_at_utc": "2026-12-21",
+  "as_of": "2026-12-21",
+  "source": "yahoo+sec_edgar",
+  "not_applicable": [
+    "statements",
+    "health",
+    "dcf",
+    "historical",
+    "sec",
+    "earnings"
+  ],
+  "profile": {
+    "name": "Test Co",
+    "source": "yahoo",
+    "errors": [],
+    "notes": []
+  },
+  "statements": null,
+  "health": null,
+  "valuation": {
+    "spot": 100.0,
+    "pe": 25.0,
+    "ps": 5.0,
+    "pb": 8.0,
+    "fcf_yield": 0.03,
+    "source": "yahoo",
+    "errors": [],
+    "notes": [
+      "ETF: P/E is the holdings' P/E; company multiples (forward P/E, P/S, P/B, EV/EBITDA, EV/revenue, FCF yield, PEG) not applicable"
+    ],
+    "pe_basis": "holdings",
+    "sources": {
+      "pe": "yahoo:info trailingPE (fund holdings)"
+    },
+    "not_applicable": [
+      "forward_pe",
+      "ps",
+      "pb",
+      "ev_ebitda",
+      "ev_revenue",
+      "fcf_yield",
+      "peg"
+    ]
+  },
+  "dcf": null,
+  "historical": null,
+  "scenarios": null,
+  "sec": null,
+  "earnings": null,
+  "dividends": {
+    "annual_totals": {
+      "2025": 4.0
+    },
+    "variable_distributions": false,
+    "distributions": [
+      {
+        "amount": 1.0
+      },
+      {
+        "amount": 1.0
+      },
+      {
+        "amount": 1.0
+      },
+      {
+        "amount": 1.0
+      }
+    ],
+    "source": "yahoo",
+    "errors": [],
+    "notes": []
+  },
+  "score": {
+    "total": 55.0,
+    "components": {},
+    "weights_used": {},
+    "missing": [],
+    "rubric_version": "v0.5",
+    "errors": [],
+    "notes": []
+  },
+  "errors": [],
+  "notes": [
+    "statements: not applicable to ETFs — funds have no corporate financial statements",
+    "health: not applicable to ETFs — a fund has no corporate balance sheet",
+    "valuation: ETF: P/E is the holdings' P/E; company multiples (forward P/E, P/S, P/B, EV/EBITDA, EV/revenue, FCF yield, PEG) not applicable",
+    "dcf: not applicable to ETFs — no company free cash flow to discount",
+    "historical: not applicable to ETFs — no corporate P/E, P/S or P/B history",
+    "sec: not applicable to ETFs — no company filings, insider trades or dilution for a fund in SEC EDGAR's company index",
+    "earnings: not applicable to ETFs — funds report no earnings or surprises"
+  ]
+}
