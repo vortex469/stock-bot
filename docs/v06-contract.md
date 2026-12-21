@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-4 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-5 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -288,19 +288,61 @@ with `,` separators, an optional decimal part, and an optional `%`, `x`, or
 
 - Exempt: the digits inside citation markers, and list markers at line start
   (`1.`, `2)`).
-- Exempt: digits that are part of a ticker or a field path.
+- Exempt: digits that are part of a ticker or a field path (tickers: known
+  ticker symbols only, see 3a.4).
+- Unit words, multiple markers and number words are also numbers (3a.5,
+  3a.6). *(A-2026-12-21-5)*
 - A 4-digit year is traceable if it appears in the `as_of` or period of any
   cited field. Any other date must be cited.
 
 **3. Match.** A cited number matches when the written value, after applying
 the field's kind, equals the field value **rounded to the number of decimals
-written**.
+written**, subject to the direction, precision and midpoint rules of 3a.
 
 - Scaling: a suffix multiplies; a `pct` field is compared as written when
   its scale is `percentage_points`, and ×100 when it is `fraction`; a
   `ratio` field written with `%` is ×100. *(A-2026-12-21-2)*
 - Mismatch, a missing citation or an unknown path makes the number
   untraceable.
+
+**3a. Prose claims (reports and Q&A).** *(A-2026-12-21-5)* The immediate
+`[f:path]` rule, the A1 kinds and scales, and the range rule are unchanged.
+
+1. **Direction.** Look up to three words before or after the claim, case
+   insensitive, ignoring its citation and unit. Stop at another numeric
+   claim, a clause boundary (comma, semicolon, colon, sentence punctuation,
+   newline, `and`, `but`, `or`), or the end of the text. Tokenize numbers
+   first so decimal points and grouping commas are not boundaries. Decline
+   words: `fell`, `declined`, `decreased`, `dropped`, `down`, `lost`, `loss`,
+   `negative`, `deficit`. Increase words: `rose`, `grew`, `increased`, `up`,
+   `gained`. Only a nearby decline allows an unsigned magnitude to match a
+   negative field. Never reverse an explicit sign. Reject an increase with a
+   negative field, a decline with a positive field, or conflicting cues.
+2. **Precision.** Compare in written units after sign and scale conversion.
+   A nonzero field cannot match written zero. Unless exact, require at least
+   two significant digits: ignore leading zeros and separators, count
+   written decimal trailing zeros, and do not infer precision from a suffix
+   or from trailing zeros on an integer without a decimal point.
+3. **Midpoints.** Accept either adjacent rounded value at an exact tie:
+   absolute decimal error at most half a unit in the last written place,
+   subject to rule 2. No additional epsilon.
+4. **Exemptions.** Exclude only the matched identifier or label: `10-K`,
+   `10-Q`, `8-K`, `Form 4`, `Q1`–`Q4`, `FY`/`CY` plus a four-digit year
+   (space optional), `S&P 500`, `top N` (positive integer rank cutoff), and
+   known ticker symbols containing digits. Do not exempt arbitrary
+   alphanumeric strings, surrounding figures or unprefixed years. Bare years
+   keep the cited-period / `as_of` rule of point 2.
+5. **Units.** `percent` and `per cent` mean `%`; `basis points` and `bps`
+   mean 0.01 percentage points per unit. Apply the percentage conversion of
+   point 3 once, then express in the written unit before rounding. `times`,
+   `×` and `x` are equivalent multiple markers. Reject incompatible kinds or
+   units.
+6. **Number words.** Treat `doubled`, `tripled`, `halved`, `half` as exact
+   factors 2, 3, 0.5, 0.5 respectively, requiring a cited ratio or multiple
+   representing that factor, not an ending amount. Parse English cardinals
+   above one, including compounds such as `twenty-one` and `two hundred`, as
+   one claim with any attached unit. Do not double-count magnitude words.
+   Missing or mismatched citations are untraceable, just as for digits.
 
 **4. Retry.** If any number is untraceable, retry once. The retry prompt lists
 the violations (paths and written values, no other new data).
@@ -656,6 +698,21 @@ Q&A follows A because it reuses the validator and fallback.
   unregistered labels (one of them a share count, so a blanket `money` kind
   would be wrong).
 
+### A-2026-12-21-5 — A2 numeric claims in prose (approved by the owner 2026-12-21)
+
+- **§3.2:** new point 3a (direction words within three words or up to a
+  clause boundary; no rounding a nonzero field to zero, and at least two
+  significant digits unless exact; either adjacent value at an exact
+  midpoint; identifier exemptions; percent, basis-point and multiple unit
+  forms; number words above one and multiplicative words need citations).
+  Points 2 and 3 refer to it; the ticker exemption is limited to known
+  ticker symbols.
+- **Why:** a correct magnitude can hide a reversed direction or a material
+  rounding error. Common financial labels are not claims, but alternate
+  units and spelled-out quantities can carry claims a digit-only scan misses.
+- The A2 test plan (128 sentences) is recorded with the proposal in
+  `docs/v06-progress.md`.
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
@@ -664,3 +721,4 @@ Q&A follows A because it reuses the validator and fallback.
 - 2026-12-21 A-2026-12-21-2 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-3 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-4 approved by the owner (§10).
+- 2026-12-21 A-2026-12-21-5 approved by the owner (§10).

@@ -260,6 +260,72 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 
 ## Amendments
 
+### A-2026-12-21-5 — A2 numeric claims in prose (APPROVED by the owner 2026-12-21)
+
+**Approval:** approved by the owner on 2026-12-21, as proposed below.
+Applied to `docs/v06-contract.md` §3.2 (new point 3a; pointers in points 2
+and 3), §10 and §11.
+
+
+**What:** Amend §3.2 extraction and matching for reports and Q&A. Keep the
+immediate `[f:path]` rule, A1 kinds and scales, and the range rule.
+
+1. **Direction.** Look up to three words before or after the claim, case
+   insensitive, ignoring its citation and unit. Stop at another numeric claim,
+   a clause boundary (comma, semicolon, colon, sentence punctuation, newline,
+   `and`, `but`, `or`), or the end of the text. Tokenize numbers first so
+   decimal points and grouping commas are not boundaries. Decline words:
+   `fell`, `declined`, `decreased`, `dropped`, `down`, `lost`, `loss`,
+   `negative`, `deficit`. Increase words: `rose`, `grew`, `increased`, `up`,
+   `gained`. Only a nearby decline allows an unsigned magnitude to match a
+   negative field. Never reverse an explicit sign. Reject an increase with a
+   negative field, a decline with a positive field, or conflicting cues.
+2. **Precision.** Compare in written units after sign and scale conversion.
+   A nonzero field cannot match written zero. Unless exact, require at least
+   two significant digits: ignore leading zeros and separators, count written
+   decimal trailing zeros, and do not infer precision from a suffix or from
+   trailing zeros on an integer without a decimal point.
+3. **Midpoints.** Accept either adjacent rounded value at an exact tie:
+   absolute decimal error at most half a unit in the last written place,
+   subject to rule 2. No additional epsilon.
+4. **Exemptions.** Exclude only the matched identifier or label: `10-K`,
+   `10-Q`, `8-K`, `Form 4`, `Q1`–`Q4`, `FY`/`CY` plus a four-digit year
+   (space optional), `S&P 500`, `top N` (positive integer rank cutoff),
+   and known ticker symbols containing digits. Do not exempt arbitrary
+   alphanumeric strings, surrounding figures or unprefixed years. Bare years
+   retain §3.2's cited-period/as-of rule.
+5. **Units.** `percent` and `per cent` mean `%`; `basis points` and `bps`
+   mean 0.01 percentage points per unit. Apply §3.2's percentage conversion
+   once, then express in the written unit before rounding. `times`, `×` and
+   `x` are equivalent multiple markers. Reject incompatible kinds or units.
+6. **Number words.** Treat `doubled`, `tripled`, `halved`, `half` as exact
+   factors 2, 3, 0.5, 0.5 respectively, requiring a cited ratio or multiple
+   representing that factor, not an ending amount. Parse English cardinals
+   above one, including compounds such as `twenty-one` and `two hundred`,
+   as one claim with any attached unit. Do not double-count magnitude words.
+   Missing or mismatched citations are untraceable, just as for digits.
+
+**Why:** A correct magnitude can conceal a reversed direction or a material
+rounding error. Common financial labels are not claims, but alternate units
+and spelled-out quantities can carry claims that a digit-only scan misses.
+
+**Impact:** A2 test plan: retain the 72 baseline synthetic sentences and add
+56 distinct cases (128 total). Assert extracted, traced and untraceable claims
+per sentence. Examples below use synthetic field paths; exempt spans count
+as no claim. Exercise every listed cue and form, including boundary controls.
+
+| Added cases | Should pass | Should fail |
+|---|---|---|
+| Direction (12); `neg` = −5 points, `pos` = +5 points | `Sales fell by 5% [f:neg].` | `Sales rose 5% [f:neg].` / `Sales fell 5% [f:pos].` / `Sales fell last year; margin was 5% [f:neg].` |
+| Precision (8); USD fields named by value | `Cost was $2 [f:two].` / `Cost was $2.0 [f:two_point_04].` | `Cost was $2 [f:two_point_04].` / `Cost was $0 [f:one_cent].` |
+| Midpoints (4); `pe` = 1.25 | `P/E was 1.2x [f:pe].` / `P/E was 1.3x [f:pe].` | `P/E was 1.4x [f:pe].` |
+| Exemptions (12); `ABC2` is a fixture ticker | `ABC2 filed Form 4, an 8-K, a 10-Q and a 10-K.` / `The top 10 tracked the S&P 500 in Q1–Q4 of FY2025 and CY 2026.` | `The top 10 held 35%.` / `ABC2 reported $42 in Q1.` |
+| Units (10); `rate` = 0.0025 fraction, `pe` = 1.25 | `The rate was 25 bps [f:rate].` / `P/E was 1.25 times [f:pe].` | `The rate was 25 per cent [f:rate].` / `P/E was 1.25 basis points [f:pe].` |
+| Words (10); `factor` = 2, `n` = 21 | `Sales doubled [f:factor].` / `There were twenty-one [f:n] sites.` | `Sales tripled [f:factor].` / `Sales halved.` / `Half remained.` / `There were three sites.` |
+
+No change to stored values, dashboard formatting or phase order. No A2
+implementation until owner approval.
+
 ### A-2026-12-21-4 — unknown statement labels are skipped (APPROVED by the owner 2026-12-21)
 
 **Owner decision, 2026-12-21:** unknown statement line-item labels are
