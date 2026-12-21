@@ -105,15 +105,18 @@ def test_install_script_check_mode(tmp_path):
     assert live.read_text() == skill_text()          # --check never writes
 
 
+@pytest.mark.owner_env
 def test_live_skill_matches_repo():
-    """Optional: compare the installed skill with the repo copy.
+    """Compare the installed skill with the repo copy (owner environment).
 
     The conftest guard forbids this process from opening anything under
     ~/.hermes (it holds credentials), so the comparison runs as the install
-    script's read-only `--check` in a subprocess. Skips when not installed."""
+    script's read-only `--check` in a subprocess. FAILS when not installed
+    (a missing dependency is never a skip); sandboxed gate runs deselect it
+    (owner_env) and list it as an owner check instead."""
     import subprocess
     env = {k: v for k, v in os.environ.items() if k != "HERMES_SKILL_PATH"}
     res = subprocess.run(["bash", str(INSTALL), "--check"], env=env, capture_output=True, text=True)
     if res.returncode == 3:
-        pytest.skip("live Hermes skill not installed")
+        pytest.fail("live Hermes skill not installed (run scripts/install-hermes-skill.sh)", pytrace=False)
     assert res.returncode == 0, res.stdout + res.stderr + " (run scripts/install-hermes-skill.sh)"
