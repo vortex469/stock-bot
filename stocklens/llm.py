@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import ssl
 from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -100,7 +101,11 @@ def resolve_key(cfg: dict) -> str | None:
 
 def _post(endpoint, payload, timeout_s, key):
     # A direct connection neither consults proxy variables nor follows Location.
-    connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=timeout_s)
+    if endpoint.scheme == 'https':
+        connection = http.client.HTTPSConnection(endpoint.hostname, endpoint.port,
+                                                 timeout=timeout_s, context=ssl.create_default_context())
+    else:
+        connection = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=timeout_s)
     connection.set_debuglevel(0)  # Never inherit wire dumps from the process.
     headers = {'Content-Type': 'application/json'}
     if key:
@@ -135,7 +140,7 @@ def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
         _install_redaction(cfg)
         _check(cfg['base_url'], key)
         endpoint = urlsplit(cfg['base_url'])
-        if (endpoint.scheme != 'http' or not endpoint.hostname or endpoint.username is not None
+        if (endpoint.scheme not in ('http', 'https') or not endpoint.hostname or endpoint.username is not None
                 or endpoint.query or endpoint.fragment or not re.fullmatch(r'[\w.:-]+', endpoint.hostname)):
             raise ValueError
         _check(endpoint.hostname, key)
@@ -162,7 +167,7 @@ def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
     except Exception as exc:
         # Never propagate provider text, URLs, request objects or exception chains.
         kind = type(exc).__name__ if type(exc).__module__ in (
-            'builtins', 'http.client', 'json.decoder', 'socket') else 'LLMError'
+            'builtins', 'http.client', 'json.decoder', 'socket', 'ssl') else 'LLMError'
     finally:
         _active_key.reset(token)
     diagnostic = f'{kind} {host}'.rstrip()

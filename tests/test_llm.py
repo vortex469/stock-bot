@@ -3,6 +3,8 @@ import http.client
 import io
 import json
 import logging
+import ssl
+import subprocess
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
@@ -42,8 +44,20 @@ def test_chat_boundary(cfg, monkeypatch):
     assert SENTINEL not in repr(cfg)
 
 
+@pytest.fixture(scope='module')
+def test_identity(tmp_path_factory):
+    # Ephemeral loopback fixture only; nothing installed into a trust store.
+    root = tmp_path_factory.mktemp('loopback')
+    cert, key = root / 'fixture.crt', root / 'fixture.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                    '-days', '1', '-subj', '/CN=localhost', '-addext',
+                    'subjectAltName=DNS:localhost', '-keyout', key, '-out', cert],
+                   check=True, capture_output=True)
+    return cert, key
+
+
 @pytest.fixture
-def server(cfg):
+def server(cfg, request, monkeypatch):
     finished = Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -76,6 +90,13 @@ def server(cfg):
         http.location = None
         http.body = json.dumps(GOOD).encode()
         cfg['base_url'] = f'http://127.0.0.1:{http.server_port}/v1'
+        if getattr(request, 'param', 'http') == 'https':
+            cert, key = request.getfixturevalue('test_identity')
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert, key)
+            http.socket = context.wrap_socket(http.socket, server_side=True)
+            monkeypatch.setenv('SSL_CERT_FILE', str(cert))
+            cfg['base_url'] = f'https://localhost:{http.server_port}/v1'
         thread = Thread(target=http.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         try:
@@ -123,6 +144,22 @@ def no_leaks(caplog, capsys):
         assert forbidden not in captured
 
 
+@pytest.mark.parametrize('server', ['https'], indirect=True)
+def test_verified_https(cfg, server, monkeypatch):
+    monkeypatch.setenv('https_proxy', 'http://127.0.0.1:1')
+    assert analyst.chat('question', {})['reply'] == 'answer'
+    assert server.calls[0][-1]
+    with monkeypatch.context() as m:
+        m.delenv('SSL_CERT_FILE')
+        with pytest.raises(analyst.AnalystError, match='SSLCertVerificationError'):
+            analyst.chat('question', {})
+    cfg['base_url'] = cfg['base_url'].replace('localhost', '127.0.0.1')
+    with pytest.raises(analyst.AnalystError, match='SSLCertVerificationError'):
+        analyst.chat('question', {})
+    assert len(server.calls) == 1
+
+
+@pytest.mark.parametrize('server', ['http', 'https'], indirect=True)
 @pytest.mark.parametrize('status', [301, 302, 303, 307, 308, 400, 401, 403, 429, 500])
 def test_http_refusal(server, cfg, status):
     server.status = status
@@ -131,7 +168,8 @@ def test_http_refusal(server, cfg, status):
         server.location = cfg['base_url'] + '/redirected'
     with pytest.raises(analyst.AnalystError) as caught:
         analyst.chat('question', {})
-    assert str(caught.value) == f'HTTPError {status} 127.0.0.1'
+    host = 'localhost' if cfg['base_url'].startswith('https:') else '127.0.0.1'
+    assert str(caught.value) == f'HTTPError {status} {host}'
     assert len(server.calls) == 1
 
 
