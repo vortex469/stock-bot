@@ -44,35 +44,63 @@ _LOG_FIELDS = frozenset(vars(logging.LogRecord('', 0, '', 0, '', (), None)))
 class _Redact(logging.Filter):
     source = None
 
-    def filter(self, record):
+    def key(self):
         key = _active_key.get()
         if not key and self.source:
             key = resolve_key(self.source)
+        return key
 
-        def clean(text):
-            text = _BEARER.sub('[REDACTED]', text)
-            return text.replace(key, '[REDACTED]') if key else text
+    @staticmethod
+    def clean(text, key):
+        text = _BEARER.sub('[REDACTED]', text)
+        return text.replace(key, '[REDACTED]') if key else text
 
+    def filter(self, record):
+        key = self.key()
         message = record.getMessage()
-        safe = clean(message)
+        safe = self.clean(message, key)
         if safe != message:
             record.msg, record.args = safe, ()
         if record.exc_info:
             trace = logging.Formatter().formatException(record.exc_info)
-            if clean(trace) != trace:
-                record.exc_info, record.exc_text = None, clean(trace)
-        if record.stack_info:
-            record.stack_info = clean(record.stack_info)
-        for field in vars(record).keys() - _LOG_FIELDS:
-            value = str(vars(record)[field])
-            if clean(value) != value:
-                vars(record)[field] = clean(value)
+            safe_trace = self.clean(trace, key)
+            if safe_trace != trace:
+                record.exc_info, record.exc_text = None, safe_trace
+        for field, value in vars(record).items():
+            if isinstance(value, str):
+                vars(record)[field] = self.clean(value, key)
+            elif field not in _LOG_FIELDS:
+                text = str(value)
+                safe = self.clean(text, key)
+                if safe != text:
+                    vars(record)[field] = safe
         return True
 
 
 _log = logging.getLogger(__name__)
 _redact = _Redact()
 _log.addFilter(_redact)
+
+
+def _install_handler_hooks():
+    # Logger.makeRecord attaches extra *after* the record factory. Hook the
+    # shared handler methods once, including instances created in the future.
+    base_filter = logging.Handler.filter
+    base_format = logging.Handler.format
+
+    def filtered(handler, record):
+        try:
+            _redact.filter(record)
+        except Exception:
+            return False  # Don't emit an unsanitizable structured record.
+        return base_filter(handler, record)
+
+    def formatted(handler, record):
+        text = base_format(handler, record)
+        return _redact.clean(text, _redact.key())
+
+    logging.Handler.filter = filtered
+    logging.Handler.format = formatted
 
 
 def install_redaction(cfg):
@@ -82,8 +110,11 @@ def install_redaction(cfg):
     and handlers added at any time, including non-propagating ones. It keeps
     references to the key's source, never the value.
     """
-    global _base_factory
+    global _base_factory, _handlers_installed
     _redact.source = {name: cfg.get(name) for name in ('api_key_env', 'api_key_file')}
+    if not _handlers_installed:
+        _install_handler_hooks()
+        _handlers_installed = True
     if _base_factory is None:
         _base_factory = logging.getLogRecordFactory()
 
@@ -102,6 +133,7 @@ def install_redaction(cfg):
 
 
 _base_factory = None
+_handlers_installed = False
 
 
 def _check(text: str, key: str | None, *, request=False) -> None:

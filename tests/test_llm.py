@@ -7,7 +7,7 @@ import ssl
 import subprocess
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Thread
+from threading import Event, Thread, current_thread
 
 import pytest
 
@@ -334,6 +334,51 @@ def test_redaction_bad_format(cfg, fresh_factory, monkeypatch, capsys):
     logger.warning('%d %s', SENTINEL)  # must not raise at the call site
     out = stream.getvalue() + capsys.readouterr().err
     assert SENTINEL not in out and 'withheld' in out
+
+
+@pytest.mark.parametrize('detail,broken', [
+    (SENTINEL, False), ('Authorization: Bearer other-placeholder', False), (SENTINEL, True),
+])
+def test_handler_extra_redaction(cfg, fresh_factory, monkeypatch, capsys, detail, broken):
+    from stocklens.web.app import create_app
+
+    create_app()
+    logger, stream = _isolated_logger('unrelated.structured', monkeypatch)
+    handler = logger.handlers[0]
+    handler.setFormatter(logging.Formatter('%(message)s | %(detail)s | %(threadName)s'))
+    seen = []
+    original = handler.emit
+
+    def emit(record):
+        seen.append((record.detail, record.threadName))
+        original(record)
+
+    monkeypatch.setattr(handler, 'emit', emit)
+    monkeypatch.setattr(current_thread(), 'name', SENTINEL)
+    if broken:
+        logger.warning('%d %s', SENTINEL, extra={'detail': detail})
+    else:
+        logger.warning('note', extra={'detail': detail})
+    output = stream.getvalue() + capsys.readouterr().err
+    assert 'withheld' in output if broken else 'note' in output
+    assert output.count('[REDACTED]') == 2
+    assert len(seen) == 1
+    for forbidden in (SENTINEL, 'other-placeholder'):
+        assert forbidden not in output + repr(seen)
+
+
+def test_handler_redacts_formatter_output(cfg, fresh_factory, monkeypatch):
+    from stocklens import llm
+
+    logger, stream = _isolated_logger('unrelated.formatter', monkeypatch)
+    logger.handlers[0].setFormatter(logging.Formatter(
+        '%(message)s | %(detail)s | Authorization: Bearer other-placeholder'))
+    llm.install_redaction(cfg)
+    llm.install_redaction(cfg)
+    logger.warning('note', extra={'detail': 'USD'})
+    output = stream.getvalue()
+    assert 'note | USD' in output and '[REDACTED]' in output
+    assert 'other-placeholder' not in output
 
 
 def test_host_normalisation(cfg):
