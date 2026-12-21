@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from stocklens import (alerts, analysis, charts, company, config, data,
-                       monitor, options_intel, scenarios, screener, sec, ta,
+                       llm, monitor, options_intel, scenarios, screener, sec, ta,
                        valuation, __version__)
 from stocklens.portfolio import HELD_EPS, PortfolioDB
 from stocklens.web import analyst, auth
@@ -1204,6 +1204,12 @@ def create_app() -> FastAPI:
             context = {"symbol": symbol}
         try:
             result = analyst.chat(message, context)
+        except llm.RequestContainsKey:
+            return _err("Request not sent: it contains the configured API key.")
+        except llm.UnsupportedScheme:
+            return _err("Unsupported AI endpoint scheme: only HTTP and HTTPS are allowed.", status=503)
+        except llm.ReplyTooLarge:
+            return _err("The AI reply exceeds the 2 MiB limit.", status=503)
         except analyst.AnalystError:
             # The transport logs safe metadata only. Never log the exception here.
             return _err("AI analyst unavailable — check the Strata endpoint "

@@ -16,6 +16,14 @@ class LLMError(RuntimeError):
     """Safe diagnostic for the caller."""
 
 
+class RequestContainsKey(LLMError):
+    """Request blocked before transmission."""
+
+
+class UnsupportedScheme(LLMError):
+    """Only HTTP and HTTPS are supported."""
+
+
 class ReplyTooLarge(LLMError):
     """The response exceeded the wire limit before JSON decoding."""
 
@@ -82,8 +90,10 @@ def _install_redaction(cfg):
         logging.lastResort.addFilter(_redact)
 
 
-def _check(text: str, key: str | None) -> None:
+def _check(text: str, key: str | None, *, request=False) -> None:
     if key and key in text:
+        if request:
+            raise RequestContainsKey
         raise ValueError
 
 
@@ -151,19 +161,21 @@ def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
         _install_redaction(cfg)
         _check(cfg['base_url'], key)
         endpoint = urlsplit(cfg['base_url'])
-        if (endpoint.scheme not in ('http', 'https') or not endpoint.hostname or endpoint.username is not None
+        if endpoint.scheme not in ('http', 'https'):
+            raise UnsupportedScheme
+        if (not endpoint.hostname or endpoint.username is not None
                 or endpoint.query or endpoint.fragment or not re.fullmatch(r'[\w.:-]+', endpoint.hostname)):
             raise ValueError
         _check(endpoint.hostname, key)
         host = endpoint.hostname
         payload = dict(model=cfg['model'], messages=messages, temperature=0.2,
                        max_tokens=1500, stream=False)
-        _check(cfg['model'], key)
+        _check(cfg['model'], key, request=True)
         for message in messages:
-            _check(message['content'], key)
+            _check(message['content'], key, request=True)
             if _AUTH_HEADER.search(message['content']):
                 raise ValueError
-        _check(json.dumps(payload), key)
+        _check(json.dumps(payload), key, request=True)
         body = (transport(payload, timeout_s) if transport is not None
                 else _post(endpoint, payload, timeout_s, key))
         reply = body['choices'][0]['message']['content']
@@ -173,8 +185,8 @@ def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
         _check(reply, key)
         _check(model, key)
         return {'reply': reply.strip(), 'model': model}
-    except ReplyTooLarge:
-        error = ReplyTooLarge
+    except (RequestContainsKey, UnsupportedScheme, ReplyTooLarge) as exc:
+        error = type(exc)
         kind = error.__name__
     except _HTTPStatus as exc:
         kind = f'HTTPError {exc.args[0]:d}'

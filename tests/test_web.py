@@ -396,6 +396,32 @@ def test_ai_bearer_bonds(client, monkeypatch):
     assert fake.requests[0][0]['messages'][1]['content'].endswith(question)
 
 
+@pytest.mark.parametrize('case,detail', [
+    ('key', 'contains the configured API key'),
+    ('scheme', 'only HTTP and HTTPS'),
+    ('size', 'exceeds the 2 MiB limit'),
+])
+def test_ai_safe_error_messages(client, monkeypatch, case, detail):
+    _set_password(client)
+    sentinel = 'web-placeholder-only'
+    monkeypatch.setenv('TEST_CHAT_INPUT', sentinel)
+    scheme = 'ftp' if case == 'scheme' else 'http'
+    monkeypatch.setattr(analyst, 'strata_config', lambda: {
+        'api_key_env': 'TEST_CHAT_INPUT', 'base_url': f'{scheme}://127.0.0.1:1/v1', 'model': 'fixture'})
+    monkeypatch.setattr(analyst, 'build_context', lambda symbol: {})
+
+    def post(*args):
+        assert case == 'size'
+        raise analyst.llm.ReplyTooLarge
+
+    monkeypatch.setattr(analyst.llm, '_post', post)
+    message = sentinel if case == 'key' else 'question'
+    response = client.post('/api/ai/chat', json={'message': message})
+    assert response.status_code in (400, 503)
+    assert detail in response.json()['detail']
+    assert sentinel not in response.text and '127.0.0.1' not in response.text
+
+
 def test_strata_key_resolution(tmp_path, monkeypatch):
     """Key resolution: env var wins; .env fallback parses; never logged."""
     monkeypatch.setattr(config, "DASHBOARD_CONFIG_FILE", tmp_path / "dash.json")

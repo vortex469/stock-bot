@@ -39,6 +39,38 @@ wire debug suppression. No live model or owner ledger used.
 gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
 ```
 
+## F1 review fixes — 2026-12-21 (A-2026-12-21-1)
+
+Based on local approval commit `b7021f6`; the remote host did not resolve
+during the fast-forward-only pull. Awaiting owner re-review.
+
+1. The authenticated chat route accepts “What are bearer bonds?”; the
+   transport still blocks the resolved key and injected authorization headers.
+2. Redaction covers root and application handlers, including unrelated and
+   non-propagating loggers. Tests check both during and after a call.
+3. HTTP remains the default. Explicit HTTPS verifies certificates and hostnames.
+   Loopback tests cover trusted, untrusted and wrong-host certificates and
+   all five redirect codes on both schemes. Proxy variables are ignored by
+   design: S5 permits connections only to the configured endpoint.
+4. Both adapters accept exactly 2 MiB and reject one byte more before JSON parsing.
+5. The dashboard API distinguishes key-bearing requests, unsupported schemes
+   and oversized replies without exposing credentials or endpoint details.
+
+Focused tests: 59 passed. Offline: 1208 passed. Network: 47 passed.
+`scripts/run-gates.sh`:
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
 ## Amendments
 
 ### A-2026-12-21-1 — F1 review (APPROVED by the owner 2026-12-21)
