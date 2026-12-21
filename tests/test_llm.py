@@ -285,6 +285,57 @@ def test_isolated_log_handler(cfg, monkeypatch):
     assert stream.getvalue() == 'value=[REDACTED]\n'
 
 
+@pytest.fixture
+def fresh_factory(monkeypatch):
+    # Start from a process where redaction has never been installed.
+    from stocklens import llm
+    original = logging.getLogRecordFactory()
+    monkeypatch.setattr(llm, '_base_factory', None)
+    monkeypatch.setattr(llm._redact, 'source', None)
+    logging.setLogRecordFactory(logging.LogRecord)
+    yield
+    logging.setLogRecordFactory(original)
+
+
+def _isolated_logger(name, monkeypatch):
+    stream = io.StringIO()
+    logger = logging.getLogger(name)
+    monkeypatch.setattr(logger, 'propagate', False)
+    monkeypatch.setattr(logger, 'handlers', [logging.StreamHandler(stream)])
+    return logger, stream
+
+
+def test_redaction_before_first_call(cfg, fresh_factory, monkeypatch):
+    # S3: the app installs redaction at startup, before any AI call is made.
+    from stocklens.web.app import create_app
+    create_app()
+    logger, stream = _isolated_logger('unrelated.startup', monkeypatch)
+    logger.warning('config key=%s', SENTINEL)
+    logger.warning('Authorization: Bearer other-placeholder')
+    assert stream.getvalue() == 'config key=[REDACTED]\nAuthorization: [REDACTED]\n'
+
+
+def test_redaction_handler_added_later(cfg, fresh_factory, monkeypatch):
+    analyst.chat('question', {}, transport=FakeTransport(GOOD))
+    # Logger and handler both created after the last call.
+    logger, stream = _isolated_logger('unrelated.later.component', monkeypatch)
+    try:
+        raise OSError(SENTINEL)
+    except OSError:
+        logger.exception('extra %s', SENTINEL, extra={'detail': SENTINEL})
+    assert SENTINEL not in stream.getvalue()
+    assert 'extra [REDACTED]' in stream.getvalue()
+
+
+def test_redaction_bad_format(cfg, fresh_factory, monkeypatch, capsys):
+    from stocklens import llm
+    llm.install_redaction(cfg)
+    logger, stream = _isolated_logger('unrelated.bad.format', monkeypatch)
+    logger.warning('%d %s', SENTINEL)  # must not raise at the call site
+    out = stream.getvalue() + capsys.readouterr().err
+    assert SENTINEL not in out and 'withheld' in out
+
+
 def test_host_normalisation(cfg):
     cfg['base_url'] = 'http://' + SENTINEL.upper() + '/v1'
     with pytest.raises(analyst.AnalystError) as caught:

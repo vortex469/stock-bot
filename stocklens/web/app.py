@@ -307,6 +307,7 @@ def _project_income(db: PortfolioDB, positions: dict, prices: dict) -> dict:
 def create_app() -> FastAPI:
     app = FastAPI(title="StockLens Mission Control", version=__version__,
                   docs_url=None, redoc_url=None, openapi_url=None)
+    llm.install_redaction(analyst.strata_config())  # S3: before any record is logged
     app.add_middleware(_ProviderGuard)
     app.state.sessions = auth.SessionStore()
     app.state.throttle = auth.LoginThrottle()

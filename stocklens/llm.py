@@ -75,19 +75,33 @@ _redact = _Redact()
 _log.addFilter(_redact)
 
 
-def _install_redaction(cfg):
-    # Logger filters don't run for propagated records. Cover each output handler,
-    # including non-propagating server loggers. Retain references, never values.
+def install_redaction(cfg):
+    """Redact the key and bearer tokens in every log record, process-wide.
+
+    A record factory runs when any logger creates a record, so it covers loggers
+    and handlers added at any time, including non-propagating ones. It keeps
+    references to the key's source, never the value.
+    """
+    global _base_factory
     _redact.source = {name: cfg.get(name) for name in ('api_key_env', 'api_key_file')}
-    root = logging.getLogger()
-    # getChildren() misses dotted names with placeholder parents.
-    for logger in (root, *root.manager.loggerDict.copy().values()):
-        if not isinstance(logger, logging.Logger):
-            continue
-        for handler in logger.handlers:
-            handler.addFilter(_redact)
-    if logging.lastResort:
-        logging.lastResort.addFilter(_redact)
+    if _base_factory is None:
+        _base_factory = logging.getLogRecordFactory()
+
+        def factory(*args, **kwargs):
+            record = _base_factory(*args, **kwargs)
+            try:
+                _redact.filter(record)
+            except Exception:
+                # Never raise at a logging call site, and never hand unformatted
+                # args to Handler.handleError, which prints them.
+                record.msg, record.args = '[log record withheld: unformattable]', ()
+                record.exc_info = record.exc_text = record.stack_info = None
+            return record
+
+        logging.setLogRecordFactory(factory)
+
+
+_base_factory = None
 
 
 def _check(text: str, key: str | None, *, request=False) -> None:
@@ -158,7 +172,7 @@ def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
     try:
         key = resolve_key(cfg)
         _active_key.set(key)
-        _install_redaction(cfg)
+        install_redaction(cfg)
         _check(cfg['base_url'], key)
         endpoint = urlsplit(cfg['base_url'])
         if endpoint.scheme not in ('http', 'https'):
