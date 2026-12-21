@@ -155,6 +155,13 @@ network suite, `verify --offline`, the integration smoke, live acceptance
 (read-only ledger copy) and fixture acceptance + D4. Any skipped test fails
 its gate. Exit 0 only when every gate passes.
 
+Inside the Hermes `stocklens` sandbox the profile sets
+`STOCKLENS_GATES_SANDBOX=1`: owner-environment checks (gate 5 on the owner's
+ledger, and `owner_env` tests such as the installed-skill check) are listed
+as `OWNER` instead of run, any other skip still fails, and the summary says
+`PASS IN SANDBOX MODE — owner checks pending`. The owner runs the full gates
+outside the sandbox. Sandbox mode refuses to run where `~/.hermes` is visible.
+
 Another data folder: set `STOCKLENS_DATA_DIR` (and optionally
 `STOCKLENS_CHART_DIR`, `STOCKLENS_REPORT_DIR`, `STOCKLENS_CREDENTIALS`,
 `STOCKLENS_DASHBOARD_CONFIG`) before starting; every data file follows it.

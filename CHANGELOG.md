@@ -3,6 +3,21 @@
 All notable changes to StockLens. Versions before 0.5.0 are recorded in
 their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 
+## [0.8.5] — 2026-12-21
+
+### Added
+- **Sandbox mode for `scripts/run-gates.sh`** (`STOCKLENS_GATES_SANDBOX=1`,
+  set by the Hermes `stocklens` build profile). Inside the bubblewrap sandbox
+  the owner's ledger and `~/.hermes` are hidden, so gate 5 and the
+  installed-skill check cannot run there: they are listed as `OWNER` checks,
+  never reported as passed. Any other skipped test still fails gate 1. The
+  mode refuses to run where `~/.hermes` is visible.
+- `owner_env` test marker for checks of the owner's own environment.
+
+### Changed
+- The installed-skill check (`test_live_skill_matches_repo`) now **fails**
+  when the skill is not installed, instead of skipping.
+
 ## [0.8.4] — 2026-12-21
 
 ### Added

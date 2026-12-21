@@ -21,6 +21,14 @@
 # Every gate runs even after an earlier one fails, so one run shows the
 # whole picture. Exit 0 only if every gate passed; 2 if a dependency is
 # missing (no gate is run then).
+#
+# Sandbox mode (STOCKLENS_GATES_SANDBOX=1, set by the Hermes "stocklens"
+# profile): the owner-environment checks cannot run inside the sandbox, which
+# hides the owner's ledger and ~/.hermes. Gate 1 then deselects owner_env tests
+# (any OTHER skip still fails), and gate 5 is not run. Both are listed as
+# "OWNER" in the summary, and the owner runs them outside the sandbox
+# (`scripts/run-gates.sh` with no flag). Sandbox mode refuses to run where
+# ~/.hermes is visible, so it cannot stand in for a full run on the host.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,6 +43,7 @@ CHROMIUM_LIBS="${STOCKLENS_CHROMIUM_LIBS:-$DEFAULT_CHROMIUM_LIBS}"
 export LD_LIBRARY_PATH="$CHROMIUM_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export STOCKLENS_TEST_GUARD=1          # the isolation guard is never off in a gate run
 unset INTEL_SCREENS_PORT               # D4 picks its own free port
+SANDBOX="${STOCKLENS_GATES_SANDBOX:-0}"
 
 die() { echo "MISSING DEPENDENCY: $*" >&2; echo "gates: NOT RUN" >&2; exit 2; }
 
@@ -51,15 +60,25 @@ with sync_playwright() as p:
 EOF
 )" || die "Chromium does not launch with LD_LIBRARY_PATH=$CHROMIUM_LIBS:
 $(printf '%s\n' "$CHROME_ERR" | tail -15)"
+if [[ "$SANDBOX" == 1 ]]; then
+    OWNER_HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
+    [[ -e "$OWNER_HOME/.hermes" ]] && die "STOCKLENS_GATES_SANDBOX=1 but $OWNER_HOME/.hermes is visible: sandbox mode runs only inside the Hermes sandbox; run the full gates without it"
+    echo "preflight: SANDBOX MODE — owner checks (gate 5, owner_env tests) are listed, not run"
+fi
 echo "preflight: node $NODE_V ($STOCKLENS_NODE); Chromium launches (libs $CHROMIUM_LIBS)"
 
 # -- gates ------------------------------------------------------------------- #
 declare -a RESULTS=()
 FAILED=0
 
+declare -a OWNER=()
 record() {  # record NAME STATUS
     RESULTS+=("$(printf '%-34s %s' "$1" "$2")")
     [[ "$2" == PASS ]] || FAILED=1
+}
+owner() {  # owner NAME WHAT: not run here; the owner runs it outside the sandbox
+    RESULTS+=("$(printf '%-34s %s' "$1" "OWNER (not run in the sandbox: $2)")")
+    OWNER+=("$1")
 }
 
 pytest_gate() {  # pytest_gate NAME pytest-args...
@@ -83,14 +102,27 @@ cmd_gate() {  # cmd_gate NAME command...
     if "$@"; then record "$name" PASS; else record "$name" "FAIL (exit $?)"; fi
 }
 
-pytest_gate "1 offline suite"                tests/
+if [[ "$SANDBOX" == 1 ]]; then
+    pytest_gate "1 offline suite (sandbox)"  tests/ -m "not network and not owner_env"
+    owner       "1b owner_env tests"         "installed Hermes skill"
+else
+    pytest_gate "1 offline suite"            tests/
+fi
 pytest_gate "2 network suite"                tests/ -m network
 cmd_gate    "3 verify --offline"             "$PY" -m stocklens verify --offline
 cmd_gate    "4 integration smoke (live)"     "$PY" scripts/smoke/intel_smoke.py
-cmd_gate    "5 live acceptance (ro copy)"    "$PY" scripts/acceptance_v08_live.py
+if [[ "$SANDBOX" == 1 ]]; then
+    owner   "5 live acceptance (ro copy)"    "owner's ledger is hidden"
+else
+    cmd_gate "5 live acceptance (ro copy)"   "$PY" scripts/acceptance_v08_live.py
+fi
 cmd_gate    "6 fixture acceptance + D4"      "$PY" scripts/acceptance_v08_fixture.py --d4
 
 echo; echo "== summary"
 printf '%s\n' "${RESULTS[@]}"
 if (( FAILED )); then echo "gates: FAIL"; exit 1; fi
+if (( ${#OWNER[@]} )); then
+    echo "gates: PASS IN SANDBOX MODE — owner checks pending: ${OWNER[*]}"
+    exit 0
+fi
 echo "gates: ALL PASS"
