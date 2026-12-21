@@ -1,67 +1,115 @@
-# StockLens v0.6 — Company Structure from Primary Filings (DRAFT CONTRACT)
+# StockLens v0.6 "AI Analyst" (release 0.9.0) — DRAFT CONTRACT
 
-**Status: DRAFT 2026-12-21, written by Claude Code for owner review. Not frozen.**
+**Status: DRAFT rev 2, 2026-12-21, written by Claude Code for owner review. Not frozen.**
 Hermes (profile `stocklens`) does not start until the owner marks this contract
-FROZEN with a date. After freezing, the only way to change it is a dated amendment
-(A-YYYY-MM-DD-n) the owner approves (§9).
+FROZEN with a date. After that, changes happen only by a dated amendment
+(A-YYYY-MM-DD-n) that the owner approves (§10).
 
-Base: tag `v0.8.4`. Branch `v0.6-wip`, worktree `~/stock-analyst-v06`.
-Progress log: `docs/v06-progress.md`. Gates: `scripts/run-gates.sh` (§6.3).
+- **Base:** tag `v0.8.5`.
+- **Branch / worktree:** `v0.6-wip` in `~/stock-analyst-v06`.
+- **Release:** `0.9.0` "AI Analyst", tagged by the owner only (decision Q6).
+- **Progress log:** `docs/v06-progress.md`.
+- **Gates:** `scripts/run-gates.sh` (§7).
+
+Rev 2 adds the owner's full scope (requirements A–F) and the decisions of
+2026-12-21 (§0.2). Rev 1 covered requirement B only.
 
 ---
 
-## §0 Requirements (scope)
+## §0 Requirements
 
-v0.5 §8 deferred three `company_research` fields to v0.6 (amended 2026-12-19,
-requirement 7). v0.6 delivers them from SEC primary filings, so the company
-page stops showing "not yet available":
+### §0.1 Scope (owner directive, 2026-12-21)
 
-1. **R1 Revenue segments**: revenue by operating segment, by product/service
-   and by geography, for the latest fiscal year in the company's XBRL, plus
-   the prior year where the same filing reports it.
-2. **R2 Customer concentration**: disclosed major-customer percentages
-   (of revenue and of receivables) from the same XBRL.
-3. **R3 Competitive positioning**: where the company ranks among a stated
-   peer set on the existing compare metrics. It uses no new data provider.
+- **A — Analyst reports.** One report per symbol, written by the local LLM and
+  built ONLY from the company package. Every number in it cites a package
+  field. A validator rejects any number it cannot trace to the package: the
+  report is retried once, and if it fails again a data-only report is shown
+  instead. Acceptance: 0 untraceable numbers across AAPL, LUNR, SCHD and YMAX.
+- **B — Company structure from primary filings** (v0.5 requirement 7):
+  revenue segments, customer concentration and competitive positioning.
+  - Figures come from XBRL only.
+  - Narrative text may be **quoted**, with the filing link, for competition
+    and customer context. It is never parsed for numbers.
+  - "Not disclosed" when absent.
+- **C — Q&A** on a symbol (company package as context) or on the owner's
+  portfolio (v0.8 intelligence payload as context). Answers cite fields.
+  Requests for buy, sell or rebalance advice are refused (the P1 scan is
+  reused).
+- **D — Rubric review.**
+  - Document the weaknesses of `company-v1` (e.g. AAPL health 42, missing
+    interest coverage).
+  - `company-v2` sits behind a flag, with v1 and v2 scores side by side.
+  - v1 never changes silently.
+- **E — Report cache** keyed by model, prompt version and package date. An
+  Analyst dashboard page, a CLI, and a read-only Hermes skill section.
+- **F — Security.** The LLM endpoint is plain HTTP on the LAN with a bearer
+  key. Keys never appear in prompts, logs, errors, caches or reports.
 
-The payload keys `segments`, `customer_concentration` and
-`competitive_positioning` already exist (v0.5 §3.1). Their shape is defined
-here (§2). No key is renamed or removed.
+### §0.2 Owner decisions (2026-12-21)
 
-### Hard rules (release requirements; a violation blocks the tag)
+- **Q1 Peers:** owner-configured peer lists. Suggestions based on SEC SIC
+  codes are shown to the owner for approval. They are never used unapproved.
+- **Q2 Filings:** the 10-K is primary. The latest 10-Q is added where the same
+  items exist, and every figure is labelled by its period.
+- **Q3 Cache:** parsed filings are cached on disk by accession number, with a
+  size cap.
+- **Q4 Gate 7:** the live public-symbol acceptance for B is a release gate.
+- **Q5 Reviewer:** Claude Code's separate reviewer agent (reads contract + diff
+  + tests only).
+- **Q6 Version:** released as 0.9.0 "AI Analyst".
 
-- **P1 Descriptive only.** Facts with sources. No "moat", "strong" or "weak",
-  no outlook, no buy/sell language. The banned-phrase scan of v0.8 P1 applies
-  to every new string.
-- **P2 Missing is None, never 0 or guessed.** A figure that is not in the
-  filing's XBRL is `None` with a note. Free text (the 10-K narrative) is
-  **never** parsed for numbers.
-- **P3 Source on every figure.** Every section carries `source`: form, fiscal
-  period end, accession, filing date and the URL of the filing index. Each
-  figure carries its XBRL concept and its dimension member(s).
-- **P4 Deterministic.** The parser is a pure function of (instance XML, label
-  linkbase XML). Same filing in, same payload out. Ordering rules are fixed
-  (§3).
-- **P5 Public data only.** v0.6 reads no ledger and no owner data. Tests and
-  smoke runs use fixtures and public symbols. Never `data/portfolio.db`, never
-  `~/.config/stock-analyst`.
-- **P6 Budget and politeness.** SEC calls go through `sec._pace` (≥ 0.25 s
-  apart, declared User-Agent). Budget per symbol is in §1.1. A filing is
-  immutable, so its parsed result may be cached on disk (§1.1).
-- **P7 Read-only feature.** No writes to the ledger and no new owner actions.
-- **P8 Security.** No new unauthenticated route. Symbol validation as in v0.5.
-  The XML parser is hardened (no external entities, no DTD fetch, size
-  limit).
-- **P9 Preserve everything.** All existing offline and network tests stay
-  green. The v0.5 tests that pin these keys to `None` are **replaced** by the
-  v0.6 shape tests, recorded in the progress log, never deleted silently.
-- **P10 Independent review** after integration (contract + diff + tests only).
-  Every major and significant finding is fixed with a regression test.
-- **P11 Docs + skill:** `docs/`, `README.md`, Hermes `SKILL.md` (read-only
-  usage text) and `CHANGELOG.md` under an **Unreleased** heading. The owner
-  writes the version heading.
-- **P12 Release by the owner only.** The builder never merges, tags, pushes or
-  bumps `__version__`.
+### §0.3 Hard rules (a violation blocks the tag)
+
+- **P1 Descriptive only.** No buy / sell / trim / add / rebalance / target
+  price / timing language. This covers every generated or new string,
+  including LLM output.
+  - The v0.8 banned-phrase scan (`portfolio_intel` P1) is the single
+    implementation and is reused.
+  - Q&A refuses such requests *before* calling the LLM, and scans the
+    answer again afterwards.
+- **P2 Numbers are traceable or absent.**
+  - Engine figures are None + note when unavailable, never 0 or guessed.
+  - LLM text may contain only numbers the validator traces to a cited field
+    (§3.2).
+  - Narrative filing text is quoted verbatim or not at all. It is never
+    parsed for numbers.
+- **P3 Source on every figure.**
+  - Filing figures carry form, period, accession and the filing link.
+  - Every report and answer carries model, prompt version, package
+    `generated_at_utc` and validator result.
+- **P4 Deterministic engine.**
+  - Everything except LLM text is a pure function of its inputs.
+  - Prompts are versioned constants (`analyst-v1`, `qa-v1`).
+  - LLM calls use temperature 0.2 (the existing setting).
+  - The validator and the fallback are deterministic.
+- **P5 Data rules.**
+  - Tests use fixtures and a fake LLM transport.
+  - Live checks use public symbols, except portfolio Q&A.
+  - Portfolio Q&A and gate 5 read the owner's ledger only through the v0.8
+    read-only path, and only in owner-run checks (§7).
+  - The builder never opens `data/portfolio.db` or `~/.config/stock-analyst`.
+- **P6 Budgets.**
+  - SEC: ≤ 0.25 s pacing and a declared User-Agent. Per-symbol budgets in
+    §1.1.
+  - LLM: ≤ 2 calls per report (first try + 1 retry) and ≤ 2 per Q&A
+    answer. Timeout 180 s each.
+- **P7 Read-only feature.** No writes to the ledger.
+  - The only new writes are the filing cache, the report cache and the
+    owner's peer approvals (owner-only CLI, §5.2).
+- **P8 Security** (requirement F, §6).
+- **P9 Preserve everything.**
+  - All existing tests stay green.
+  - The v0.5 tests that pin B's keys to None are replaced by v0.6 shape
+    tests. Each replacement is recorded in the progress log.
+  - `company-v1` scores are byte-identical before and after (frozen
+    snapshot test).
+- **P10 Independent review** (Q5) after integration. Every major and
+  significant finding is fixed with a regression test.
+- **P11 Docs.** `docs/`, `README.md`, the Hermes `SKILL.md` read-only
+  section, and `CHANGELOG.md` under **Unreleased**. The owner writes the
+  0.9.0 heading.
+- **P12 Owner releases.** The builder never merges, tags, pushes or bumps
+  `__version__`.
 
 ---
 
@@ -69,266 +117,412 @@ here (§2). No key is renamed or removed.
 
 | Module | Responsibility |
 |---|---|
-| `stocklens/xbrl.py` (new) | **Pure.** Parse an XBRL instance plus label linkbase into facts with contexts, units and explicit dimensions. Hardened XML (`defusedxml` if already installed, else `xml.etree` with DTDs and entities refused), 25 MB input limit. No I/O. |
-| `stocklens/filing_structure.py` (new) | **Pure.** From parsed facts: `segments(...)`, `customer_concentration(...)` (§3). |
-| `stocklens/sec.py` (amend, additive) | `latest_annual_xbrl(symbol)`: find the newest 10-K (or 20-F/40-F) with XBRL, then fetch its filing index, instance and label linkbase. Paced and cached (§1.1). |
-| `stocklens/fundamentals.py` (amend) | `company_research` fills the three keys from the modules above; ETFs keep "not applicable". |
-| `stocklens/company.py` (amend, additive) | `positioning(symbol, peers)`: ranks from `compare_row` values (§3.3). No new provider. |
-| `stocklens/cli.py`, `web/app.py`, `web/static/app.js` | Display only (§5). |
+| `stocklens/llm.py` (new) | Transport only: OpenAI-compatible chat call to the configured LAN endpoint. Key resolved at call time (env name, then `.env` file name from config). Injectable `transport=` for tests. Redaction (§6). No prompt logic. |
+| `stocklens/citations.py` (new, pure) | `package_fields(pkg)` (flattened citable fields with kind and unit), number extraction, the validator (§3.2), the data-only fallback renderer. |
+| `stocklens/analyst.py` (new) | Report builder (requirement A): prompt `analyst-v1`, validate, retry once, fallback; report cache (requirement E). |
+| `stocklens/qa.py` (new) | Q&A (requirement C): intent refusal (P1), context selection (package or intelligence payload), prompt `qa-v1`, validate, retry once, fallback. |
+| `stocklens/xbrl.py` (new, pure) | Hardened XBRL instance + label linkbase parser. |
+| `stocklens/filing_structure.py` (new, pure) | Segments, customer concentration, 10-Q supplement, narrative quote selection. |
+| `stocklens/sec.py` (amend, additive) | Locate the 10-K and latest 10-Q with XBRL; fetch index, instance, labels and primary document; disk cache (§1.1). |
+| `stocklens/peers.py` (new) | Owner peer map, SIC-based suggestions, approvals; positioning ranks from `compare_row`. |
+| `stocklens/fundamental_score.py` (amend, additive) | `company-v2` behind a flag; v1 untouched. |
+| `stocklens/web/analyst.py` (amend) | Existing `/api/ai` chat moves onto `llm.py` (no behaviour change except redaction). |
+| CLI / routes / `web/static/app.js` | Surfaces (§5). |
 
-### §1.1 Data access rules and budget
+### §1.1 Budgets and caches
 
-- **Locating the filing:** `submissions/CIK##########.json` (already fetched by
-  `recent_filings`). Use the newest annual form among `10-K`, `10-K/A`,
-  `20-F` and `40-F` whose `isXBRL` flag is 1. An amendment is used only when
-  it carries full financial statements (instance has
-  `dei:AmendmentFlag = true` and revenue facts); otherwise use the original.
-- **Files:** `Archives/edgar/data/{cik}/{acc}/index.json`, then the extracted
-  instance (`*_htm.xml`, or the `.xml` instance for non-inline filings) and the
-  label linkbase (`*_lab.xml`).
-- **Budget:** ≤ 4 SEC calls per symbol cold (submissions, index, instance,
-  labels); 0 warm.
-- **Cache:** parsed results are kept on disk under
-  `DATA_DIR/sec_filings/{cik}/{accession}.json`. A filing never changes, so
-  there is no expiry; only the "which filing is newest" lookup expires
-  (24 h, in-process). The cache stores public data only.
-- **Timing target:** cold ≤ 15 s per symbol, warm ≤ 1 s, measured in the smoke
-  gate (a miss is recorded, never ignored).
+- **Filings (B)**
+  - Per symbol cold: submissions, 10-K index, instance, labels, primary
+    document (quotes), and for the 10-Q its index, instance and labels.
+    That is ≤ 8 SEC calls; 0 warm.
+  - Cache: `DATA_DIR/sec_filings/{cik}/{accession}/` (parsed JSON + the
+    quoted passages). No expiry, because filings are immutable. The total is
+    capped at 200 MB, oldest-accessed evicted first. "Which filing is
+    newest" expires after 24 h.
+  - Targets: cold ≤ 20 s per symbol, warm ≤ 1 s.
+- **Reports (A, E)**
+  - Cache: `DATA_DIR/analyst_reports/`.
+  - Key: `sha256(model | prompt_version | symbol | package generated date
+    (UTC day) | package content hash)`.
+  - Entries hold the final shown report and the validator result, never the
+    key or the raw request. Capped at 50 MB, oldest evicted.
+  - A refresh bypasses the cache; the CLI `--refresh` flag and the dashboard
+    button are both read-only actions.
+- **Q&A:** not cached.
 
-### §1.2 Payload / error model
+### §1.2 Error model
 
-Same as v0.5: each section has `errors` and `notes` lists. A provider failure
-is an error string. An absent disclosure is a note. Neither raises out of
-`company_research`.
+As v0.5/v0.8: sections carry `errors` and `notes`. An LLM failure (unreachable,
+timeout, empty reply, HTTP error) yields the data-only fallback with an error
+string that contains no key, URL credentials or response body.
 
 ---
 
-## §2 Payload shapes (`company_research`)
+## §2 Payload shapes
+
+### §2.1 Company research (B): `company_research` keys
 
 ```python
 "segments": {
-  "source": {"form": "10-K", "accession": "0000320193-26-000106",
-             "filed": "2026-10-31", "period_end": "2026-09-26",
-             "index_url": "https://www.sec.gov/Archives/edgar/data/320193/.../"},
+  "source": {"form": "10-K", "accession": "...", "filed": "YYYY-MM-DD",
+             "period_end": "YYYY-MM-DD", "index_url": "https://www.sec.gov/Archives/..."},
   "currency": "USD",
   "total": {"value": 0.0, "concept": "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"},
-  "views": {                      # any view may be None + note
-    "operating":  {"axis": "us-gaap:StatementBusinessSegmentsAxis",
-                   "periods": ["2026-09-26", "2025-09-27"],
-                   "rows": [{"member": "aapl:AmericasSegmentMember", "label": "Americas",
-                             "values": {"2026-09-26": 0.0, "2025-09-27": 0.0},
-                             "pct_of_total": {"2026-09-26": 0.0, "2025-09-27": 0.0}}],
-                   "sum_vs_total_pct": 100.0},   # reconciliation, §3.1
-    "product":    {...same, axis "srt:ProductOrServiceAxis"...},
-    "geographic": {...same, axis "srt:StatementGeographicalAxis"...},
-  },
+  "views": {"operating": {...} | None, "product": {...} | None, "geographic": {...} | None},
+      # view: {"axis", "periods": [..], "rows": [{"member", "label", "kind": "segment"|"elimination",
+      #        "values": {period: v}, "pct_of_total": {period: pct}}], "sum_vs_total_pct"}
+  "latest_10q": None | {"source": {...form "10-Q"...}, "views": {...same items only...}},
   "errors": [], "notes": [],
-} | None
+}
 "customer_concentration": {
-  "source": {...as above...},
-  "rows": [{"customer": "Customer A", "member": "nvda:CustomerAMember",
-            "benchmark": "revenue" | "accounts_receivable" | "other",
-            "pct": 0.0, "period_end": "2026-01-25", "concept": "us-gaap:ConcentrationRiskPercentage1",
-            "segment": None | "Compute & Networking"}],
-  "disclosed": True | False,      # False: no concentration facts in XBRL (note says so)
+  "source": {...}, "disclosed": True | False,
+  "rows": [{"customer", "member", "benchmark": "revenue"|"accounts_receivable"|"other",
+            "pct", "period_end", "concept", "segment"}],
+  "latest_10q": None | {...},
+  "quotes": [{"section": "customers", "text": "<verbatim passage>", "url": "<filing link>",
+              "form", "filed"}],
   "errors": [], "notes": [],
-} | None
+}
 "competitive_positioning": {
-  "peers": ["MSFT", "GOOGL"], "peer_source": "request" | "config" | None,
-  "metrics": {"revenue_growth": {"rank": 1, "of": 3, "value": 0.0,
-                                 "peer_median": 0.0, "higher_is": "listed only"}},
+  "peers": [...], "peer_source": "request" | "owner" | None,
+  "suggestions": [{"symbol", "sic", "status": "pending"|"approved"|"rejected"}],
+  "metrics": {"<COMPARE_METRIC>": {"rank", "of", "value", "peer_median"}},
+  "quotes": [{"section": "competition", "text", "url", "form", "filed"}],
   "as_of_utc": "...", "errors": [], "notes": [],
-} | None
+}
 ```
 
-`None` for the whole key only for ETFs and funds (note: "not applicable to
-funds"). A company with no XBRL annual filing gets the section with every
-view `None` and a note saying why.
+Funds and ETFs: the key is `None` with the note "not applicable to funds".
+
+### §2.2 Analyst report (A)
+
+```python
+{"symbol", "kind": "ai" | "fallback",
+ "text": "<markdown with citations [f:field.path]>",
+ "citations": {"field.path": {"value", "kind", "unit", "as_of", "source"}},
+ "validator": {"numbers": n, "traced": n, "untraceable": [], "attempts": 1 | 2,
+               "result": "pass" | "fallback"},
+ "model", "prompt_version": "analyst-v1", "package_generated_at_utc",
+ "generated_at_utc", "cache": "hit" | "miss" | "refresh",
+ "disclaimer", "errors": [], "notes": []}
+```
+
+### §2.3 Q&A answer (C)
+
+```python
+{"question", "scope": "symbol" | "portfolio", "symbol": None | "...",
+ "kind": "ai" | "fallback" | "refused",
+ "text", "citations": {...}, "validator": {...as §2.2...},
+ "refusal": None | {"reason": "advice_request", "matched": "<phrase class, not the phrase>"},
+ "model", "prompt_version": "qa-v1", "context_generated_at_utc", "errors": [], "notes": []}
+```
+
+### §2.4 Scores side by side (D)
+
+`company_package["score"]` stays `company-v1`, unchanged. With the flag
+(`dashboard.json` `{"score_methodologies": ["company-v1", "company-v2"]}` or
+`--methodology v2`), the package also carries `score_v2` (same shape,
+`methodology: "company-v2"`) and `score_diff` (per component: v1, v2,
+delta and reason).
 
 ---
 
 ## §3 Rules
 
-### §3.1 Segments (R1)
+### §3.1 Package fields (citable)
 
-- **Revenue concept**, first present for the fiscal-year context:
-  `RevenueFromContractWithCustomerExcludingAssessedTax`, `Revenues`,
-  `SalesRevenueNet`, `RevenueFromContractWithCustomerIncludingAssessedTax`.
-  The same concept is used for the total and for every row of a view.
-- **Fiscal-year context:** duration context ending on `dei:DocumentPeriodEndDate`,
-  length 350–380 days. The prior year is the duration context of the same
-  length ending ~1 year earlier, if the filing reports it.
-- **A view row** is a fact whose context has exactly **one** explicit
-  dimension, on the view's axis. Facts with two or more dimensions
-  (segment × product) are not shown in v0.6; a note counts them.
-- **Labels:** the label linkbase's standard label for the member, with any
-  trailing " [Member]" removed. Without a label, the member's local name, split
-  on capitals, with "Member" removed. Never invented.
-- **Order:** rows by latest-year value, descending; ties by label.
-- **Reconciliation:** `sum_vs_total_pct = sum(rows) / total × 100`, rounded to
-  2 decimals. Outside 99–101 → a note "segments do not sum to total
-  (eliminations, other or unallocated items)". Rows are never adjusted.
-- **Negative or eliminations members** (`ConsolidationEliminationsMember`,
-  `IntersegmentEliminationMember`, `CorporateNonSegmentMember`) are
-  listed, flagged `"kind": "elimination"`, and excluded from `pct_of_total`.
+`package_fields(pkg)` flattens the company package into dotted paths
+(`valuation.pe`, `statements.annual.revenue.2025-09-27`, …). Each field
+records:
 
-### §3.2 Customer concentration (R2)
+- **value**
+- **kind**: `money` | `pct` (already a percentage) | `ratio` (a fraction) |
+  `multiple` | `count` | `date` | `text`
+- **unit**: currency or shares
+- **as_of** and **source**
 
-- **Facts:** `us-gaap:ConcentrationRiskPercentage1` with
-  `us-gaap:ConcentrationRiskByTypeAxis = us-gaap:CustomerConcentrationRiskMember`.
-  Benchmark from `us-gaap:ConcentrationRiskByBenchmarkAxis`: revenue members
-  (`RevenueFromContractWithCustomerProductAndServiceBenchmarkMember`,
-  `SalesRevenueNetMember`, `RevenueBenchmarkMember`) give `revenue`;
-  `AccountsReceivableMember` gives `accounts_receivable`; anything else gives
-  `other` with its member name.
-- **Customer:** the `srt:MajorCustomersAxis` member label. Without that axis
-  the customer is "Unnamed customer" plus the context id, never inferred.
-  An extra segment axis fills `segment`.
-- **Period:** the fiscal-year duration context (revenue) or the period-end
-  instant (receivables). Older periods in the same filing are not shown.
-- **Values:** XBRL pure ratios (0.13) are shown as percentages (13.0). A
-  value > 1 already in percent is flagged and kept, never rescaled silently.
-- No facts → `disclosed: False`, `rows: []`, and the note "no customer
-  concentration in the filing's XBRL; the company may disclose it in text
-  only (not parsed, P2)".
+Only numeric and date fields are citable for numbers; `text` fields can be
+cited for quotes only.
 
-### §3.3 Competitive positioning (R3)
+The intelligence payload gets the same treatment, prefixed `intel.`.
 
-- **Peer set**, in this order: the `peers` request parameter (1–4 symbols) →
-  the owner's `peers` map in `dashboard.json`
-  (`{"AAPL": ["MSFT", "GOOGL"]}`, edited by the owner only) → **none**.
-  With no peer set the section is present with `peers: []`, every metric
-  `None`, and the note "no peer set; pass peers or ask the owner to configure
-  them". Peers are never picked automatically (open question Q1).
-- **Metrics:** exactly `company.COMPARE_METRICS`, values from `compare_row`
-  of each symbol's `company_package`. Positioning, compare and the company
-  page therefore agree by construction.
-- **Rank:** 1 = largest value. `higher_is` is always "listed only" (P1: rank
-  order, not a verdict). n/m and None values are not ranked; `of` counts the
-  ranked symbols. `peer_median` excludes the company itself.
-- **Cost:** compare's existing build (≤ 5 packages, in parallel). Built only
-  when peers exist.
+### §3.2 The validator (A, C)
+
+**1. Citation syntax.** A citation is `[f:<path>]`, placed right after the
+number it supports. Several numbers may share one citation only in a range
+written as `X–Y [f:path]`.
+
+**2. Numbers.** A number is any token matching optional sign or `$`, digits
+with `,` separators, an optional decimal part, and an optional `%`, `x`, or
+`K` / `M` / `B` / `T` / `thousand` / `million` / `billion` / `trillion`.
+
+- Exempt: the digits inside citation markers, and list markers at line start
+  (`1.`, `2)`).
+- Exempt: digits that are part of a ticker or a field path.
+- A 4-digit year is traceable if it appears in the `as_of` or period of any
+  cited field. Any other date must be cited.
+
+**3. Match.** A cited number matches when the written value, after applying
+the field's kind, equals the field value **rounded to the number of decimals
+written**.
+
+- Scaling: a suffix multiplies; `pct` is compared as written; a `ratio`
+  field written with `%` is ×100.
+- Mismatch, a missing citation or an unknown path makes the number
+  untraceable.
+
+**4. Retry.** If any number is untraceable, retry once. The retry prompt lists
+the violations (paths and written values, no other new data).
+
+**5. Fallback.** If the retry still fails, show the data-only fallback: a
+deterministic template that renders the package's key figures with citations.
+`kind: "fallback"`, and a note gives the untraceable count of the rejected
+text. Rejected text is never shown or cached.
+
+**6. Fallback is checked too.** The fallback itself passes the validator by
+construction (tested).
+
+### §3.3 Q&A refusal (C)
+
+The question is scanned with the P1 phrase classes. An advice request ("should
+I buy/sell", "rebalance", "how much to add", "price target") is refused before
+any LLM call. The refusal answer is a fixed text plus what the engine *can*
+describe (links to the relevant sections). The answer is also scanned after
+generation; a hit there gives the fallback (`kind: "fallback"`, note
+"answer withheld: advice language").
+
+### §3.4 Segments, concentration, 10-Q (B)
+
+These rules are rev 1 §3.1–§3.2, unchanged:
+
+- Revenue concept order.
+- Fiscal-year context of 350–380 days ending on `DocumentPeriodEndDate`.
+- One-dimension facts only; multi-dimension facts are counted in a note.
+- Label linkbase labels, else the member local name split on capitals.
+- Order by latest value.
+- Reconciliation note outside 99–101 %.
+- Eliminations flagged and excluded from `pct_of_total`.
+- `ConcentrationRiskPercentage1` with the customer type and benchmark axes;
+  unnamed customers are never inferred; a value already in percent is
+  flagged.
+
+The **10-Q supplement** (Q2):
+
+- Only for views and benchmarks the 10-K also reports.
+- Uses the 10-Q's own fiscal year-to-date and quarter contexts, labelled
+  with their period (`"2026-Q1 (3 months to 2026-12-27)"`).
+- It never merges into or overwrites 10-K figures.
+
+### §3.5 Narrative quotes (B)
+
+- Read from the 10-K primary document, Item 1, sections whose heading matches
+  `Competition` or `Customers` (case-insensitive, also inside "Competitive
+  Conditions" / "Major Customers").
+- Extract ≤ 3 passages per section, each ≤ 600 characters, cut at sentence
+  boundaries, kept verbatim (whitespace normalised). Each carries the
+  filing URL.
+- No section found → `quotes: []` and the note "not disclosed in a
+  Competition/Customers section".
+- Numbers inside quotes are displayed as part of the quote and are never
+  citable figures (§3.1).
+
+### §3.6 Peers (B, Q1)
+
+- **Peer set:** the request parameter (1–4 symbols), else the owner-approved
+  map in `dashboard.json` (`peers: {"AAPL": ["MSFT", "GOOGL"]}`).
+- **Suggestions:** companies with the same 4-digit SIC code from SEC
+  submissions data, limited to symbols in the SEC ticker map. The top 6 by
+  market cap from the existing quote call are stored as `pending`.
+- **Approval:** the owner runs `stocklens peers approve|reject SYM PEER`. This
+  is an **owner-only** CLI action; the builder never runs it.
+- **Ranks:** unchanged from rev 1 §3.3: `compare_row` values, 1 = largest,
+  n/m and None not ranked, the median excludes the company itself, and the
+  order is "listed only".
+
+### §3.7 Rubric review and company-v2 (D)
+
+1. **Phase D1** writes `docs/reviews/company-v1-review.md`.
+   - Evidence: the fixture plus live public symbols AAPL, MSFT, LUNR, KO and
+     JNJ, with each sub-score shown.
+   - It covers at least: AAPL financial health 42; interest coverage
+     missing when the income statement has no interest-expense line (XBRL
+     `InterestExpense` / `InterestPaidNet` as candidate sources); current
+     ratio and debt-to-equity bands against buyback-heavy balance sheets;
+     component exclusion turning one available sub-score into the whole
+     component.
+   - Every weakness has a proposed v2 rule and its expected effect.
+2. **Owner checkpoint:** the v2 rules take effect only through an amendment
+   the owner approves. Phase D2 does not start without it.
+3. **Phase D2** implements `company-v2` exactly as amended.
+   - v1 stays the default and byte-identical (P9 snapshot over the fixture
+     and the 4 acceptance symbols' recorded inputs).
+   - v1 and v2 are shown side by side with per-component deltas and reasons.
 
 ---
 
-## §4 Fixtures (offline tests)
+## §4 Fixtures
 
-`tests/fixtures/xbrl/`: **synthetic**, hand-written XBRL instance and label
-files (≤ 30 KB each) for:
-
-- `SEGCO`: 3 operating segments, 2 products, 3 geographies, 2 years, an
-  eliminations member, a 2-dimension fact (excluded and counted) and a
-  missing label (fallback naming).
-- `CONCO`: 2 named customers (revenue), 1 unnamed (receivables), 1 value
-  already in percent.
-- `NOSEG`: revenue total only, no dimensions, no concentration.
-- `EVIL`: an external-entity and billion-laughs instance. The parser must
-  refuse it (P8).
-
-Real filings are **not** committed. Network tests (`-m network`) cover public
-symbols: AAPL (segments, geography), NVDA (customer concentration), LUNR (small
-issuer), SCHD (fund, not applicable).
+- **XBRL** (`tests/fixtures/xbrl/`): SEGCO, CONCO, NOSEG and EVIL as in rev 1,
+  plus a SEGCO 10-Q, and 10-K primary documents with and without Competition
+  and Customers sections.
+- **Fake LLM** (`tests/fixtures/llm.py`): a scripted transport that returns
+  given replies per attempt and records requests, so tests can assert no key
+  and no hidden fields.
+- **Packages:** recorded company packages for AAPL, LUNR, SCHD and YMAX,
+  frozen JSON taken from the v0.5 fixture builder (synthetic values), so
+  validator and fallback tests do not use the network.
+- **Intelligence payload:** the v0.8 §4 fixture portfolio.
 
 ---
 
 ## §5 Surfaces
 
-- **API:** no new route. `/api/company/{sym}` gains the filled keys. The
-  `peers` query parameter applies only to `/api/company/{sym}/research`
-  (session auth as today).
-- **CLI:** `stocklens company research SYM [--peers A,B] [--json]`. It prints
-  segments, concentration and positioning with sources. Read-only, so it is
-  allowed for Hermes.
-- **Dashboard:** the company page's research block replaces "not yet
-  available" with three panels (tables, no charts in v0.6). Each panel shows
-  its source link and notes. Phone layout: one column, no horizontal page
-  overflow (the D4 rule).
-- **Skill:** `SKILL.md` read-only usage lines for `company research`.
+### §5.1 Routes (all `Depends(require_session)`, CSP intact)
 
----
-
-## §6 Acceptance
-
-### §6.1 Requirement → evidence (fixture, offline)
-
-| ID | Evidence |
+| Route | Purpose |
 |---|---|
-| S1 | SEGCO: three views, order, labels, `pct_of_total`, reconciliation note, elimination flagged, 2-dim fact counted |
-| S2 | NOSEG: views `None` with notes, total present |
-| S3 | Fiscal-year context selection incl. 52/53-week years |
-| C1 | CONCO: benchmarks, unnamed customer, percent-already flag |
-| C2 | `disclosed: False` path and its note |
-| K1 | Positioning: ranks, n/m excluded, `of`, peer median excludes self |
-| K2 | No-peer path; config peers; request beats config |
-| X1 | EVIL refused; size limit enforced |
-| B1 | Budget: ≤ 4 SEC calls cold, 0 warm (counting fake fetch) |
-| P1 | Banned-phrase scan over every new string |
-| D1 | Company page panels render (node view test), phone one-column |
+| `GET /api/analyst/{sym}` | Cached report, else build |
+| `POST /api/analyst/{sym}/refresh` | Rebuild, bypassing the cache |
+| `POST /api/qa` | `{question, scope, symbol?}` |
+| `GET /api/company/{sym}/research?peers=` | The B fields (also in the package) |
+| `GET /api/peers`, `POST /api/peers/{sym}` | Peer suggestions and approvals. The POST is owner-authenticated, under the same session as the dashboard. |
 
-### §6.2 Live acceptance (public symbols, network)
+### §5.2 CLI
 
-`scripts/acceptance_v06_live.py`: AAPL, NVDA, LUNR, SCHD. Invariants only
-(sums, sources present, ranks within 1..of), never expected values. Prints
-`ID PASS|FAIL` lines.
+- `stocklens analyst SYM [--refresh] [--json]`
+- `stocklens ask "question" [--symbol SYM | --portfolio] [--json]`
+- `stocklens company research SYM [--peers A,B] [--json]`
+- `stocklens score SYM --methodology v1|v2|both`
+- `stocklens peers list` is read-only. `stocklens peers approve|reject` is
+  **owner-only**; the SOUL.md list is extended.
 
-### §6.3 Gates (all must pass at each phase boundary and before the tag)
+`--portfolio` reads the owner's ledger (v0.8 read-only path). For the builder
+it is allowed only with `STOCKLENS_DATA_DIR` pointing at a fixture ledger.
 
-1. Offline suite: all green, no skips (run-gates gate 1).
-2. Network suite incl. the new v0.6 network tests (gate 2).
-3. `stocklens verify --offline` PASS (gate 3).
-4. Integration smoke (gate 4), extended with `/api/company/{sym}/research` on a
-   temp server, and the cold/warm timing targets of §1.1.
-5. v0.8 live acceptance on the owner's ledger: **run by Claude Code outside the
-   sandbox at each phase review**. In the Hermes sandbox it fails because
-   the ledger is hidden; the builder reports that as expected and never works
-   around it.
-6. Fixture acceptance + D4 (gate 6).
-7. **New:** v0.6 live acceptance (§6.2), added to `scripts/run-gates.sh` as
-   gate 7 in phase 6.
+### §5.3 Dashboard
 
----
+- **`#/analyst` (new):** symbol input; the report with citations shown as hover
+  or tap chips (field, value, as-of, source); a validator badge
+  (`AI · validated` / `Data-only (AI text rejected)`); cache age; and a
+  Refresh button.
+- **Q&A panel** on `#/analyst` and `#/intel`: a scope selector, the answer
+  with citation chips, and refusals shown as such.
+- **Company page:** the research panels (segments, concentration, positioning
+  with quotes and source links), plus "Scores: v1 | v2" side by side when
+  the flag is on.
+- **The existing `#/ai` page** stays and moves onto `llm.py`, so it gets
+  redaction.
+- **Phones:** one column, no horizontal page overflow (D4 rule).
 
-## §7 Phases (one at a time; STOP at each boundary)
+### §5.4 Hermes skill
 
-0. Owner freezes this contract. *(Hermes does not start before this.)*
-1. `xbrl.py` (pure parser, hardened) + fixtures + X1 tests.
-2. `filing_structure.segments` + S1–S3.
-3. `filing_structure.customer_concentration` + C1–C2.
-4. `sec.latest_annual_xbrl` (locate, fetch, cache, budget) + B1 + network
-   tests; wire into `company_research`; replace the v0.5 None tests (P9).
-5. `company.positioning` + K1–K2; `peers` parameter and config.
-6. CLI, dashboard panels, skill text, docs, CHANGELOG (Unreleased); gate 7.
-7. Independent review (P10) by a reviewer that did not write the code. Fixes
-   with regression tests.
-8. The owner releases.
-
-At each boundary: `scripts/run-gates.sh` summary lines go into
-`docs/v06-progress.md`, then commit on `v0.6-wip`, then STOP.
+A read-only section: `analyst`, `ask`, `company research`, `score` and
+`peers list`. `peers approve|reject` is listed under owner-only.
 
 ---
 
-## §8 Out of scope (recorded, not deferred silently)
+## §6 Security (requirement F)
 
-- Parsing 10-K narrative text (P2). Text-only disclosures stay "not
-  disclosed in XBRL".
-- Multi-dimension tables (segment × product).
-- Quarterly segment data (10-Q).
-- Automatic peer discovery (SIC code or provider similarity), pending Q1.
-- Segment profit, assets and capex (revenue only in v0.6).
+- **S1 Key handling.** The key is resolved at call time from an environment
+  variable *name* or a `.env` file *path* in config. It is never stored in
+  repo, config values, caches, reports, logs or exception text.
+- **S2 Prompts.** Prompts contain only the package or intelligence fields
+  and the question. They never contain environment variables, config,
+  paths, the key or HTTP headers. A test asserts the fake transport never
+  receives the key or the string `Bearer`.
+- **S3 Redaction.**
+  - `llm.py` errors carry only the class name, HTTP status and endpoint
+    host. The response body is never echoed; this fixes the current
+    behaviour of echoing up to 200 characters of it.
+  - A logging filter replaces the key value and any `Bearer …` in records.
+  - Tests cover each path, using a sentinel key.
+- **S4 Endpoint.** Plain HTTP on the LAN, as configured. Recorded risk: anyone
+  on the LAN segment can read prompts (including portfolio context for
+  portfolio Q&A) and the bearer key in transit. TLS is out of scope (§9);
+  the dashboard Analyst page states that prompts go to the LAN model.
+- **S5 Outbound.** `llm.py` connects only to the configured base URL, and
+  redirects are refused.
+- **S6 The builder** never reads the key. In the Hermes sandbox, provider
+  keys are not passed through, so LLM live checks are owner checks (§7).
+
+---
+
+## §7 Gates (every phase boundary, and before the tag)
+
+| # | Gate | Where |
+|---|---|---|
+| 1 | Offline suite, no skips (owner_env tests listed in sandbox mode) | sandbox |
+| 2 | Network suite incl. new v0.6 network tests | sandbox |
+| 3 | `stocklens verify --offline` | sandbox |
+| 4 | Integration smoke incl. new routes; timing targets §1.1 | sandbox |
+| 5 | v0.8 live acceptance on the owner's ledger | **owner check** (Claude Code, outside the sandbox) |
+| 6 | Fixture acceptance + D4 | sandbox |
+| 7 | B live acceptance, public symbols (AAPL, NVDA, LUNR, SCHD): invariants, sources, budgets | sandbox (from phase B6) |
+| 8 | A/C live acceptance on the LAN LLM: AAPL, LUNR, SCHD, YMAX reports with 0 untraceable numbers shown; portfolio Q&A set; refusal set | **owner check** (needs the key; from phase A6) |
+
+In sandbox mode `run-gates.sh` prints gates 5 and 8 as `OWNER`. The phase
+boundary is reached when the sandbox gates pass. Claude Code then runs gates
+5 and 8 at the phase review and records them in the progress log.
+
+---
+
+## §8 Phases (one Hermes session each; STOP at every boundary)
+
+Each phase: implement it with its tests, run `scripts/run-gates.sh`, put the
+summary in `docs/v06-progress.md`, commit on `v0.6-wip`, then STOP.
+
+| Phase | Deliverable | Done when |
+|---|---|---|
+| **0** | Owner freezes this contract | marked FROZEN + date |
+| **F1** | `llm.py` transport + redaction; `/api/ai` moved onto it | S1–S3, S5 tests (sentinel key never in prompt, log, error or cache); existing AI tests green; no behaviour change besides redaction |
+| **A1** | `citations.package_fields` (+ `intel.` flattening) | every recorded package flattens; kinds and units right on a hand-checked list of 40 fields |
+| **A2** | Validator (§3.2) | a table of ≥ 60 synthetic sentences (traced, untraced, mis-rounded, wrong scale, ranges, years, list markers) all classified right |
+| **A3** | Data-only fallback renderer | passes the validator for all 4 recorded packages; P1 scan clean |
+| **A4** | Report builder: prompt `analyst-v1`, attempt → validate → retry → fallback | fake-LLM cases: pass 1st try, pass on retry, fallback after 2 fails, LLM down; ≤ 2 calls; rejected text never returned |
+| **A5** | Report cache (E) | key components, hit/miss/refresh, cap and eviction, nothing secret on disk |
+| **A6** | Surfaces: routes, `stocklens analyst`, `#/analyst`, skill text; gate 8 script `scripts/acceptance_v06_llm.py` | route auth + 422s; view tests (node); D4 phone; gate 8 runs (owner check) |
+| **B1** | `xbrl.py` hardened parser | EVIL refused; size limit; facts, contexts and dimensions from SEGCO |
+| **B2** | Segments (10-K) | S1–S3 of rev 1 |
+| **B3** | Customer concentration (10-K) | C1–C2 of rev 1 |
+| **B4** | 10-Q supplement | same-items-only rule; period labels; never overwrites 10-K |
+| **B5** | SEC fetch layer + disk cache (Q3) | ≤ 8 calls cold, 0 warm (counting fetch); cap and eviction; network tests on public symbols |
+| **B6** | Narrative quotes + wiring into `company_research`; v0.5 None tests replaced (P9); company page panels; gate 7 script | quote rules §3.5; "not disclosed" path; gate 7 PASS |
+| **B7** | Peers: owner map, SIC suggestions, owner-only approve CLI, ranks | K1–K2 of rev 1; suggestions never used unapproved; builder cannot run approve (SOUL list + test that it needs an owner flag) |
+| **C1** | Q&A engine (`qa.py`): refusal, context selection, validator, fallback | refusal table (≥ 30 advice phrasings refused, ≥ 30 descriptive ones allowed); fake-LLM paths; portfolio scope uses the fixture intelligence payload |
+| **C2** | Q&A surfaces: `/api/qa`, `stocklens ask`, panels on `#/analyst` and `#/intel`; gate 8 extended | route tests; view tests; gate 8 Q&A + refusal sets (owner check) |
+| **D1** | `docs/reviews/company-v1-review.md` | every listed weakness with evidence and a proposed v2 rule; then **STOP for owner amendment** |
+| **D2** | `company-v2` behind the flag, side by side | v1 byte-identical snapshot; v2 exactly as amended; diff reasons shown |
+| **G1** | Docs, README, SKILL, CHANGELOG (Unreleased); full gates | all gates incl. owner checks 5 and 8 |
+| **R1** | Independent review (Q5) + fixes with regression tests | 0 open major/significant findings; gates re-run |
+| — | Owner release 0.9.0 | owner only |
+
+The phase order is fixed: F1 → A1–A6 → B1–B7 → C1–C2 → D1–D2 → G1 → R1.
+Q&A follows A because it reuses the validator and fallback.
+
+---
+
+## §9 Out of scope (recorded)
+
+- TLS to the LLM endpoint (recorded risk S4).
+- Parsing narrative text for numbers.
+- Multi-dimension XBRL tables.
+- Segment profit, assets and capex.
+- Automatic use of unapproved peers.
+- Streaming LLM output.
 - Charts for the new panels.
+- Q&A conversation memory: each question stands alone.
+- Changing company-v1.
 
-## §9 Open questions for the owner (answer before freezing)
+## §10 Amendments
 
-- **Q1 Peers:** owner-configured only (as drafted), or automatic suggestions
-  from the SEC SIC code (unranked, labelled "same SIC code")?
-- **Q2 Filing:** annual only (as drafted), or also the latest 10-Q for
-  fresher segment data?
-- **Q3 Disk cache** of parsed public filings under `DATA_DIR/sec_filings/`
-  (as drafted), or in-process only?
-- **Q4 Gate 7:** live public-symbol acceptance as a release gate (as drafted),
-  or a manual run?
-- **Q5 Reviewer** for phase 7: Claude Code (contract + diff + tests only, as
-  for v0.8.1), or someone else?
-- **Q6 Version number:** the code base is at 0.8.4, so "v0.6" would be a
-  lower number. Tag as 0.9.0 and keep "v0.6" as the feature name, or
-  something else? (P12: the owner decides at release.)
+(none; rev 2 is still a draft)
+
+## §11 Open points for the owner before freezing
+
+- **O1 Gate 8 threshold:** 0 untraceable numbers *shown* is guaranteed by the
+  fallback. Should gate 8 also require a minimum number of the 4 reports to
+  pass as `ai` (not `fallback`), e.g. ≥ 3 of 4?
+- **O2 Rubric symbols:** the evidence set for D1 is AAPL, MSFT, LUNR, KO and
+  JNJ. Add or remove any?
+- **O3 Report cache key** uses the package's UTC day. Is a once-a-day refresh
+  enough, or should the key use the package content hash only?
