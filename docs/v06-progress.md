@@ -161,6 +161,45 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 
 ## Amendments
 
+### A-2026-12-21-2 — A1 recorded packages and field semantics (APPROVED by the owner 2026-12-21, narrower than proposed)
+
+**Approval:** approved by the owner on 2026-12-21, in this form only:
+recorded snapshots of the real public AAPL/LUNR/SCHD/YMAX packages as
+additional A1 evidence (the synthetic v0.5 fixtures stay), and an explicit
+`scale` (`fraction` | `percentage_points`) on each `pct` field, in addition to
+the existing kinds. Applied to `docs/v06-contract.md` §3.1, §3.2 (scaling
+follows the scale), §4, §8 A1, §10 and §11.
+
+**Not approved** from the proposal below: replacing the synthetic packages,
+the `score` kind, reserving `ratio` for non-percentage ratios, and the
+`None` / `"n/m"` and conversion rules. They need a new amendment if still
+wanted.
+
+The builder's proposal, as submitted:
+
+
+**What:** Replace §4's synthetic primary company fixtures with frozen JSON
+snapshots of real `company_package` results for AAPL, LUNR, SCHD and YMAX,
+obtained from public sources only. Preserve dates, sources and missing data;
+exclude private data and credentials. Use synthetic company packages only for
+additional edge cases. Keep the v0.8 intelligence fixture unchanged.
+
+Amend §3.1 to classify percentage measures as `pct` with mandatory `scale`
+of `fraction` or `percentage_points`, based on the producer's definition,
+never magnitude. Preserve raw values. Reserve `ratio` for non-percentage
+ratios. Add `score` for rubric points, not percentages or counts. Exclude
+`None` and `"n/m"` from citable fields. Test both scales, ratios, counts,
+years/dates, scores and missing values in A1 alongside the 40 hand checks.
+
+**Why:** §4 currently requires synthetic values. §3.1 currently defines `pct`
+as already a percentage, calls fractions `ratio`, and has no score kind.
+Those rules cannot represent the requested scale distinction unambiguously.
+
+**Impact:** Record public data once; subsequent tests run offline. Under
+§3.2, convert fractional percentages to percentage points exactly once for
+percent comparisons; do not rescale percentage points, ratios or scores.
+No change to engine values, scoring rules or phase order.
+
 ### A-2026-12-21-1 — F1 review (APPROVED by the owner 2026-12-21)
 
 **What:** Clarify §6 S2: prohibit the resolved credential and injected HTTP

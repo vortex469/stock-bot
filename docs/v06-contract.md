@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 and A-2026-12-21-2 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -253,8 +253,10 @@ delta and reason).
 records:
 
 - **value**
-- **kind**: `money` | `pct` (already a percentage) | `ratio` (a fraction) |
+- **kind**: `money` | `pct` (a percentage) | `ratio` (a fraction) |
   `multiple` | `count` | `date` | `text`
+- **scale** (`pct` fields only, required): `fraction` (0.25 means 25 %) or
+  `percentage_points` (25 means 25 %). *(A-2026-12-21-2)*
 - **unit**: currency or shares
 - **as_of** and **source**
 
@@ -283,8 +285,9 @@ with `,` separators, an optional decimal part, and an optional `%`, `x`, or
 the field's kind, equals the field value **rounded to the number of decimals
 written**.
 
-- Scaling: a suffix multiplies; `pct` is compared as written; a `ratio`
-  field written with `%` is ×100.
+- Scaling: a suffix multiplies; a `pct` field is compared as written when
+  its scale is `percentage_points`, and ×100 when it is `fraction`; a
+  `ratio` field written with `%` is ×100. *(A-2026-12-21-2)*
 - Mismatch, a missing citation or an unknown path makes the number
   untraceable.
 
@@ -420,6 +423,10 @@ The **10-Q supplement** (Q2):
 - **Packages:** recorded company packages for AAPL, LUNR, SCHD and YMAX,
   frozen JSON taken from the v0.5 fixture builder (synthetic values), so
   validator and fallback tests do not use the network.
+- **Recorded snapshots** (additional A1 evidence): frozen JSON snapshots of
+  the real public company packages for AAPL, LUNR, SCHD and YMAX. They are
+  recorded once; tests read them offline. The synthetic v0.5 packages above
+  stay. *(A-2026-12-21-2)*
 - **Intelligence payload:** the v0.8 §4 fixture portfolio.
 
 ---
@@ -539,7 +546,7 @@ summary in `docs/v06-progress.md`, commit on `v0.6-wip`, then STOP.
 |---|---|---|
 | **0** | Owner freezes this contract | marked FROZEN + date |
 | **F1** | `llm.py` transport + redaction; `/api/ai` moved onto it | S1–S3, S5 tests (sentinel key never in prompt, log, error or cache); existing AI tests green; no behaviour change besides redaction and the A-2026-12-21-1 changes (ordinary "bearer" text allowed, opt-in https with verification, 2 MiB reply cap, distinct error messages, proxies ignored) |
-| **A1** | `citations.package_fields` (+ `intel.` flattening) | every recorded package flattens; kinds and units right on a hand-checked list of 40 fields |
+| **A1** | `citations.package_fields` (+ `intel.` flattening) | every recorded package and recorded snapshot flattens; kinds, units and `pct` scales right on a hand-checked list of 40 fields (A-2026-12-21-2) |
 | **A2** | Validator (§3.2) | a table of ≥ 60 synthetic sentences (traced, untraced, mis-rounded, wrong scale, ranges, years, list markers) all classified right |
 | **A3** | Data-only fallback renderer | passes the validator for all 4 recorded packages; P1 scan clean |
 | **A4** | Report builder: prompt `analyst-v1`, attempt → validate → retry → fallback; DATA block | fake-LLM cases: pass 1st try, pass on retry, fallback after 2 fails, LLM down; ≤ 2 calls; rejected text never returned; injection tests §3.8 pass |
@@ -598,8 +605,26 @@ Q&A follows A because it reuses the validator and fallback.
   ordinary financial language, that TLS was impossible to enable, and that
   replies were unbounded.
 
+### A-2026-12-21-2 — A1 recorded snapshots and pct scale (approved by the owner 2026-12-21)
+
+- **§4:** recorded snapshots of the real public AAPL, LUNR, SCHD and YMAX
+  company packages are added as A1 evidence. The synthetic v0.5 fixture
+  packages stay.
+- **§3.1:** each `pct` field carries an explicit `scale`, `fraction` or
+  `percentage_points`. The existing kinds are unchanged.
+- **§3.2:** the scaling rule follows the `pct` scale (consequential: "compared
+  as written" cannot hold for a `fraction` scale).
+- **§8 A1:** the snapshots must flatten too, and the hand checks cover scales.
+- **Not adopted** from the builder's proposal: replacing the synthetic
+  packages, a new `score` kind, redefining `ratio`, and the other field rules
+  it listed.
+- **Why:** the owner's A1 approval asked for real-package evidence and an
+  explicit percentage scale; the frozen §3.1 and §4 could not represent
+  either.
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
 - 2026-12-21 rev 3: O1–O4 (§0.2); contract FROZEN.
 - 2026-12-21 A-2026-12-21-1 approved by the owner (§10).
+- 2026-12-21 A-2026-12-21-2 approved by the owner (§10).
