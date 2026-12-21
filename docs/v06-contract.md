@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -478,19 +478,34 @@ A read-only section: `analyst`, `ask`, `company research`, `score` and
 - **S2 Prompts.** Prompts contain only the package or intelligence fields
   and the question. They never contain environment variables, config,
   paths, the key or HTTP headers. A test asserts the fake transport never
-  receives the key or the string `Bearer`.
+  receives the key value or an injected HTTP header (e.g. an
+  `Authorization: Bearer <key>` line). Ordinary words such as "bearer
+  bonds" in questions, package text or answers are allowed; a request
+  whose content contains the resolved key value is refused before it is
+  sent. *(A-2026-12-21-1)*
 - **S3 Redaction.**
   - `llm.py` errors carry only the class name, HTTP status and endpoint
     host. The response body is never echoed; this fixes the current
     behaviour of echoing up to 200 characters of it.
   - A logging filter replaces the key value and any `Bearer …` in records.
   - Tests cover each path, using a sentinel key.
-- **S4 Endpoint.** Plain HTTP on the LAN, as configured. Recorded risk: anyone
-  on the LAN segment can read prompts (including portfolio context for
-  portfolio Q&A) and the bearer key in transit. TLS is out of scope (§9);
-  the dashboard Analyst page states that prompts go to the LAN model.
+  - User-facing messages may be generic but distinct for: a request that
+    contains the key, an unsupported URL scheme, and an oversized reply.
+    Transport diagnostics stay within the S3 limits above.
+    *(A-2026-12-21-1)*
+- **S4 Endpoint.** Plain HTTP on the LAN is the default, as configured.
+  Recorded risk: anyone on the LAN segment can read prompts (including
+  portfolio context for portfolio Q&A) and the bearer key in transit; the
+  dashboard Analyst page states that prompts go to the LAN model.
+  An `https://` base URL is allowed when the owner configures it
+  explicitly, with standard certificate and hostname verification (no
+  option to turn them off). Only `http` and `https` are accepted. Server
+  and certificate provisioning stay out of scope (§9). *(A-2026-12-21-1)*
 - **S5 Outbound.** `llm.py` connects only to the configured base URL, and
-  redirects are refused.
+  redirects are refused, for both http and https. Proxy environment
+  variables are ignored by design, so no proxy is ever used. Replies are
+  capped at 2 MiB; a larger reply fails before JSON parsing.
+  *(A-2026-12-21-1)*
 - **S6 The builder** never reads the key. In the Hermes sandbox, provider
   keys are not passed through, so LLM live checks are owner checks (§7).
 
@@ -523,7 +538,7 @@ summary in `docs/v06-progress.md`, commit on `v0.6-wip`, then STOP.
 | Phase | Deliverable | Done when |
 |---|---|---|
 | **0** | Owner freezes this contract | marked FROZEN + date |
-| **F1** | `llm.py` transport + redaction; `/api/ai` moved onto it | S1–S3, S5 tests (sentinel key never in prompt, log, error or cache); existing AI tests green; no behaviour change besides redaction |
+| **F1** | `llm.py` transport + redaction; `/api/ai` moved onto it | S1–S3, S5 tests (sentinel key never in prompt, log, error or cache); existing AI tests green; no behaviour change besides redaction and the A-2026-12-21-1 changes (ordinary "bearer" text allowed, opt-in https with verification, 2 MiB reply cap, distinct error messages, proxies ignored) |
 | **A1** | `citations.package_fields` (+ `intel.` flattening) | every recorded package flattens; kinds and units right on a hand-checked list of 40 fields |
 | **A2** | Validator (§3.2) | a table of ≥ 60 synthetic sentences (traced, untraced, mis-rounded, wrong scale, ranges, years, list markers) all classified right |
 | **A3** | Data-only fallback renderer | passes the validator for all 4 recorded packages; P1 scan clean |
@@ -552,7 +567,8 @@ Q&A follows A because it reuses the validator and fallback.
 
 ## §9 Out of scope (recorded)
 
-- TLS to the LLM endpoint (recorded risk S4).
+- Provisioning TLS for the LLM endpoint (server or certificates). Opt-in
+  https to an endpoint that already has it is allowed (S4, A-2026-12-21-1).
 - Parsing narrative text for numbers.
 - Multi-dimension XBRL tables.
 - Segment profit, assets and capex.
@@ -564,9 +580,26 @@ Q&A follows A because it reuses the validator and fallback.
 
 ## §10 Amendments
 
-(none)
+### A-2026-12-21-1 — F1 review (approved by the owner 2026-12-21)
+
+- **S2:** bans the actual key value and injected HTTP headers in requests,
+  not ordinary words such as "bearer bonds" in questions or answers.
+- **S3:** log redaction is unchanged. Distinct, generic user messages are
+  allowed for key-bearing requests, unsupported schemes and oversized
+  replies.
+- **S4, §9:** https is allowed when explicitly configured, with certificate
+  and hostname checks. http stays the default. No server or certificate
+  provisioning.
+- **S5:** redirects are refused on both schemes. 2 MiB reply cap. Proxy
+  environment variables are ignored by design.
+- **§8 F1:** these changes are allowed exceptions to "no behaviour change
+  besides redaction".
+- **Why:** the F1 review found that the literal-`Bearer` ban rejected
+  ordinary financial language, that TLS was impossible to enable, and that
+  replies were unbounded.
 
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
 - 2026-12-21 rev 3: O1–O4 (§0.2); contract FROZEN.
+- 2026-12-21 A-2026-12-21-1 approved by the owner (§10).
