@@ -3,6 +3,16 @@
 All notable changes to StockLens. Versions before 0.5.0 are recorded in
 their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 
+## [0.8.6] — 2026-12-21
+
+### Fixed
+- Sandbox-mode gates refused to run inside the Hermes sandbox itself: the
+  sandbox hides `~/.hermes` behind an empty tmpfs (holding only the
+  `profiles` path), so "the folder exists" wrongly read as "visible". The
+  check now refuses only when anything besides `profiles` is in there.
+  Verified both ways: refused on the host (exit 2); inside the sandbox,
+  `PASS IN SANDBOX MODE` with gates 1b and 5 listed as owner checks.
+
 ## [0.8.5] — 2026-12-21
 
 ### Added
