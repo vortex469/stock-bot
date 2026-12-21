@@ -159,3 +159,55 @@ def test_w4_migration_copy_for_odd_path_holds_the_real_rows(tmp_path):
         assert _run(pdb, _csv(BUY_JAN), commit=False)["added"] == 0
     assert path.read_bytes() == before
     assert not (tmp_path / "my").exists()
+
+
+# -- W5: a float residue after a full sale of DRIP-built shares is closed ---- #
+DRIP_LOTS = [2400.0, 1.6201, 1.8742, 1.8412, 1.3799, 0.0936, 0.6965, 0.5399, 1.7575,
+             2.5844, 2.3973, 2.3933, 2.4511]              # base lot + 12 reinvestments
+
+
+def _residue_db(db):
+    for i, q in enumerate(DRIP_LOTS):
+        db.add_transaction("OLDX", "BUY", quantity=q, price=10.0, date=f"2025-01-{i + 1:02d}")
+    db.add_transaction("OLDX", "SELL", quantity=2419.629, price=11.0, date="2025-06-01")
+    db.add_transaction("LIVE", "BUY", quantity=5, price=10.0, date="2025-06-02")
+    db.record_dividend("OLDX", "2025-03-01", 0.10)
+    return db
+
+
+def test_w5_residue_is_a_float_leftover_not_zero(db):
+    shares = _residue_db(db).positions({"LIVE": 12.0})["OLDX"]["shares"]
+    assert shares != 0 and abs(shares) < 1e-9                 # the case under test
+
+
+def test_w5_sold_drip_position_needs_no_quote_for_portfolio_totals(db):
+    pos = _residue_db(db).positions({"LIVE": 12.0})           # OLDX no longer quotes
+    assert pos["OLDX"]["market_value"] == 0.0
+    assert pos["OLDX"]["total_pnl"] is not None
+    assert all(p["market_value"] is not None for p in pos.values())
+    assert pos["LIVE"]["market_value"] == pytest.approx(60.0)
+
+
+def test_w5_residue_is_closed_in_holdings_and_share_series(db):
+    _residue_db(db)
+    assert set(db.holdings_on("2025-12-31")) == {"LIVE"}
+    assert "OLDX" not in db.share_series("2025-07-01", "2025-07-05")
+
+
+def test_w5_intelligence_dollar_gain_matches_portfolio_with_residue(db):
+    from stocklens import portfolio_intel as PI
+    _residue_db(db)
+    snap = {"as_of": "2025-12-31",
+            "ledger": {"transactions": db.list_transactions(), "distributions": db.distributions()},
+            "holdings": [{"symbol": "LIVE", "price": 12.0}]}
+    gain, notes = PI.dollar_gain(snap)
+    assert notes == [] and gain is not None
+    pos = db.positions({"LIVE": 12.0})
+    assert gain == pytest.approx(sum(p["total_pnl"] for p in pos.values()))
+
+
+def test_w5_dividend_projection_skips_a_residue_position(db):
+    from stocklens.web.app import _project_income
+    _residue_db(db)
+    pos = db.positions({"LIVE": 12.0})
+    assert "OLDX" not in _project_income(db, pos, {"LIVE": 12.0})

@@ -6,8 +6,9 @@ their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 ## [0.8.2] — 2026-12-21
 
 Fixes from the v0.8.1 independent review (`docs/reviews/v0.8.1-review.md`),
-which 0.8.1 shipped without: 2 MAJOR, 2 SIGNIFICANT fixed with regression
-tests (`tests/test_v082_review.py`); 4 minor logged there. No schema change.
+which 0.8.1 shipped without: 2 MAJOR, 2 SIGNIFICANT and minor W5 fixed with
+regression tests (`tests/test_v082_review.py`); W6–W8 logged there. No schema
+change.
 
 ### Fixed
 - **W1 (MAJOR)** `--replaces B`, where B itself replaced A, also restored A:
@@ -26,6 +27,12 @@ tests (`tests/test_v082_review.py`); 4 minor logged there. No schema change.
   read-only SQLite URI: the dry run previewed an empty stray database (every
   row "add") and created a file at the truncated path. The URI is now built
   percent-encoded (`Path.as_uri()`).
+- **W5 (minor, owner-requested)** A fully sold position built from
+  fractional DRIP buys could keep a float residue (~1e-12 shares) and so
+  still need a quote: an unquotable sold ticker blanked the Portfolio market
+  value and total P&L. One rule now: |shares| <= 1e-6 is closed for market
+  value, holdings, share series, Intelligence dollar gain / TWR, and the
+  dividends page's projection and quote list.
 
 ### Added
 - `scripts/run-gates.sh`: sets `STOCKLENS_NODE` and Chromium's

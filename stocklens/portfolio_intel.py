@@ -16,7 +16,7 @@ import re
 from datetime import date, timedelta
 
 from . import sectors
-from .portfolio import PortfolioDB
+from .portfolio import HELD_EPS, PortfolioDB
 
 SECTIONS = ("allocation", "concentration", "income", "performance", "risk", "quality")
 
@@ -815,7 +815,7 @@ def dollar_gain(snapshot) -> tuple[float | None, list]:
         invested += r["total_cost"]
         realized += r["realized_pnl"]
         income_ += r["dividends_received"] + r["roc_received"]
-        if r["shares"] > 1e-12:
+        if r["shares"] > HELD_EPS:
             p = prices.get(sym)
             if p is None:
                 missing.append(sym)
@@ -932,7 +932,7 @@ def performance(snapshot, start=None) -> dict:
                 last_px[s], stale[s] = closes[s][d], 0
             elif s in last_px:
                 stale[s] = stale.get(s, 0) + 1
-            if shares[s] > 1e-12:
+            if shares[s] > HELD_EPS:
                 if s not in last_px or stale.get(s, 0) > MAX_CARRY_DAYS:
                     gap = s
                     break

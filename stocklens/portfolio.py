@@ -134,6 +134,10 @@ class LedgerConflict(ValueError):
     Nothing is written."""
 
 _EPS = 1e-6
+# A position with |shares| <= HELD_EPS is CLOSED everywhere (ledger checks,
+# market value, holdings, share series, intelligence): fractional DRIP buys
+# can leave a float residue (~1e-12) after a full sale (review W5).
+HELD_EPS = _EPS
 
 
 def _ro_uri(path) -> str:
@@ -673,7 +677,7 @@ class PortfolioDB:
                 # a closed position (no shares) is worth 0 with or without a
                 # quote (same rule as portfolio_intel.dollar_gain), so one
                 # unquotable sold ticker cannot blank the portfolio totals
-                if abs(shares) <= 1e-12:
+                if abs(shares) <= HELD_EPS:
                     mv = 0.0
                 else:
                     mv = shares * price if price is not None else None
@@ -811,7 +815,7 @@ class PortfolioDB:
         for sym in sorted({t["symbol"] for t in txs}):
             r = self._replay_rows([t for t in txs if t["symbol"] == sym],
                                   [x for x in dists if x["symbol"] == sym])
-            if r["shares"] > 1e-9:
+            if r["shares"] > HELD_EPS:
                 out[sym] = r
         return out
 
@@ -838,7 +842,7 @@ class PortfolioDB:
                     i += 1
                 series[iso] = shares
                 day += timedelta(days=1)
-            if any(v > 1e-9 for v in series.values()):
+            if any(v > HELD_EPS for v in series.values()):
                 out[sym] = series
         return out
 
