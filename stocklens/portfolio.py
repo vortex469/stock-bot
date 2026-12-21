@@ -135,6 +135,14 @@ class LedgerConflict(ValueError):
 
 _EPS = 1e-6
 
+
+def _ro_uri(path) -> str:
+    """A read-only SQLite URI for ``path``. Path.as_uri() percent-encodes
+    '#', '?' and '%', which a raw f"file:{path}" would misparse (the path
+    cut short, mode=ro dropped, a stray file created)."""
+    from pathlib import Path as _P
+    return _P(path).resolve().as_uri() + "?mode=ro"
+
 #: A cash dividend paid when no shares are held is recorded against the last
 #: day held only if that full sale was at most this many days before the pay
 #: date (ex-date to pay date is days to a few weeks); otherwise it is an error.
@@ -234,7 +242,7 @@ class PortfolioDB:
         path = _P(path or config.data_path("PORTFOLIO_DB"))
         if not path.exists():
             return True
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn = sqlite3.connect(_ro_uri(path), uri=True)
         try:
             if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
                 return True
@@ -267,7 +275,7 @@ class PortfolioDB:
         with tempfile.TemporaryDirectory(prefix="stocklens-preview-") as tmp:
             copy = _P(tmp) / "portfolio.db"
             if path.exists():
-                src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+                src = sqlite3.connect(_ro_uri(path), uri=True)
                 dst = sqlite3.connect(copy)
                 try:
                     src.backup(dst)
@@ -1173,8 +1181,19 @@ class PortfolioDB:
             (tx["symbol"], tx["date"]))]
         return self._pair_dividends(txs, dists).get(tx["id"])
 
+    def _validate_ledger(self, conn, sym: str) -> None:
+        """Replay one symbol (see _replay_check). While a replacing import
+        runs, checks are deferred: the symbol is collected and the whole
+        ledger is checked once, after the old rows are gone AND the new ones
+        are in (an intermediate state may be invalid; the result may not)."""
+        deferred = getattr(self, "_deferred_validation", None)
+        if deferred is not None:
+            deferred.add(sym)
+            return
+        self._replay_check(conn, sym)
+
     @staticmethod
-    def _validate_ledger(conn, sym: str) -> None:
+    def _replay_check(conn, sym: str) -> None:
         """Replay one symbol: no SELL may exceed shares held at that point."""
         shares = 0.0
         for r in conn.execute("SELECT id, tx_type, quantity, date FROM transactions "
@@ -1254,7 +1273,11 @@ class PortfolioDB:
             new_batch = uuid.uuid4().hex[:12]
             replaced = None
             if replaces:
-                replaced = self.undo_import(replaces, source=source)
+                # remove the old batch's rows only: its own predecessor stays
+                # undone (W1), and the ledger is checked at the end (W3)
+                self._deferred_validation = set()
+                replaced = self.undo_import(replaces, source=source,
+                                            restore_replaced=False)
             max_tx = conn.execute("SELECT COALESCE(MAX(id), 0) FROM transactions").fetchone()[0]
             # re-import dedupe compares with rows that existed BEFORE this
             # batch, counting multiplicity (two identical fills in one file
@@ -1272,6 +1295,10 @@ class PortfolioDB:
                         conn.execute("UPDATE distributions SET amount_per_share=? WHERE id=?",
                                      (float(op["cash"]) / held, op["_dist_id"]))
                         row["price"] = float(op["cash"]) / held
+            if replaces:
+                touched, self._deferred_validation = self._deferred_validation, None
+                for sym in sorted(touched):
+                    self._replay_check(conn, sym)       # LedgerConflict -> nothing written
             added = sum(r["status"] == "add" for r in rows)
             skipped = sum(r["status"] == "skip" for r in rows)
             errors = sum(r["status"] == "error" for r in rows)
@@ -1318,6 +1345,7 @@ class PortfolioDB:
         finally:
             self._shared = None
             self._batch_max_tx, self._dedupe_claims = None, {}
+            self._deferred_validation = None
             conn.close()
         return {"rows": rows, "added": added, "skipped": skipped, "errors": errors,
                 "digest": digest, "batch_id": batch_id, "replaces": replaces or None,
@@ -1481,13 +1509,15 @@ class PortfolioDB:
                 "SELECT * FROM import_batches ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (int(limit),))]
 
-    def undo_import(self, batch_id, source="") -> dict:
+    def undo_import(self, batch_id, source="", *, restore_replaced: bool = True) -> dict:
         """Remove every transaction (and linked distribution) an import batch
         added, as one change. Refused (LedgerConflict, nothing written) if any
         of them was edited since, or removing them breaks a later transaction.
         A batch that replaced another (``run_import(replaces=...)``) also
         restores the replaced batch's rows, with their original ids, in the
         same transaction; the replaced batch is live again.
+        ``restore_replaced=False`` (used by run_import(replaces=...)) removes
+        the batch's rows only and leaves its predecessor undone.
 
         Returns {"batch_id", "removed": n, "audit_ids": [...], "restored": n,
         "restored_batch"}."""
@@ -1505,12 +1535,18 @@ class PortfolioDB:
             syms = {e["after"]["symbol"] for e in entries}
             old = b["replaces_batch"] if "replaces_batch" in b.keys() else None
             restored = 0
-            if old:
+            if old and restore_replaced:
+                # the replaced rows only: UNDO entries tagged with this batch
+                # whose row was never one of this batch's own INSERTs (ids are
+                # AUTOINCREMENT, never reused). A row of this batch the owner
+                # removed one by one is NOT brought back (W2).
+                own = {r[0] for r in conn.execute(
+                    "SELECT tx_id FROM transaction_audit WHERE batch_id=? AND action='INSERT'",
+                    (str(batch_id),))}
                 gone = [self._decode_audit(dict(r)) for r in conn.execute(
                     "SELECT * FROM transaction_audit WHERE batch_id=? AND action='UNDO' "
                     "ORDER BY audit_id", (str(batch_id),))]
-                gone = [g for g in gone if g["tx_id"] not in
-                        {e["tx_id"] for e in entries}]       # the replaced rows only
+                gone = [g for g in gone if g["tx_id"] not in own]
                 for g in gone:
                     row, linked = g["before"], g["linked_distribution"]
                     if conn.execute("SELECT 1 FROM transactions WHERE id=?",
@@ -1540,7 +1576,7 @@ class PortfolioDB:
             conn.execute("UPDATE import_batches SET undone_at=? WHERE batch_id=?",
                          (_utc_now(), str(batch_id)))
         return {"batch_id": str(batch_id), "removed": len(ids), "audit_ids": ids,
-                "restored": restored, "restored_batch": old or None}
+                "restored": restored, "restored_batch": (old or None) if restore_replaced else None}
 
     def _undo_insert(self, conn, entry, source, validate=True) -> int:
         tx_id, after, linked = entry["tx_id"], entry["after"], entry["linked_distribution"]
