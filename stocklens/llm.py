@@ -16,6 +16,13 @@ class LLMError(RuntimeError):
     """Safe diagnostic for the caller."""
 
 
+class ReplyTooLarge(LLMError):
+    """The response exceeded the wire limit before JSON decoding."""
+
+
+_MAX_REPLY_BYTES = 2 * 1024 * 1024
+
+
 class _HTTPStatus(Exception):
     """Only the numeric response status crosses the HTTP boundary."""
 
@@ -116,7 +123,10 @@ def _post(endpoint, payload, timeout_s, key):
         with connection.getresponse() as response:
             if not 200 <= response.status < 300:
                 raise _HTTPStatus(response.status)
-            return json.loads(response.read())
+            data = response.read(_MAX_REPLY_BYTES + 1)
+            if len(data) > _MAX_REPLY_BYTES:
+                raise ReplyTooLarge
+            return json.loads(data)
     finally:
         connection.close()
 
@@ -132,6 +142,7 @@ def chat(cfg: dict, messages: list, timeout_s: float = 180.0, *, transport=None)
 
 def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
     host = ''
+    error = LLMError
     key = None
     token = _active_key.set(None)
     try:
@@ -162,6 +173,9 @@ def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
         _check(reply, key)
         _check(model, key)
         return {'reply': reply.strip(), 'model': model}
+    except ReplyTooLarge:
+        error = ReplyTooLarge
+        kind = error.__name__
     except _HTTPStatus as exc:
         kind = f'HTTPError {exc.args[0]:d}'
     except Exception as exc:
@@ -174,4 +188,4 @@ def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
     if key and key in diagnostic:
         diagnostic = 'LLMError'
     _log.warning('AI analyst error: %s', diagnostic)
-    return LLMError(diagnostic)
+    return error(diagnostic)

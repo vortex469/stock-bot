@@ -173,6 +173,17 @@ def test_http_refusal(server, cfg, status):
     assert len(server.calls) == 1
 
 
+@pytest.mark.parametrize('server', ['http', 'https'], indirect=True)
+def test_reply_limit(server, monkeypatch):
+    # No Content-Length: enforce the limit on bytes actually read.
+    server.body = server.body.ljust(2 * 1024 * 1024)
+    assert analyst.chat('question', {})['reply'] == 'answer'
+    server.body += b' '
+    monkeypatch.setattr(json, 'loads', lambda *_: pytest.fail('oversized reply parsed'))
+    with pytest.raises(analyst.AnalystError, match='^ReplyTooLarge '):
+        analyst.chat('question', {})
+
+
 def test_cross_host_redirect(server):
     server.status = 307
     server.location = f'http://user:{SENTINEL}@localhost:{server.server_port}/redirected'
