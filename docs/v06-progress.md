@@ -161,6 +161,23 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 
 ## Amendments
 
+### A-2026-12-21-3 — percentages are always pct (APPROVED by the owner 2026-12-21)
+
+**What:** A percentage measure is always kind `pct`, with scale `fraction` or
+`percentage_points` as stored. Kind `ratio` covers only non-percentage
+ratios (current ratio, debt/equity, P/E, coverage multiples).
+
+**Why:** after A-2026-12-21-2, a percentage stored as a fraction (e.g. a
+dividend yield of 0.034) fitted both `pct` with scale `fraction` and `ratio`
+("a fraction"). A1's hand-checked kinds need a single answer.
+
+**Impact:** §3.1 only. §3.2 is unchanged: `pct` is compared by its scale
+(A-2026-12-21-2), and the `ratio`-with-`%` rule stays. No change to engine
+values, scoring rules or phase order.
+
+**Approval:** approved by the owner on 2026-12-21, as worded above. Applied to
+`docs/v06-contract.md` §3.1, §10 and §11.
+
 ### A-2026-12-21-2 — A1 recorded packages and field semantics (APPROVED by the owner 2026-12-21, narrower than proposed)
 
 **Approval:** approved by the owner on 2026-12-21, in this form only:

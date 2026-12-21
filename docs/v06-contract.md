@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 and A-2026-12-21-2 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1, A-2026-12-21-2 and A-2026-12-21-3 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -253,10 +253,15 @@ delta and reason).
 records:
 
 - **value**
-- **kind**: `money` | `pct` (a percentage) | `ratio` (a fraction) |
-  `multiple` | `count` | `date` | `text`
+- **kind**: `money` | `pct` (a percentage) | `ratio` (a non-percentage
+  ratio) | `multiple` | `count` | `date` | `text`
 - **scale** (`pct` fields only, required): `fraction` (0.25 means 25 %) or
   `percentage_points` (25 means 25 %). *(A-2026-12-21-2)*
+
+A percentage measure is always kind `pct`, with the scale it is stored in
+(`fraction` or `percentage_points`). Kind `ratio` covers only
+non-percentage ratios (current ratio, debt/equity, P/E, coverage
+multiples). *(A-2026-12-21-3)*
 - **unit**: currency or shares
 - **as_of** and **source**
 
@@ -622,9 +627,21 @@ Q&A follows A because it reuses the validator and fallback.
   explicit percentage scale; the frozen §3.1 and §4 could not represent
   either.
 
+### A-2026-12-21-3 — percentages are always pct (approved by the owner 2026-12-21)
+
+- **§3.1:** a percentage measure is always kind `pct`, with scale `fraction`
+  or `percentage_points` as stored. Kind `ratio` covers only non-percentage
+  ratios (current ratio, debt/equity, P/E, coverage multiples).
+- **§3.2:** unchanged. The `pct` scaling rule of A-2026-12-21-2 stands; the
+  `ratio`-with-`%` rule is kept.
+- **Why:** after A-2026-12-21-2 a percentage stored as a fraction fitted
+  both `pct` (scale `fraction`) and `ratio` ("a fraction"); A1's hand checks
+  need one answer.
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
 - 2026-12-21 rev 3: O1–O4 (§0.2); contract FROZEN.
 - 2026-12-21 A-2026-12-21-1 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-2 approved by the owner (§10).
+- 2026-12-21 A-2026-12-21-3 approved by the owner (§10).
