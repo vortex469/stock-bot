@@ -165,14 +165,15 @@ def test_untrusted_exception(cfg, error):
 
 @pytest.mark.parametrize('body', [{}, {'choices': []}, None, dict(GOOD, model=SENTINEL),
                                   *[{'choices': [{'message': {'content': v}}]}
-                                    for v in ('', '  ', 1, None, SENTINEL, 'Bearer other-placeholder')]])
+                                    for v in ('', '  ', 1, None, SENTINEL)]])
 def test_bad_response(cfg, body):
     with pytest.raises(analyst.AnalystError) as caught:
         analyst.chat('question', {}, transport=FakeTransport(body))
     assert SENTINEL not in repr(caught.value)
 
 
-@pytest.mark.parametrize('text', [SENTINEL, 'Bearer other-placeholder', 'bEaReR other-placeholder'])
+@pytest.mark.parametrize('text', [SENTINEL, 'Authorization: Bearer other-placeholder',
+                                  'note\naUtHoRiZaTiOn: Basic other-placeholder'])
 def test_contamination(cfg, text):
     fake = FakeTransport(GOOD)
     with pytest.raises(analyst.AnalystError):

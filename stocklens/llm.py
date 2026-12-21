@@ -20,6 +20,7 @@ class _HTTPStatus(Exception):
 
 
 _BEARER = re.compile(r'\bBearer\s+\S+', re.IGNORECASE)
+_AUTH_HEADER = re.compile(r'(?:\b|\\n)(?:proxy-)?authorization\s*:', re.IGNORECASE)
 _active_key = ContextVar('llm_key', default=None)
 _LOG_FIELDS = frozenset(vars(logging.LogRecord('', 0, '', 0, '', (), None)))
 
@@ -43,7 +44,7 @@ _log.addFilter(_Redact())
 
 
 def _check(text: str, key: str | None) -> None:
-    if (key and key in text) or _BEARER.search(text):
+    if key and key in text:
         raise ValueError
 
 
@@ -112,6 +113,8 @@ def _attempt(cfg, messages, timeout_s, transport) -> dict | LLMError:
         _check(cfg['model'], key)
         for message in messages:
             _check(message['content'], key)
+            if _AUTH_HEADER.search(message['content']):
+                raise ValueError
         _check(json.dumps(payload), key)
         body = (transport(payload, timeout_s) if transport is not None
                 else _post(endpoint, payload, timeout_s, key))

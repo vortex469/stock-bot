@@ -379,6 +379,23 @@ def test_ai_transport_redaction(client, monkeypatch, caplog):
         assert secret not in ok.text + failure.text + caplog.text + repr(fake.requests)
 
 
+def test_ai_bearer_bonds(client, monkeypatch):
+    from fixtures.llm import FakeTransport
+
+    _set_password(client)
+    monkeypatch.setenv(analyst.DEFAULT_KEY_ENV, 'web-placeholder-only')
+    monkeypatch.setattr(analyst, 'build_context', lambda symbol: {'headline': 'Bearer bonds'})
+    reply = 'Bearer bonds are payable to the holder.'
+    fake = FakeTransport({'choices': [{'message': {'content': reply}}]})
+    chat = analyst.llm.chat
+    monkeypatch.setattr(analyst.llm, 'chat', lambda cfg, messages, timeout, **kw:
+                        chat(cfg, messages, timeout, transport=fake))
+    question = 'What are bearer bonds?'
+    response = client.post('/api/ai/chat', json={'message': question})
+    assert response.status_code == 200 and response.json()['reply'] == reply
+    assert fake.requests[0][0]['messages'][1]['content'].endswith(question)
+
+
 def test_strata_key_resolution(tmp_path, monkeypatch):
     """Key resolution: env var wins; .env fallback parses; never logged."""
     monkeypatch.setattr(config, "DASHBOARD_CONFIG_FILE", tmp_path / "dash.json")
