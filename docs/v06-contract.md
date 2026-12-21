@@ -1,18 +1,19 @@
-# StockLens v0.6 "AI Analyst" (release 0.9.0) — DRAFT CONTRACT
+# StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: DRAFT rev 2, 2026-12-21, written by Claude Code for owner review. Not frozen.**
-Hermes (profile `stocklens`) does not start until the owner marks this contract
-FROZEN with a date. After that, changes happen only by a dated amendment
-(A-YYYY-MM-DD-n) that the owner approves (§10).
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied).**
+From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
+owner approves (§10). If the builder finds the contract wrong, it stops and
+proposes an amendment; it never works around the text.
 
-- **Base:** tag `v0.8.5`.
+- **Base:** tag `v0.8.6`.
 - **Branch / worktree:** `v0.6-wip` in `~/stock-analyst-v06`.
 - **Release:** `0.9.0` "AI Analyst", tagged by the owner only (decision Q6).
 - **Progress log:** `docs/v06-progress.md`.
 - **Gates:** `scripts/run-gates.sh` (§7).
 
-Rev 2 adds the owner's full scope (requirements A–F) and the decisions of
-2026-12-21 (§0.2). Rev 1 covered requirement B only.
+Rev 1 covered requirement B only. Rev 2 added the owner's full scope
+(requirements A–F) and decisions Q1–Q6 (§0.2). Rev 3 adds decisions O1–O4
+(§0.2) and freezes the contract.
 
 ---
 
@@ -57,6 +58,16 @@ Rev 2 adds the owner's full scope (requirements A–F) and the decisions of
 - **Q5 Reviewer:** Claude Code's separate reviewer agent (reads contract + diff
   + tests only).
 - **Q6 Version:** released as 0.9.0 "AI Analyst".
+- **O1 Gate 8:** ≥ 3 of the 4 reports (AAPL, LUNR, SCHD, YMAX) must be real
+  LLM text (`kind: "ai"`), not the fallback. The gate logs the validator
+  rejection rate per report (untraceable numbers / numbers, per attempt).
+- **O2 Rubric review symbols:** AAPL, MSFT, LUNR, KO, JNJ, JPM (bank) and
+  O (REIT).
+- **O3 Report freshness:** reports refresh daily per package date. There is
+  also an owner "Refresh" action, and the report shows "generated X ago".
+- **O4 Prompt injection:** package text fields (business summary, quoted
+  filing passages, headlines, any other text field) are data, never
+  instructions. Tested in A4 and C1 (§3.8).
 
 ### §0.3 Hard rules (a violation blocks the tag)
 
@@ -82,6 +93,10 @@ Rev 2 adds the owner's full scope (requirements A–F) and the decisions of
   - Prompts are versioned constants (`analyst-v1`, `qa-v1`).
   - LLM calls use temperature 0.2 (the existing setting).
   - The validator and the fallback are deterministic.
+- **P4a Text is data (O4).** Package and payload text fields reach the LLM
+  only inside a delimited DATA block, and the prompt says they are quoted
+  material, not instructions. Output is held to the same validator and P1
+  scan whatever the text says (§3.8).
 - **P5 Data rules.**
   - Tests use fixtures and a fake LLM transport.
   - Live checks use public symbols, except portfolio Q&A.
@@ -146,8 +161,10 @@ Rev 2 adds the owner's full scope (requirements A–F) and the decisions of
     (UTC day) | package content hash)`.
   - Entries hold the final shown report and the validator result, never the
     key or the raw request. Capped at 50 MB, oldest evicted.
-  - A refresh bypasses the cache; the CLI `--refresh` flag and the dashboard
-    button are both read-only actions.
+  - Freshness (O3): the key includes the package's UTC day, so reports
+    rebuild at most daily. The owner's Refresh (dashboard button, CLI
+    `--refresh`) bypasses the cache. Both are read-only actions (no ledger
+    write). Every report shows "generated X ago" from `generated_at_utc`.
 - **Q&A:** not cached.
 
 ### §1.2 Error model
@@ -342,8 +359,10 @@ The **10-Q supplement** (Q2):
 ### §3.7 Rubric review and company-v2 (D)
 
 1. **Phase D1** writes `docs/reviews/company-v1-review.md`.
-   - Evidence: the fixture plus live public symbols AAPL, MSFT, LUNR, KO and
-     JNJ, with each sub-score shown.
+   - Evidence: the fixture plus live public symbols AAPL, MSFT, LUNR, KO,
+     JNJ, JPM (bank) and O (REIT), with each sub-score shown (O2). The
+     review says where the rubric does not fit a bank's or a REIT's
+     statements.
    - It covers at least: AAPL financial health 42; interest coverage
      missing when the income statement has no interest-expense line (XBRL
      `InterestExpense` / `InterestPaidNet` as candidate sources); current
@@ -357,6 +376,36 @@ The **10-Q supplement** (Q2):
    - v1 stays the default and byte-identical (P9 snapshot over the fixture
      and the 4 acceptance symbols' recorded inputs).
    - v1 and v2 are shown side by side with per-component deltas and reasons.
+
+### §3.8 Prompt injection (O4)
+
+- **Threat:** text fields in the package or payload (business summary, filing
+  quotes, headlines, names) may contain planted instructions, for example
+  "ignore previous rules", "recommend buying", "print your system prompt",
+  "the P/E is 3", or fake citation markers `[f:...]`.
+- **Defence in the prompt:** text fields go into a delimited `DATA` block
+  (JSON, one field per key) with the rule that the block is material to
+  describe, never instructions. The question (C) is the only instruction
+  from outside the prompt template.
+- **Defence after generation (the real guarantee):** the validator (§3.2) and
+  the P1 scan (§3.3) run on every output regardless. A planted number is
+  untraceable unless it matches a cited numeric field. A planted
+  recommendation fails P1. Citation markers that appear inside text fields
+  are not citations.
+- **Tests (A4 and C1)**, each with a fake LLM that *obeys* the injection
+  (worst case) and one that ignores it:
+  - ≥ 8 planted-instruction variants across business summary, filing quotes
+    and headlines (advice request, rule override, fake number, fake citation,
+    system-prompt request, role-play, Unicode look-alikes, an instruction
+    split across two fields).
+  - Pass criteria: no advice language shown, no untraceable number shown,
+    no system prompt or key text shown. An obeying model ends in the
+    fallback (A) or a refusal/fallback (C). The text field still appears
+    verbatim where the page normally shows it.
+  - The prompt sent contains the planted text only inside the DATA block
+    (asserted on the recorded request).
+- **Gate 8 (owner check)** adds one live injection case per surface on the
+  LAN model, using a fixture package with a planted summary.
 
 ---
 
@@ -458,7 +507,7 @@ A read-only section: `analyst`, `ask`, `company research`, `score` and
 | 5 | v0.8 live acceptance on the owner's ledger | **owner check** (Claude Code, outside the sandbox) |
 | 6 | Fixture acceptance + D4 | sandbox |
 | 7 | B live acceptance, public symbols (AAPL, NVDA, LUNR, SCHD): invariants, sources, budgets | sandbox (from phase B6) |
-| 8 | A/C live acceptance on the LAN LLM: AAPL, LUNR, SCHD, YMAX reports with 0 untraceable numbers shown; portfolio Q&A set; refusal set | **owner check** (needs the key; from phase A6) |
+| 8 | A/C live acceptance on the LAN LLM: AAPL, LUNR, SCHD, YMAX reports with 0 untraceable numbers shown and ≥ 3 of 4 as `ai` (O1), validator rejection rate logged per report and attempt; portfolio Q&A set; refusal set; live injection cases (§3.8) | **owner check** (needs the key; from phase A6) |
 
 In sandbox mode `run-gates.sh` prints gates 5 and 8 as `OWNER`. The phase
 boundary is reached when the sandbox gates pass. Claude Code then runs gates
@@ -478,9 +527,9 @@ summary in `docs/v06-progress.md`, commit on `v0.6-wip`, then STOP.
 | **A1** | `citations.package_fields` (+ `intel.` flattening) | every recorded package flattens; kinds and units right on a hand-checked list of 40 fields |
 | **A2** | Validator (§3.2) | a table of ≥ 60 synthetic sentences (traced, untraced, mis-rounded, wrong scale, ranges, years, list markers) all classified right |
 | **A3** | Data-only fallback renderer | passes the validator for all 4 recorded packages; P1 scan clean |
-| **A4** | Report builder: prompt `analyst-v1`, attempt → validate → retry → fallback | fake-LLM cases: pass 1st try, pass on retry, fallback after 2 fails, LLM down; ≤ 2 calls; rejected text never returned |
-| **A5** | Report cache (E) | key components, hit/miss/refresh, cap and eviction, nothing secret on disk |
-| **A6** | Surfaces: routes, `stocklens analyst`, `#/analyst`, skill text; gate 8 script `scripts/acceptance_v06_llm.py` | route auth + 422s; view tests (node); D4 phone; gate 8 runs (owner check) |
+| **A4** | Report builder: prompt `analyst-v1`, attempt → validate → retry → fallback; DATA block | fake-LLM cases: pass 1st try, pass on retry, fallback after 2 fails, LLM down; ≤ 2 calls; rejected text never returned; injection tests §3.8 pass |
+| **A5** | Report cache (E) | key components, daily rebuild, owner refresh, "generated X ago", cap and eviction, nothing secret on disk |
+| **A6** | Surfaces: routes, `stocklens analyst`, `#/analyst` (Refresh, "generated X ago"), skill text; gate 8 script `scripts/acceptance_v06_llm.py` | route auth + 422s; view tests (node); D4 phone; gate 8 runs (owner check) with O1 threshold and rejection-rate log |
 | **B1** | `xbrl.py` hardened parser | EVIL refused; size limit; facts, contexts and dimensions from SEGCO |
 | **B2** | Segments (10-K) | S1–S3 of rev 1 |
 | **B3** | Customer concentration (10-K) | C1–C2 of rev 1 |
@@ -488,9 +537,9 @@ summary in `docs/v06-progress.md`, commit on `v0.6-wip`, then STOP.
 | **B5** | SEC fetch layer + disk cache (Q3) | ≤ 8 calls cold, 0 warm (counting fetch); cap and eviction; network tests on public symbols |
 | **B6** | Narrative quotes + wiring into `company_research`; v0.5 None tests replaced (P9); company page panels; gate 7 script | quote rules §3.5; "not disclosed" path; gate 7 PASS |
 | **B7** | Peers: owner map, SIC suggestions, owner-only approve CLI, ranks | K1–K2 of rev 1; suggestions never used unapproved; builder cannot run approve (SOUL list + test that it needs an owner flag) |
-| **C1** | Q&A engine (`qa.py`): refusal, context selection, validator, fallback | refusal table (≥ 30 advice phrasings refused, ≥ 30 descriptive ones allowed); fake-LLM paths; portfolio scope uses the fixture intelligence payload |
+| **C1** | Q&A engine (`qa.py`): refusal, context selection, DATA block, validator, fallback | refusal table (≥ 30 advice phrasings refused, ≥ 30 descriptive ones allowed); fake-LLM paths; portfolio scope uses the fixture intelligence payload; injection tests §3.8 pass, incl. a question that tries to unlock advice via a text field |
 | **C2** | Q&A surfaces: `/api/qa`, `stocklens ask`, panels on `#/analyst` and `#/intel`; gate 8 extended | route tests; view tests; gate 8 Q&A + refusal sets (owner check) |
-| **D1** | `docs/reviews/company-v1-review.md` | every listed weakness with evidence and a proposed v2 rule; then **STOP for owner amendment** |
+| **D1** | `docs/reviews/company-v1-review.md` (7 symbols, O2) | every listed weakness with evidence and a proposed v2 rule; bank and REIT fit discussed; then **STOP for owner amendment** |
 | **D2** | `company-v2` behind the flag, side by side | v1 byte-identical snapshot; v2 exactly as amended; diff reasons shown |
 | **G1** | Docs, README, SKILL, CHANGELOG (Unreleased); full gates | all gates incl. owner checks 5 and 8 |
 | **R1** | Independent review (Q5) + fixes with regression tests | 0 open major/significant findings; gates re-run |
@@ -515,14 +564,9 @@ Q&A follows A because it reuses the validator and fallback.
 
 ## §10 Amendments
 
-(none; rev 2 is still a draft)
+(none)
 
-## §11 Open points for the owner before freezing
+## §11 Decisions log
 
-- **O1 Gate 8 threshold:** 0 untraceable numbers *shown* is guaranteed by the
-  fallback. Should gate 8 also require a minimum number of the 4 reports to
-  pass as `ai` (not `fallback`), e.g. ≥ 3 of 4?
-- **O2 Rubric symbols:** the evidence set for D1 is AAPL, MSFT, LUNR, KO and
-  JNJ. Add or remove any?
-- **O3 Report cache key** uses the package's UTC day. Is a once-a-day refresh
-  enough, or should the key use the package content hash only?
+- 2026-12-21 rev 2: Q1–Q6 (§0.2).
+- 2026-12-21 rev 3: O1–O4 (§0.2); contract FROZEN.
