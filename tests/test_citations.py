@@ -30,6 +30,11 @@ def test_statement_period_formats(period):
     assert fields['statements.quarterly.revenue.' + period]['as_of'] == period
 
 
+def test_public_recording_groups():
+    assert {p.stem for p in (ROOT / 'public').glob('*.json')} == set(SYMBOLS)
+    assert {p.stem for p in (ROOT / 'public_partial').glob('*.json')} == {'JPM', 'O'}
+
+
 def test_field_provenance():
     from stocklens.citations import package_fields
 
@@ -163,7 +168,7 @@ def check(fields, path, value, expected):
 def test_recorded_bank_and_reit_statements(symbol, label, value, unit):
     from stocklens.citations import package_fields
 
-    pkg = load('public', symbol)
+    pkg = load('public_partial', symbol)
     assert pkg['symbol'] == symbol
     fields = package_fields(pkg)
     assert fields.metadata['skipped_statement_labels'] == []
@@ -336,7 +341,7 @@ def unregistered_families(intel_payload):
             yield numeric_family(path, row)
 
     observed = set(families(intel_payload, ('intel',)))
-    for group in ('public', 'synthetic'):
+    for group in ('public', 'public_partial', 'synthetic'):
         for recording in (ROOT / group).glob('*.json'):
             observed.update(families(load(group, recording.stem)))
     return observed.difference(REGISTRY)
