@@ -75,7 +75,7 @@ clients as a generic 503, never echoed.
 | Route | Contents |
 |---|---|
 | `#/market` | Watchlist quotes with staleness badges, monitor status, Quick Quote (per-feed) |
-| `#/chart` | Plotly candlesticks + SMA/EMA/BB/VWAP overlays, support/resistance zones, RSI/MACD/stochastic/volume panes (each lower pane ~20%, at most 45% together; price takes the rest; no empty pane), legend below the plot; on touch screens the chart is static so swipes scroll the page, "Pan / zoom chart" enables pan + pinch zoom |
+| `#/chart` | Plotly candlesticks + SMA/EMA/BB/VWAP overlays, support/resistance zones, RSI/MACD/stochastic/volume panes (each lower pane ~20%, at most 45% together; price takes the rest; no empty pane), legend below the plot; on touch screens the chart is static so swipes scroll the page, "Pan / zoom chart" enables pan + pinch zoom. Periods follow the timeframe: intraday offers 1d (one session) and 5d first, then only what the provider allows (1m: 1d/5d; 5m, 15m: up to 1mo; 1h: up to 1y); daily/weekly offer 1mo–5y. Period 1d turns VWAP on (off again on leaving 1d unless you toggled it yourself) |
 | `#/analyze` | Indicators, support/resistance, divergences, patterns, scenario outlook |
 | `#/portfolio` | Positions, totals, transactions (newest first; inline Edit, Delete with confirm, Undo in the toast and under "Recent changes"), CSV import (StockLens CSV, Schwab Positions, Schwab Transactions: Preview table of what is added/skipped and why, then Confirm; each import undoable as one batch) |
 | `#/dividends` | Distribution history + projected income (an estimate, never a forecast) |

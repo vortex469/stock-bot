@@ -732,6 +732,39 @@ VIEWS.market = {
 
 const CHART_TIMEFRAMES = ['1d', '1wk', '1h', '15m', '5m', '1m'];
 const CHART_PERIODS = ['1mo', '3mo', '6mo', '1y', '2y', '5y'];
+// Intraday timeframes: 1d (one session) and 5d first, then only periods
+// within the provider's lookback (config.TIMEFRAMES: 1m <= 7d, 5m/15m <= 60d,
+// 1h <= 730d); a longer period is refused upstream and never offered here.
+const CHART_INTRADAY_PERIODS = {
+  '1m': ['1d', '5d'],
+  '5m': ['1d', '5d', '1mo'],
+  '15m': ['1d', '5d', '1mo'],
+  '1h': ['1d', '5d', '1mo', '3mo', '6mo', '1y'],
+};
+// CHART PERIOD RULES START (pure; tests/test_chart_timeframes.py runs them in node)
+function chartPeriodsFor(tf) {
+  return CHART_INTRADAY_PERIODS[tf] || CHART_PERIODS;
+}
+// a timeframe change keeps the period when allowed, else 1d (intraday) / 6mo
+function chartPeriodAfterTf(tf, period) {
+  if (chartPeriodsFor(tf).includes(period)) return period;
+  return CHART_INTRADAY_PERIODS[tf] ? '1d' : '6mo';
+}
+// period 1d (one session) turns VWAP on; leaving 1d turns it off again only
+// when it was turned on here (state.vwapAuto). A VWAP chip click clears vwapAuto.
+function chartSetPeriod(state, period) {
+  const was = state.period;
+  state.period = period;
+  if (period === '1d' && was !== '1d' && !state.overlays.has('vwap')) {
+    state.overlays.add('vwap');
+    state.vwapAuto = true;
+  } else if (period !== '1d' && was === '1d' && state.vwapAuto) {
+    state.overlays.delete('vwap');
+    state.vwapAuto = false;
+  }
+  return state;
+}
+// CHART PERIOD RULES END
 const CHART_OVERLAYS = ['sma20', 'sma50', 'sma200', 'ema12', 'ema26', 'bb', 'vwap'];
 const CHART_PANES = ['volume', 'rsi', 'macd', 'stoch'];
 
@@ -744,6 +777,7 @@ VIEWS.chart = {
       period: '6mo',
       overlays: new Set(['sma20', 'bb']),
       panes: new Set(['volume', 'rsi']),
+      vwapAuto: false,
     };
 
     const chartBox = el('div', { id: 'chart-container' });
@@ -758,8 +792,15 @@ VIEWS.chart = {
         class: 'input', type: 'text', value: state.symbol, placeholder: 'SYMBOL',
         spellcheck: 'false', autocapitalize: 'characters', style: 'text-transform:uppercase;width:120px',
       });
-      const tfSel = selectEl(CHART_TIMEFRAMES, state.timeframe, { onchange: (e) => { state.timeframe = e.target.value; load(); } });
-      const perSel = selectEl(CHART_PERIODS, state.period, { onchange: (e) => { state.period = e.target.value; load(); } });
+      const tfSel = selectEl(CHART_TIMEFRAMES, state.timeframe, { onchange: (e) => {
+        state.timeframe = e.target.value;
+        chartSetPeriod(state, chartPeriodAfterTf(state.timeframe, state.period));
+        buildControls(); load();
+      } });
+      const perSel = selectEl(chartPeriodsFor(state.timeframe), state.period, { onchange: (e) => {
+        chartSetPeriod(state, e.target.value);
+        buildControls(); load();
+      } });
       const go = () => {
         const s = symIn.value.trim().toUpperCase();
         if (!s) { toast('Enter a symbol first', 'warn'); return; }
@@ -779,6 +820,7 @@ VIEWS.chart = {
         el('span', { class: 'dim', style: 'font-size:12px' }, 'Overlays:'),
         ...CHART_OVERLAYS.map((o) => chip(o, state.overlays.has(o), () => {
           if (state.overlays.has(o)) state.overlays.delete(o); else state.overlays.add(o);
+          if (o === 'vwap') state.vwapAuto = false;      // the owner's choice now
           buildControls(); load();
         })));
       const pnRow = el('div', { class: 'btn-group' },
