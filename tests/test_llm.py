@@ -285,16 +285,26 @@ def test_isolated_log_handler(cfg, monkeypatch):
     assert stream.getvalue() == 'value=[REDACTED]\n'
 
 
+# Capture the unwrapped methods at collection, before tests start the dashboard.
+_HANDLER_FILTER = logging.Handler.filter
+_HANDLER_FORMAT = logging.Handler.format
+
+
 @pytest.fixture
 def fresh_factory(monkeypatch):
     # Start from a process where redaction has never been installed.
     from stocklens import llm
     original = logging.getLogRecordFactory()
     monkeypatch.setattr(llm, '_base_factory', None)
+    monkeypatch.setattr(llm, '_handlers_installed', False)
+    monkeypatch.setattr(logging.Handler, 'filter', _HANDLER_FILTER)
+    monkeypatch.setattr(logging.Handler, 'format', _HANDLER_FORMAT)
     monkeypatch.setattr(llm._redact, 'source', None)
     logging.setLogRecordFactory(logging.LogRecord)
-    yield
-    logging.setLogRecordFactory(original)
+    try:
+        yield
+    finally:
+        logging.setLogRecordFactory(original)
 
 
 def _isolated_logger(name, monkeypatch):
@@ -307,8 +317,14 @@ def _isolated_logger(name, monkeypatch):
 
 def test_redaction_before_first_call(cfg, fresh_factory, monkeypatch):
     # S3: the app installs redaction at startup, before any AI call is made.
+    from stocklens import llm
     from stocklens.web.app import create_app
+    assert not llm._handlers_installed
+    before = logging.Handler.filter, logging.Handler.format
     create_app()
+    assert logging.Handler.filter is not before[0]
+    assert logging.Handler.format is not before[1]
+    assert logging.getLogRecordFactory() is not logging.LogRecord
     logger, stream = _isolated_logger('unrelated.startup', monkeypatch)
     logger.warning('config key=%s', SENTINEL)
     logger.warning('Authorization: Bearer other-placeholder')

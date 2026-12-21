@@ -11,7 +11,7 @@ is run by Claude Code outside the sandbox at each phase review.
 | Phase | State |
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
-| F1 LLM transport + redaction | fixes done, reviewed, gates pass (sandbox; owner checks pending) |
+| F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
 
 ## F1 — 2026-12-21
 
@@ -126,6 +126,29 @@ inspect the record before output, including broken formats and late handlers.
 
 ```text
 == summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## F1 closeout — 2026-12-21
+
+`fresh_factory` now resets and restores the handler filter, formatter and
+installation flag alongside the record factory. All 60 transport tests passed.
+Negative control: disabling startup installation in memory made
+`test_redaction_before_first_call` fail at the handler filter assertion.
+
+Known minor: redaction can repeat key lookups per log record, including file
+reads when the environment variable is absent. No key value is cached.
+
+Sandbox rerun after the fixture change (owner results above reported separately):
+
+```text
 1 offline suite (sandbox)          PASS
 1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
 2 network suite                    PASS
