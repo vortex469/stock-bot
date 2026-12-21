@@ -36,7 +36,9 @@ from stocklens.web.auth import require_session
 _PROVIDER_WINDOW_SECONDS = 30
 _PROVIDER_MAX_CALLS = 14
 
-_TIMEFRAMES = {"1m", "5m", "15m", "1h", "1d", "1w"}
+# every timeframe the Chart / Analyze pages offer (web/static/app.js), all
+# keys of config.TIMEFRAMES; "1wk" is the weekly key ("1w" was never valid)
+_TIMEFRAMES = {"1m", "5m", "15m", "1h", "1d", "1wk"}
 
 
 # --------------------------------------------------------------------------- #

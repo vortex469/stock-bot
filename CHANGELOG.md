@@ -3,6 +3,26 @@
 All notable changes to StockLens. Versions before 0.5.0 are recorded in
 their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 
+## [0.8.3] — 2026-12-21
+
+Chart fixes, found in the dashboard log after the 0.8.2 restart.
+
+### Fixed
+- **Intraday charts (1m, 5m, 15m, 1h) failed with a server error.** The
+  chart set the x-axis `rangebreaks` to `{}` for intraday bars, which plotly
+  rejects; it is now an empty list (no weekend breaks, as intended). Present
+  since 0.2.0.
+- **Weekly (1wk) on the Chart and Analyze pages was refused (400).** The
+  route allowed `"1w"`, a timeframe no data provider accepts; it now allows
+  `"1wk"`, the key the pages send. `1w` is still refused.
+
+### Tests
+- `tests/test_chart_timeframes.py` reads the Chart and Analyze pages'
+  timeframe and period lists from `web/static/app.js` and checks every
+  timeframe × period renders (default and all panes), every Analyze
+  timeframe is accepted, and every listed timeframe is one the data layer
+  knows. 32 of its 44 tests fail on 0.8.2.
+
 ## [0.8.2] — 2026-12-21
 
 Fixes from the v0.8.1 independent review (`docs/reviews/v0.8.1-review.md`),

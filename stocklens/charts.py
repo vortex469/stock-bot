@@ -228,7 +228,9 @@ def build_chart(
     )
     # every rangeslider off (one per shared x axis)
     fig.update_xaxes(rangeslider_visible=False)
-    fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])] if tf in ("1d", "1wk", "1mo") else {})
+    # weekend gaps hidden on daily+ bars only; intraday gets NO rangebreaks
+    # (an empty list: plotly rejects {} here, which 500ed every intraday chart)
+    fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])] if tf in ("1d", "1wk", "1mo") else [])
     return fig
 
 
