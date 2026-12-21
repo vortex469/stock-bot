@@ -190,7 +190,8 @@ _balance = (
     'Total Non Current Assets', 'Total Non Current Liabilities Net Minority Interest', 'Total Tax Payable',
     'Tradeand Other Payables Non Current', 'Treasury Stock', 'Work In Process', 'Working Capital',
 )
-for frequency in ('annual', 'quarterly', 'ttm'):
+_FREQUENCIES = ('annual', 'quarterly', 'ttm')
+for frequency in _FREQUENCIES:
     root = 'statements.' + frequency
     _register(root + '.revenue', MONEY, '@')
     for section, measure, rows in (
@@ -256,6 +257,16 @@ _register('intel.risk.weights', FRACTION, '*')
 _register('intel.risk.window', COUNT, 'days')
 _register('intel.risk.worst_month', POINTS, 'return_pct')
 _register('intel.risk.worst_quarter', POINTS, 'return_pct')
+
+
+def unknown_statement_label(path):
+    """Only provider line items are open-ended, not derived metrics or periods."""
+    if (len(path) in (4, 5) and path[0] == 'statements' and path[1] in _FREQUENCIES
+            and path[2] in ('income', 'balance_sheet', 'cash_flow') and isinstance(path[3], str)
+            and (len(path) == 4 or isinstance(path[4], str) and PERIOD.fullmatch(path[4]))
+            and (*path[:4], _Slot.PERIOD) not in REGISTRY):
+        return path[3]
+    return None
 
 
 def numeric_family(path, row):

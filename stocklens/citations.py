@@ -2,7 +2,7 @@
 import math
 
 from .citation_measures import PERIOD as _PERIOD
-from .citation_measures import REGISTRY, numeric_family
+from .citation_measures import REGISTRY, numeric_family, unknown_statement_label
 from .fundamentals import REVENUE_ALIASES
 
 _SHARES = {
@@ -36,8 +36,17 @@ def _as_of(row, inherited):
     return inherited
 
 
+class CitationIndex(dict):
+    """Keep diagnostics out of the mapping of citable paths."""
+
+    def __init__(self):
+        super().__init__()
+        self.metadata = {}
+
+
 def _flatten(payload, prefix):
-    fields = {}
+    fields = CitationIndex()
+    skipped = set()
 
     def visit(value, path, as_of, source, currency, row, sources):
         if isinstance(value, dict):
@@ -78,6 +87,10 @@ def _flatten(payload, prefix):
         elif type(value) in (int, float) and math.isfinite(value):
             family = numeric_family(('intel', *path) if prefix else path, row)
             if family not in REGISTRY:
+                label = None if prefix else unknown_statement_label(path)
+                if label is not None:
+                    skipped.add(label)
+                    return
                 raise ValueError(f'Unknown numeric family: {family}')
             kind, scale = REGISTRY[family]
         else:
@@ -92,6 +105,8 @@ def _flatten(payload, prefix):
 
     default_source = 'portfolio_intelligence' if prefix else 'company_package'
     visit(payload, (), payload.get('generated_at_utc'), default_source, 'USD', {}, {})
+    if not prefix:
+        fields.metadata['skipped_statement_labels'] = sorted(skipped)
     return fields
 
 

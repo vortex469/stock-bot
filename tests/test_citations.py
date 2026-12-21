@@ -190,13 +190,30 @@ def test_frozen_packages(group, symbol):
 @pytest.mark.parametrize('payload', [
     {'health': {'new_margin': 1}}, {'score': {'new_score': 1}},
     {'valuation': {'new_pct': 1}}, {'unexpected': {'pe': 1}},
-    {'statements': {'annual': {'income': {'New Metric': {'2025-12-31': 1}}}}},
+    {'statements': {'annual': {'derived': {'New Metric': {'2025-12-31': 1}}}}},
+    {'statements': {'annual': {'other': {'New Metric': {'2025-12-31': 1}}}}},
+    {'statements': {'weekly': {'income': {'New Metric': {'2025-12-31': 1}}}}},
+    {'statements': {'annual': {'income': {'Revenue': {'bad period': 1}}}}},
 ])
 def test_unknown_company_family_raises(payload):
     from stocklens.citations import package_fields
 
     with pytest.raises(ValueError, match='Unknown numeric family'):
         package_fields(payload)
+
+
+def test_unknown_statement_rows_are_uncitable_and_recorded_by_name_only():
+    from stocklens.citations import package_fields
+
+    row = {'2024': 92345, '2025': 98765}
+    fields = package_fields({'statements': {'annual': {
+        'income': {'Unknown': row, 'Revenue': {'2025-12-31': 10}},
+        'balance_sheet': {'Unknown': row}, 'cash_flow': {'Another': row},
+    }}})
+    assert fields.metadata == {'skipped_statement_labels': ['Another', 'Unknown']}
+    assert set(fields) == {'statements.annual.income.Revenue.2025-12-31',
+                           'statements.annual.revenue.2025-12-31'}
+    assert package_fields({}).metadata['skipped_statement_labels'] == []
 
 
 @pytest.mark.parametrize('payload', [
