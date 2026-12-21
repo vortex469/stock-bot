@@ -577,13 +577,10 @@ def test_statements_tables_use_display_periods():
     assert "...periods.map" not in body  # tables never use the raw oldest-first list
 
 
-def _node():
-    import os
-    import shutil
-    return os.environ.get("STOCKLENS_NODE") or shutil.which("node")
+from jsruntime import node as _node  # noqa: E402
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_display_periods_newest_first_non_empty_capped(tmp_path):
     # regression: LUNR annual showed 2021-2023 (2021 empty) because columns
     # ran oldest-first and the latest years scrolled off-screen
@@ -649,7 +646,7 @@ def test_statement_tables_have_sticky_label_column():
     assert "position: sticky" in block and "left: 0" in block and "background:" in block
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_find_row_prefers_exact_label(tmp_path):
     # regression: substring-first matched "Normalized EBITDA" for "ebit" and
     # a longer Net Income variant for "net income" (LUNR income table)
@@ -701,7 +698,7 @@ def test_fcf_yield_tile_has_no_fraction_label():
     assert "coDcfReason(d)" in vc and "'not calculable')" not in vc
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_dcf_reason_surfaces_backend_note(tmp_path):
     import json
     import subprocess
@@ -742,7 +739,7 @@ def test_growth_chart_has_legend_and_nm_caption():
     assert "...growthLegend" in st and "n/m, not plotted" in st
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_dcf_assumption_rows_value_and_source(tmp_path):
     import json
     import subprocess
@@ -774,7 +771,7 @@ def test_dcf_assumption_rows_value_and_source(tmp_path):
 # --------------------------------------------------------------------------- #
 # SCHD (ETF) round
 # --------------------------------------------------------------------------- #
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_bar_chart_zero_baseline_and_rotated_labels(tmp_path):
     import json
     import subprocess
@@ -832,7 +829,7 @@ def test_no_developer_text_in_user_strings():
 # --------------------------------------------------------------------------- #
 # AAPL round
 # --------------------------------------------------------------------------- #
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_money_format_trillions_and_ratings_period(tmp_path):
     import json
     import subprocess
@@ -903,7 +900,7 @@ def test_portfolio_tiles_dollar_formatted():
         assert f"fmtUsd({k})" in view
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_fmt_usd_signed(tmp_path):
     import json
     import subprocess
@@ -986,7 +983,7 @@ def test_portfolio_transactions_ui_wiring():
     assert "const body = { date: dateIn.value, note: noteIn.value };\n          if (!isDiv)" in view
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_toast_action_button_runs_and_closes(tmp_path):
     import subprocess
     js = _app_js()

@@ -2,8 +2,6 @@
 legend below the plot, merged S/R zones with spread margin labels, and the
 touch/narrow client config."""
 import json
-import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -94,8 +92,7 @@ def test_sr_labels_in_right_margin_not_over_candles():
     assert fig.layout.margin.r >= 80
 
 
-def _node():
-    return os.environ.get("STOCKLENS_NODE") or shutil.which("node")
+from jsruntime import node as _node  # noqa: E402
 
 
 def _pick(js, name):
@@ -103,7 +100,7 @@ def _pick(js, name):
     return js[i:js.index("\n}\n", i) + 2]
 
 
-@pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE or put node on PATH)")
+@pytest.mark.needs_node
 def test_client_touch_static_until_tap_and_narrow_margins(tmp_path):
     js = (Path(__file__).resolve().parent.parent / "web" / "static" / "app.js").read_text()
     script = tmp_path / "c.js"

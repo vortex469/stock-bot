@@ -138,6 +138,15 @@ def pytest_runtest_protocol(item, nextitem):
         _guard["active"] = False
 
 
+def pytest_runtest_setup(item):
+    """A test marked needs_node FAILS when no JS runtime resolves: a missing
+    dependency must never turn a gate green by skipping (tests/jsruntime.py)."""
+    if item.get_closest_marker("needs_node"):
+        import jsruntime
+        if not jsruntime.node():
+            pytest.fail(f"MISSING DEPENDENCY: {jsruntime.missing_reason()}", pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _isolated_paths(request, tmp_path_factory, monkeypatch):
     """Fresh data/config locations per test, then fail on any real access."""

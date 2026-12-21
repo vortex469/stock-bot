@@ -99,6 +99,8 @@ def main() -> int:
                            cwd=ROOT, capture_output=True, text=True, env=os.environ.copy())
         ok = r.returncode == 0
         print(f"D4  {'PASS' if ok else 'FAIL'}  Playwright structural checks, 4 viewports")
+        if not ok:  # fixture data only: safe to show; a missing Chromium lib must be visible
+            print("\n".join((r.stdout + r.stderr).strip().splitlines()[-15:]))
         fails += not ok
         total += 1
     print(f"summary: {total - fails}/{total} PASS")

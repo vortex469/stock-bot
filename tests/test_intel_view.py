@@ -5,9 +5,7 @@ in web/static/app.js, run against a small fake DOM with the composer's
 payload for the §4 fixture.
 """
 import json
-import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,11 +18,10 @@ STATIC = Path(__file__).resolve().parent.parent / "web" / "static"
 APP = (STATIC / "app.js").read_text()
 
 
-def _node():
-    return os.environ.get("STOCKLENS_NODE") or shutil.which("node")
+from jsruntime import node as _node  # noqa: E402
 
 
-needs_node = pytest.mark.skipif(not _node(), reason="no JS runtime (set STOCKLENS_NODE)")
+needs_node = pytest.mark.needs_node
 
 
 def view_source() -> str:

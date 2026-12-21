@@ -143,7 +143,17 @@ Timeframes: `1m 2m 5m 15m 30m 1h 60m 1d 1wk 1mo` (provider limits apply:
 ```bash
 cd ~/stock-analyst && .venv/bin/python -m pytest        # offline suite (default)
 .venv/bin/python -m pytest -m network                   # live-data smoke tests
+scripts/run-gates.sh                                    # every release gate, in order
 ```
+
+Tests marked `needs_node` run `app.js`/`sw.js` in node: they **fail** (never
+skip) unless `STOCKLENS_NODE` points at a node binary or `node` is on PATH.
+`scripts/run-gates.sh` sets `STOCKLENS_NODE` and Chromium's `LD_LIBRARY_PATH`
+(override with `STOCKLENS_NODE` / `STOCKLENS_CHROMIUM_LIBS`), checks both
+work before running anything (exit 2 if not), then runs the offline suite,
+network suite, `verify --offline`, the integration smoke, live acceptance
+(read-only ledger copy) and fixture acceptance + D4. Any skipped test fails
+its gate. Exit 0 only when every gate passes.
 
 Another data folder: set `STOCKLENS_DATA_DIR` (and optionally
 `STOCKLENS_CHART_DIR`, `STOCKLENS_REPORT_DIR`, `STOCKLENS_CREDENTIALS`,
