@@ -3,6 +3,26 @@
 All notable changes to StockLens. Versions before 0.5.0 are recorded in
 their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 
+## [0.8.4] — 2026-12-21
+
+### Added
+- **Chart page: 1d and 5d periods for intraday timeframes**, with **VWAP on
+  by default for period 1d** (one session). Leaving 1d turns VWAP off again
+  only if it was turned on automatically; a click on the VWAP chip is the
+  owner's choice and is kept.
+
+### Fixed
+- The Chart page offered periods the provider refuses for intraday bars
+  (e.g. 1m × 1y). Periods now follow the timeframe: 1m 1d/5d; 5m, 15m
+  1d/5d/1mo; 1h 1d … 1y; daily/weekly 1mo … 5y. Changing the timeframe keeps
+  the period when allowed, else picks 1d (intraday) or 6mo.
+
+### Tests
+- `tests/test_chart_timeframes.py`: every offered timeframe × period renders;
+  intraday lists start 1d, 5d and stay within `config.TIMEFRAMES` lookbacks;
+  a 1d chart draws VWAP; the period/VWAP rules run in node; live: the
+  provider serves 1d/5d intraday bars (network suite).
+
 ## [0.8.3] — 2026-12-21
 
 Chart fixes, found in the dashboard log after the 0.8.2 restart.
