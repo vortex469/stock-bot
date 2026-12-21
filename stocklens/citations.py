@@ -1,13 +1,10 @@
 """Pure citation index over the company and intelligence payloads (§3.1)."""
 import math
-import re
 
+from .citation_measures import PERIOD as _PERIOD
+from .citation_measures import REGISTRY, numeric_family
 from .fundamentals import REVENUE_ALIASES
 
-_PERIOD = re.compile(r'\d{4}(?:-Q[1-4]|-\d\d(?:-\d\d)?)?')
-
-_FRACTION = ('pct', 'fraction')
-_POINTS = ('pct', 'percentage_points')
 _SHARES = {
     'shares', 'shares_reported', 'shares_from', 'shares_to', 'net_insider_shares_90d',
     'Share Issued', 'Ordinary Shares Number', 'Treasury Shares Number',
@@ -23,61 +20,9 @@ _DATES = {
 
 def _metric(path):
     # Period-keyed series and lists take the measure of their parent.
-    return path[-2] if len(path) > 1 and (path[-1].isdigit() or _PERIOD.fullmatch(path[-1])) else path[-1]
-
-
-def _company_measure(path):
-    section, key = path[0], _metric(path)
-    if section == 'score':
-        # Rubric points are counts of points, not percentages.
-        return _FRACTION if 'weights_used' in path else ('count', None)
-    if key == 'partial_years':
-        return 'date', None
-    if key in _SHARES:
-        return 'count', None
-    if path[:2] == ('historical', 'coverage'):
-        return ('count', None) if key == 'months' else _POINTS
-    # Yahoo ownership changes are fractions; XBRL share-series changes are ×100.
-    if key == 'pct_change':
-        return _FRACTION if 'holders' in path else _POINTS
-    if key in {'Tax Rate For Calcs', 'fcf_yield', 'growth_rate', 'discount_rate',
-               'terminal_growth', 'payout_ratio', 'total_return_proxy', 'pct_held',
-               'insiders_pct', 'institutions_pct', 'institutions_float_pct'} or (
-            'sector_weightings' in path or ('top_holdings' in path and key == 'pct')):
-        return _FRACTION
-    if key.endswith(('_growth', '_margin', '_pct', '_yoy')) or key in {
-            'cagr', 'trailing_yield', 'forward_yield', 'dividend_yield', 'pct'}:
-        return _POINTS
-    if key in {'pe', 'forward_pe', 'ps', 'pb', 'peg', 'ev_ebitda', 'ev_revenue',
-               'current_ratio', 'quick_ratio', 'debt_to_equity', 'coverage', 'interest_coverage'}:
-        return 'ratio', None
-    if key == 'split_factor':
-        return 'multiple', None
-    if key in {'years', 'cash_runway_quarters', 'negative_fcf_streak', 'payments'} or 'ratings' in path:
-        return 'count', None
-    if section in {'statements', 'dcf', 'scenarios', 'earnings', 'dividends', 'health'} or key in {
-            'spot', 'value', 'price', 'market_cap'}:
-        return 'money', None
-    return 'count', None
-
-
-def _intel_measure(path, row):
-    key = path[-1]
-    if path[:2] == ('risk', 'weights'):
-        return _FRACTION
-    if 'flags' in path and key in {'threshold', 'value'}:
-        key = row['metric']
-    if key.endswith('_pct') or key in {'pct', 'pct_of_portfolio', 'difference_pct_points'}:
-        return _POINTS
-    if 'yield_on_cost_pct' in path or (path[0] == 'allocation' and path[1] in {
-            'by_asset_type', 'by_etf_category', 'by_sector_direct', 'by_sector_lookthrough'}):
-        return _POINTS
-    if key in {'hhi', 'lookthrough_hhi', 'beta_vs_spy'} or 'matrix' in path:
-        return 'ratio', None
-    if path[0] in {'income', 'allocation'} or key in {
-            'dollar_gain', 'distributions_received', 'same_flows_gain', 'same_flows_value'}:
-        return 'money', None
-    return 'count', None
+    if len(path) > 1 and (isinstance(path[-1], int) or _PERIOD.fullmatch(path[-1])):
+        return path[-2]
+    return path[-1]
 
 
 def _as_of(row, inherited):
@@ -118,7 +63,7 @@ def _flatten(payload, prefix):
             dates = row.get('dates', []) if path[:2] == ('performance', 'series') else []
             for i, item in enumerate(value):
                 period = dates[i] if i < len(dates) else as_of
-                visit(item, (*path, str(i)), period, source, currency, row, sources)
+                visit(item, (*path, i), period, source, currency, row, sources)
             return
         key = _metric(path)
         if isinstance(value, str):
@@ -126,7 +71,10 @@ def _flatten(payload, prefix):
             kind = 'date' if dated and _PERIOD.fullmatch(value.split('T')[0]) else 'text'
             scale = None
         elif type(value) in (int, float) and math.isfinite(value):
-            kind, scale = _intel_measure(path, row) if prefix else _company_measure(path)
+            family = numeric_family(('intel', *path) if prefix else path, row)
+            if family not in REGISTRY:
+                raise ValueError(f'Unknown numeric family: {family}')
+            kind, scale = REGISTRY[family]
         else:
             return
         unit = currency if kind == 'money' else None
@@ -135,7 +83,7 @@ def _flatten(payload, prefix):
         field = dict(value=value, kind=kind, unit=unit, as_of=as_of, source=source)
         if scale:
             field['scale'] = scale
-        fields[prefix + '.'.join(path)] = field
+        fields[prefix + '.'.join(map(str, path))] = field
 
     default_source = 'portfolio_intelligence' if prefix else 'company_package'
     visit(payload, (), payload.get('generated_at_utc'), default_source, 'USD', {}, {})

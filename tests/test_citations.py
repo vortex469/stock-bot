@@ -12,6 +12,24 @@ def load(group, symbol):
     return json.loads((ROOT / group / f'{symbol}.json').read_text())
 
 
+@pytest.mark.parametrize('payload', [
+    {'annual_totals': {'@': 1}}, {'partial_years': {'[]': 2025}},
+])
+def test_literal_keys_cannot_impersonate_periods_or_lists(payload):
+    from stocklens.citations import package_fields
+
+    with pytest.raises(ValueError, match='Unknown numeric family'):
+        package_fields({'dividends': payload})
+
+
+@pytest.mark.parametrize('period', ['2025-Q1', '2025-03'])
+def test_statement_period_formats(period):
+    from stocklens.citations import package_fields
+
+    fields = package_fields({'statements': {'quarterly': {'income': {'Revenue': {period: 10}}}}})
+    assert fields['statements.quarterly.revenue.' + period]['as_of'] == period
+
+
 def test_field_provenance():
     from stocklens.citations import package_fields
 
@@ -126,6 +144,47 @@ def test_frozen_packages(group, symbol):
             assert field['scale'] in ('fraction', 'percentage_points')
         else:
             assert 'scale' not in field
+
+
+@pytest.mark.parametrize('payload', [
+    {'health': {'new_margin': 1}}, {'score': {'new_score': 1}},
+    {'valuation': {'new_pct': 1}}, {'unexpected': {'pe': 1}},
+    {'statements': {'annual': {'income': {'New Metric': {'2025-12-31': 1}}}}},
+])
+def test_unknown_company_family_raises(payload):
+    from stocklens.citations import package_fields
+
+    with pytest.raises(ValueError, match='Unknown numeric family'):
+        package_fields(payload)
+
+
+@pytest.mark.parametrize('payload', [
+    {'income': {'new_amount': 1}}, {'risk': {'new_pct': 1}},
+    {'concentration': {'flags': [{'metric': 'new_pct', 'threshold': 1}]}},
+])
+def test_unknown_intel_family_raises(payload):
+    from stocklens.citations import intel_fields
+
+    with pytest.raises(ValueError, match='Unknown numeric family'):
+        intel_fields(payload)
+
+
+@pytest.mark.parametrize('key,expected', [
+    ('fcf_margin', FRACTION), ('roe_proxy', FRACTION), ('net_margin_trend_pp', POINTS),
+    ('sector_weight_max', FRACTION), ('split_ratio', RATIO),
+])
+def test_score_input_measures(key, expected):
+    from stocklens.citations import package_fields
+
+    fields = package_fields({'score': {'inputs': {key: 0.25}}})
+    check(fields, 'score.inputs.' + key, 0.25, expected)
+
+
+def test_split_step_ratio():
+    from stocklens.citations import package_fields
+
+    fields = package_fields({'sec': {'offerings': {'split_steps': [{'split_ratio': 4}]}}})
+    check(fields, 'sec.offerings.split_steps.0.split_ratio', 4, RATIO)
 
 
 def test_text_is_not_numeric_evidence():
