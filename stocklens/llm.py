@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import ssl
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -55,12 +56,32 @@ class _Redact(logging.Filter):
         text = _BEARER.sub('[REDACTED]', text)
         return text.replace(key, '[REDACTED]') if key else text
 
+    def clean_args(self, value, key, parents=()):
+        # Copy containers: log arguments can be shared with application code.
+        # Bound recursion for cyclic or deeply nested diagnostic data.
+        if id(value) in parents or len(parents) > 16:
+            return '[REDACTED]'
+        if isinstance(value, str):
+            return self.clean(value, key)
+        path = (*parents, id(value))
+        if isinstance(value, Mapping):
+            return {self.clean_args(k, key, path): self.clean_args(v, key, path)
+                    for k, v in value.items()}
+        if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray, range)):
+            items = [self.clean_args(item, key, path) for item in value]
+            return items if isinstance(value, list) else tuple(items)
+        text = repr(value)
+        return '[REDACTED]' if self.clean(text, key) != text else value
+
     def filter(self, record):
         key = self.key()
         message = record.getMessage()
         safe = self.clean(message, key)
         if safe != message:
             record.msg, record.args = safe, ()
+        elif record.args:
+            # A mapping may hold credentials not referenced by the format string.
+            record.args = self.clean_args(record.args, key)
         if record.exc_info:
             trace = logging.Formatter().formatException(record.exc_info)
             safe_trace = self.clean(trace, key)

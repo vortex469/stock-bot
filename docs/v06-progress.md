@@ -11,7 +11,7 @@ is run by Claude Code outside the sandbox at each phase review.
 | Phase | State |
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
-| F1 LLM transport + redaction | review 2026-12-21: findings; amendment A-2026-12-21-1 approved; fixes pending |
+| F1 LLM transport + redaction | fixes done, reviewed, gates pass (sandbox; owner checks pending) |
 
 ## F1 — 2026-12-21
 
@@ -112,6 +112,29 @@ gates: ALL PASS
 ```
 
 Gate 8 does not apply until phase A6. F1 is awaiting the owner's re-review.
+
+## F1 S3 follow-up — 2026-12-21
+
+The review of `f33e3b8` found two leaks: structured extras attached after
+record creation and unused mapping arguments. The shared handler filter now
+scrubs string fields after extras are attached, and `Handler.format` redacts
+the final output. Retained arguments are sanitized recursively without
+changing caller data. Permanent tests emit `%(detail)s` and `%(args)s` and
+inspect the record before output, including broken formats and late handlers.
+
+`tests/test_llm.py`: 60 passed. `scripts/run-gates.sh` on the follow-up:
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
 
 ## Amendments
 

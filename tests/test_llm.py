@@ -381,6 +381,45 @@ def test_handler_redacts_formatter_output(cfg, fresh_factory, monkeypatch):
     assert 'other-placeholder' not in output
 
 
+def test_unused_mapping_args(cfg, fresh_factory, monkeypatch):
+    from stocklens import llm
+
+    llm.install_redaction(cfg)
+    logger, stream = _isolated_logger('unrelated.mapping', monkeypatch)
+    seen = []
+
+    class InspectArgs(logging.Formatter):
+        def format(self, record):
+            seen.append(record.args)
+            return super().format(record)
+
+    logger.handlers[0].setFormatter(InspectArgs('%(message)s | %(args)s'))
+    args = {'status': 'ok', 'unused': SENTINEL,
+            'nested': [42, ({'header': 'Authorization: Bearer other-placeholder'}, SENTINEL)]}
+    logger.warning('%(status)s', args)
+    assert stream.getvalue().startswith('ok | ')
+    assert stream.getvalue().count('[REDACTED]') == 3
+    assert seen[0]['unused'] == '[REDACTED]'
+    assert seen[0]['nested'][0] == 42
+    assert seen[0]['nested'][1][1] == '[REDACTED]'
+    assert args['unused'] == SENTINEL and args['nested'][1][1] == SENTINEL
+    for forbidden in (SENTINEL, 'other-placeholder'):
+        assert forbidden not in stream.getvalue() + repr(seen)
+
+
+def test_recursive_log_args(cfg, fresh_factory, monkeypatch):
+    from stocklens import llm
+
+    llm.install_redaction(cfg)
+    logger, stream = _isolated_logger('unrelated.recursive', monkeypatch)
+    logger.handlers[0].setFormatter(logging.Formatter('%(message)s | %(args)s'))
+    args = {'status': 'ok', 'unused': SENTINEL}
+    args['cycle'] = args
+    logger.warning('%(status)s', args)
+    assert stream.getvalue().count('cycle') == 1
+    assert SENTINEL not in stream.getvalue()
+
+
 def test_host_normalisation(cfg):
     cfg['base_url'] = 'http://' + SENTINEL.upper() + '/v1'
     with pytest.raises(analyst.AnalystError) as caught:
