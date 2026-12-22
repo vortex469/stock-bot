@@ -87,6 +87,7 @@ def test_period_labels():
 
     fields = package_fields(load('public', 'AAPL'))
     for path, label in {
+        'health.cash_burn_quarterly': 'Average quarterly operating cash flow, last four quarters',
         'statements.quarterly.revenue.2026-09-30': 'Revenue, 2026-Q3',
         'statements.ttm.ttm.revenue': 'Revenue, TTM',
         'earnings.growth_trends.revenue_yoy.2026-09-30': 'Revenue growth year over year, FY2026',

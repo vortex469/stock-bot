@@ -19,7 +19,7 @@ _NAMES = {
     'ps': 'price to sales', 'pb': 'price to book', 'peg': 'price to earnings relative to growth',
     'ev_ebitda': 'enterprise value to EBITDA', 'ev_revenue': 'enterprise value to revenue',
     'spot': 'market price', 'market_cap': 'market capitalization', 'realestate': 'real estate',
-    'cash_burn_quarterly': 'quarterly cash burn', 'cash_runway_quarters': 'cash runway in quarters',
+    'cash_burn_quarterly': 'average quarterly operating cash flow', 'cash_runway_quarters': 'cash runway in quarters',
     'dilution_pct_yoy': 'share dilution year over year', 'negative_fcf_streak': 'consecutive periods of negative free cash flow',
     'cagr': 'distribution CAGR', 'annual_totals': 'annual distributions',
     'yoy_growth': 'distribution growth year over year', 'revenue_yoy': 'revenue growth year over year',
@@ -125,6 +125,8 @@ def _reporting_period(end, frequency):
 
 
 def _span(path, row, package, period):
+    if path == ('health', 'cash_burn_quarterly'):
+        return 'last four quarters', period
     if path == ('dividends', 'cagr'):
         # Match earnings_div: only years explicitly identified as complete count.
         if row.get('partial_years') is not None:
