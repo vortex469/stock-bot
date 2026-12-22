@@ -36,9 +36,8 @@ Written by the reviewer before A2 was built; labels follow §3.2 as amended by A
 - **For the builder:** when A2 lands, replace the five old names in `tests/test_a2_reviewer.py` with
   these seven and delete the old five. Do not edit the labels or `a9/expected/`; if one looks
   wrong, stop and ask the reviewer.
-- **Oracle:** computed from the raw JSON without `package_fields` or the renderer. The format is in the
-  `a9/oracle.py` docstring; the decimals, the `x` suffix and the rounding are the reviewer's choice, because
-  §3.2 leaves them open. `a9/HANDCHECK.md` lists the values compared with the dashboard.
+- **Oracle:** computed from the raw JSON without `package_fields` or the renderer. The format is
+  §3.2 point 2 as amended by A-2026-12-22-10. `a9/HANDCHECK.md` lists the values compared with the dashboard.
 - **Typed wrong numbers** (wrong sign, scale, magnitude, rounding) cannot be written with a placeholder.
   Those old cases now check that the true value is rendered. Wrong metric names are known limits
   (§3.2 point 10): printed, never scored.

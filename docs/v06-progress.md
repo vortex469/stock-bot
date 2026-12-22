@@ -401,6 +401,22 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 
 ## Amendments
 
+### A-2026-12-22-10 — number format (APPROVED by the owner 2026-12-22)
+
+**Approval:** approved by the owner on 2026-12-22 as the A2 standard. Applied
+to `docs/v06-contract.md` §3.2 point 2, §10 and §11.
+
+**What:** the reviewer's oracle format becomes the contract's number format.
+The owner's conditions: halves round away from zero, and a non-zero value never
+renders as zero (enough decimals for two significant digits).
+
+**Oracle:** it already met both conditions, so no expected value changed.
+Negative halves and very small values were added to its hand-written cases.
+
+**For A2:** the renderer must match `tests/review/a2/a9/oracle.py` exactly.
+The converted review set, listed as open under A-9 below, was committed as
+`94a8d00`.
+
 ### A-2026-12-21-9 — placeholders instead of typed figures (APPROVED by the owner 2026-12-22)
 
 **Approval:** approved as drafted by the owner on 2026-12-22, with the 300 s

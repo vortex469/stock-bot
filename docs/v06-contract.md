@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-9 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-22-10 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -298,13 +298,35 @@ An unknown path, a text field, a malformed placeholder, any other brace and
 any `[f:` marker is a reject.
 
 **2. Rendering.** Our code replaces the placeholder with the signed value,
-with currency, scale and unit.
+with currency, scale and unit. *(Number format added by A-2026-12-22-10.)*
 
-- At least two significant digits unless exact. A nonzero value is never
-  written as zero.
-- Change measures (growth, `pct_change`, yoy) always show `+` or `−`.
-- The citation follows the value. It shows the field's label and period
-  (§3.1).
+- **Rounding:** halves round away from zero, on the decimal as stored
+  (`34.085` → `$34.09`, `-34.085` → `−$34.09`).
+- **Precision:** two decimals below 10, one decimal from 10 up, judged on the
+  scaled value before rounding. Money below 1 million always has two.
+- **Never zero:** a non-zero value never renders as zero. Below 1, decimals
+  are added until two significant digits show or the value is exact
+  (`0.090%`, `$0.012`, `$0.06`).
+- **Sign:** the minus is `−` (U+2212) and stands before the currency
+  (`−$83.3 million`). Zero has no sign.
+- **Change measures** always show `+` or `−`: the `*_growth` series, `*_yoy`,
+  `yoy_growth`, `pct_change`, `dilution_pct_yoy` and `cagr`. Assumptions,
+  returns, surprises, margins, weights and scores show only `−`.
+- **Money:** from 1 million up, `million`, `billion` or `trillion`, chosen
+  before rounding (`$478.8 billion`, `$3.18 trillion`). Below that, grouped
+  (`$19,660.00`, `$338.93`). USD is `$`; any other currency is its code and a
+  space (`EUR 1.20 billion`).
+- **Percentages:** `%`, with fractions multiplied by 100 (`−9.15%`, `47.9%`).
+- **Ratios and multiples:** `x` (`36.7x`, `−7.56x`), except the concentration
+  index (HHI), beta and correlation, which have no suffix (`0.34`).
+- **Counts:** whole numbers are grouped, with no decimals (`167,000`); others
+  follow the precision rule (`67.2`). Share counts end in ` shares`
+  (`−103,306 shares`).
+- **Zero:** `$0`, `0%`, `0x`, `0`, `0 shares`.
+- **Dates:** `September 30, 2026` (any time of day is dropped) and
+  `March 2026`; a year or a quarter as stored.
+- The citation follows the value after one space. It shows the field's label
+  and period (§3.1).
 
 **3. Outside placeholders.** Any figure or number word is a reject.
 
@@ -840,6 +862,16 @@ C1 does not start before that report.
   longer than 180 s (max 239 s).
 - Trial scripts and results: `docs/reviews/v0.6-a9-trial/`.
 
+### A-2026-12-22-10 — number format (approved by the owner 2026-12-22)
+
+- **§3.2 point 2:** the full number format is now part of the contract:
+  rounding, decimals, signs, units, zero and dates. A-9 left them open.
+- **Owner's conditions:** halves round away from zero, and a non-zero value
+  never renders as zero (enough decimals for two significant digits).
+- **Why:** A2 is accepted by comparing the renderer's exact text with
+  independently computed strings, so the text must be fixed.
+- **Test:** `tests/review/a2/a9/oracle.py`. No expected value changed.
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
@@ -853,3 +885,4 @@ C1 does not start before that report.
 - 2026-12-21 A-2026-12-21-7 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-8 approved by the owner (§10).
 - 2026-12-22 A-2026-12-21-9 approved by the owner (§10).
+- 2026-12-22 A-2026-12-22-10 approved by the owner (§10).

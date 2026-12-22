@@ -3,8 +3,7 @@
 Independent of the code under test: it walks the raw JSON itself, assigns kinds by its own rules and formats with
 Decimal. oracle.py --write regenerates expected/*.tsv (path, tab, text); without it the frozen files must match.
 
-Format. §3.2 point 2 fixes sign, currency, scale, unit, two significant digits and no nonzero zero. It does not
-fix decimals; the choices below are the reviewer's (they follow the A-9 trial) and are what 'exact' means here:
+Format: §3.2 point 2, as amended by A-2026-12-22-10. In short:
   - Rounding is half away from zero on the decimal as stored in the JSON (34.085 -> 34.09).
   - The minus is U+2212 and stands before the currency: −$83.3 million. Zero has no sign.
   - Money >= 1 million: million, billion or trillion, chosen before rounding. Below that: $338.93, $1,234.50.
@@ -140,7 +139,8 @@ def recordings():
 # Hand-written, to cover what the recordings do not: (value, kind, currency, signed, text)
 BY_HAND = [
     (0.0, '$', 'USD', False, '$0'), (-0.0, 'P', 'USD', True, '0%'), (0, 'shares', 'USD', False, '0 shares'), (0.0, 'x', 'USD', False, '0x'),
-    (34.085, '$', 'USD', False, '$34.09'), (-0.06, '$', 'USD', False, '−$0.06'), (0.172667, '$', 'USD', False, '$0.17'), (0.0123, '$', 'USD', False, '$0.012'),
+    (34.085, '$', 'USD', False, '$34.09'), (-34.085, '$', 'USD', False, '−$34.09'), (-12.25, 'P', 'USD', True, '−12.3%'), (0.125, 'x', 'USD', False, '0.13x'),
+    (-0.000004, '$', 'USD', False, '−$0.000004'), (0.00123456, 'P', 'USD', True, '+0.0012%'), (0.0004996, 'count', 'USD', False, '0.00050'), (-0.06, '$', 'USD', False, '−$0.06'), (0.172667, '$', 'USD', False, '$0.17'), (0.0123, '$', 'USD', False, '$0.012'),
     (999999.99, '$', 'USD', False, '$999,999.99'), (1000000, '$', 'USD', False, '$1.00 million'), (999960000, '$', 'USD', False, '$1,000.0 million'),
     (9996000000, '$', 'USD', False, '$10.00 billion'), (-1.2e9, '$', 'EUR', False, '−EUR 1.20 billion'), (1.5e12, '$', 'USD', False, '$1.50 trillion'),
     (0.00004, 'F', 'USD', False, '0.004%'), (0.00090000004, 'F', 'USD', False, '0.090%'), (0.05, 'F', 'USD', False, '5.00%'), (1540.825, 'P', 'USD', True, '+1,540.8%'),
