@@ -109,6 +109,17 @@ def test_period_labels():
         'Estimated total return, 2022-02-28–2026-12-21')
 
 
+def test_partial_distribution_years():
+    from stocklens.citations import package_fields
+
+    pkg = load('public', 'AAPL')
+    pkg['dividends']['partial_years'].append('2022')
+    fields = package_fields(pkg)
+    assert fields['dividends.annual_totals.2026']['label'] == 'Distributions, 2026 to date'
+    assert fields['dividends.annual_totals.2022']['label'] == 'Distributions, 2022 (partial year)'
+    assert fields['dividends.annual_totals.2025']['label'] == 'Annual distributions, 2025'
+
+
 def test_repeated_observations_and_equivalent_sector_names():
     from stocklens.citations import package_fields
 

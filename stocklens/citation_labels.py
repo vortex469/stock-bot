@@ -175,6 +175,12 @@ def field_label(path, row, package, period, intel):
     """Return display text and its actual end, never the generation timestamp."""
     if len(path) > 1 and isinstance(path[-1], str) and PERIOD.fullmatch(path[-1]):
         path = path[:-1]
+    if path == ('dividends', 'annual_totals'):
+        dividends = package['dividends']
+        if period in map(str, dividends.get('partial_years') or ()):
+            snapshot = dividends.get('as_of') or package.get('as_of') or ''
+            suffix = 'to date' if period == snapshot[:4] else '(partial year)'
+            return f'Distributions, {period} {suffix}', period
     name = _name(path, row, intel)
     span, end = _span(path, row, package, period)
     return f'{name[:1].upper()}{name[1:]}, {span}', end
