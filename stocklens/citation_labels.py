@@ -140,6 +140,9 @@ def _span(path, row, package, period):
             if len(years) >= 2:
                 return f'{years[0]}–{years[-1]}', years[-1]
         return _UNSTATED, None
+    if path == ('dividends', 'trailing_yield_basis', 'price'):
+        price_date = row.get('price_date') or period or package.get('as_of')
+        return (f'as of {price_date}' if price_date else _UNSTATED), price_date
     if path == ('dividends', 'trailing_yield'):
         row = row.get('trailing_yield_basis') or {}
     if path == ('dividends', 'etf_extras', 'total_return_proxy'):

@@ -113,6 +113,9 @@ def test_period_labels():
     trailing = fund['dividends.trailing_yield']
     assert trailing['as_of'] == '2026-12-21'
     assert trailing['period_end'] == '2026-12-09'
+    price = fund['dividends.trailing_yield_basis.price']
+    assert price['label'] == 'Dividends: trailing yield calculation: price, as of 2026-12-21'
+    assert price['period_end'] == '2026-12-21'
     assert fund['dividends.etf_extras.total_return_proxy']['label'] == (
         'Estimated total return, 2022-02-28–2026-12-21')
 
