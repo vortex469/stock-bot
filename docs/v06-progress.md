@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -5). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -6). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -290,6 +290,34 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 ```
 
 ## Amendments
+
+### A-2026-12-21-6 — A2 review: levels, cues and accepted forms (APPROVED by the owner 2026-12-21)
+
+**Approval:** approved by the owner on 2026-12-21, from the A2 review of
+a6191bb. Applied to `docs/v06-contract.md` §3.2 (3a.1 extended; new 3a.7,
+3a.8 and 3a.9), §10 and §11. Not implemented in `citations.py` yet.
+
+**What (owner decisions):**
+
+- A direction word followed by `to`/`from` describes a level: no sign check.
+- Decline cues added: burned, burn, outflow, net sellers, deficit (already
+  listed), shortfall.
+- Accepted: markdown emphasis around numbers; `bn`/`mn`; accounting
+  parentheses as negative; full-width `％`/digits; `pp`/`percentage points`
+  for `percentage_points` fields; full dates matching cited periods; plural
+  form identifiers (`10-Ks`, `Form 4s`); `X out of 100` (the 100 is exempt);
+  method identifiers like `company-v1`; `first half`/`H1` as periods.
+- Claims needing citation: zero, quadrupled, tenfold, dozen and similar.
+- Citation brackets must contain only a valid field path; anything else is a
+  reject.
+
+**Why:** in the review's held-out set, 6 of 34 true sentences were rejected,
+all as the contract required. Uncited number words and free text inside
+citation brackets passed.
+
+**Reviewer regression set:** `tests/review/a2/` (held-out prose, edge cases,
+timing, fuzz; see its README). Its labels follow this amendment, so
+mismatches are expected until the validator implements it.
 
 ### A-2026-12-21-5 — A2 numeric claims in prose (APPROVED by the owner 2026-12-21)
 

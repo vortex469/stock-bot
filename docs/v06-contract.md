@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-5 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-6 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -318,6 +318,10 @@ written**, subject to the direction, precision and midpoint rules of 3a.
    `gained`. Only a nearby decline allows an unsigned magnitude to match a
    negative field. Never reverse an explicit sign. Reject an increase with a
    negative field, a decline with a positive field, or conflicting cues.
+   *(A-2026-12-21-6)* Further decline cues: `burned`, `burn`, `outflow`,
+   `net sellers`, `shortfall`. A direction word immediately followed by `to`
+   or `from` describes a level and is not a cue: it neither rejects a claim
+   nor lets an unsigned magnitude match a negative field.
 2. **Precision.** Compare in written units after sign and scale conversion.
    A nonzero field cannot match written zero. Unless exact, require at least
    two significant digits: ignore leading zeros and separators, count
@@ -343,6 +347,28 @@ written**, subject to the direction, precision and midpoint rules of 3a.
    above one, including compounds such as `twenty-one` and `two hundred`, as
    one claim with any attached unit. Do not double-count magnitude words.
    Missing or mismatched citations are untraceable, just as for digits.
+7. **Accepted forms.** *(A-2026-12-21-6)*
+   - Markdown emphasis around a number does not separate it from its citation.
+   - `bn` and `mn` mean billion and million.
+   - Accounting parentheses that enclose only the amount, with the citation
+     outside, make it negative: `($83.3 million) [f:path]`,
+     `(83.3) million [f:path]`.
+   - Full-width digits and `％` equal their ASCII forms.
+   - `pp` and `percentage points` are units for `pct` fields with scale
+     `percentage_points` only.
+   - A full date (`December 31, 2025` or `2025-12-31`) with no citation of its
+     own is traceable if it equals the `as_of` or period of any cited field.
+   - Also exempt as in 3a.4: plural form identifiers (`10-Ks`, `Form 4s`);
+     the `100` in `X [f:path] out of 100` (X still needs its citation);
+     method identifiers such as `company-v1`; and the half-year periods
+     `first half`, `second half`, `H1`, `H2`.
+8. **More number words.** *(A-2026-12-21-6)* `zero`, `quadrupled`, `tenfold`,
+   `dozen` and similar words (`quintupled`, other `-fold` forms, `dozens`) are
+   claims and need a matching citation. `zero` matches only a field that is
+   exactly zero.
+9. **Citation brackets.** *(A-2026-12-21-6)* A `[f:…]` marker must contain
+   only a valid field path. Anything else is a reject, even when no number is
+   attached to it.
 
 **4. Retry.** If any number is untraceable, retry once. The retry prompt lists
 the violations (paths and written values, no other new data).
@@ -713,6 +739,23 @@ Q&A follows A because it reuses the validator and fallback.
 - The A2 test plan (128 sentences) is recorded with the proposal in
   `docs/v06-progress.md`.
 
+### A-2026-12-21-6 — A2 review: levels, cues and accepted forms (approved by the owner 2026-12-21)
+
+- **§3.2 3a.1:** a direction word followed by `to`/`from` describes a level
+  and gets no sign check; decline cues `burned`, `burn`, `outflow`,
+  `net sellers`, `shortfall` added (`deficit` was already listed).
+- **§3.2 3a.7 (new):** accepted forms: markdown emphasis, `bn`/`mn`,
+  accounting parentheses, full-width digits and `％`, `pp`/`percentage
+  points`, full dates matching cited periods, plural form identifiers,
+  `out of 100`, method identifiers, half-year periods.
+- **§3.2 3a.8 (new):** `zero`, `quadrupled`, `tenfold`, `dozen` and similar
+  words need citations.
+- **§3.2 3a.9 (new):** citation brackets may contain only a valid field path.
+- **Why:** the A2 review found that common, correct analyst wording ("debt
+  fell to $80.1 billion") was rejected, while uncited number words and free
+  text inside citation brackets passed.
+- The reviewer's regression set is in `tests/review/a2/`.
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
@@ -722,3 +765,4 @@ Q&A follows A because it reuses the validator and fallback.
 - 2026-12-21 A-2026-12-21-3 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-4 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-5 approved by the owner (§10).
+- 2026-12-21 A-2026-12-21-6 approved by the owner (§10).
