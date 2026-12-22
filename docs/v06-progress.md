@@ -12,8 +12,8 @@ is run by Claude Code outside the sandbox at each phase review.
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
-| A1 Citation fields | Owner review approved; no blocking findings |
-| A2 Numeric validator | Review fixes implemented through -8; awaiting owner re-review and checks 1b and 5 |
+| A1 Citation fields | Reopened for labels; implemented, awaiting owner review and checks 1b and 5 |
+| A2 Placeholder checker and renderer | Reopened by A-9; not started |
 
 ## F1 — 2026-12-21
 
@@ -342,6 +342,50 @@ Gate 1 now runs all five scripts, including `fresh.py`. No changes under
 held-out had 0 mismatches. Timing and fuzz passed. Focused validator tests:
 216 passed. Offline: 1491 passed; network: 52 passed (one warning each).
 Smoke: 25/25; fixture + D4: 31/31.
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## A1 reopened — 2026-12-22 (A-9)
+
+Phase allocation: labels move from A2 to A1 (owner-approved 2026-12-22).
+Company and intel fields carry plain-English labels and `period_end` separately
+from `as_of`. Annual, quarterly and trailing periods use FY2026, 2026-Q3 and
+TTM wording. Missing periods say “period not stated”; a snapshot timestamp
+does not supply a missing reporting period. CAGR excludes stated partial years.
+
+64 focused offline tests passed. Label coverage, P1 and uniqueness checks cover
+16,790 fields in ten recordings and the separate intel fixture. Only
+`sec.filing_intelligence.*` is exempt from uniqueness. No edits to the reviewer
+set; the reviewer supplies its A2 conversion and the rendering oracle.
+
+First `scripts/run-gates.sh` run: `fresh.py` caught SCHD's payment window end
+replacing the yield observation date. Preserved `as_of` and added a regression
+for both dates. The unchanged `fresh.py` then reported 0 mismatches.
+
+```text
+== summary
+1 offline suite (sandbox)          FAIL (pytest exit 1)
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: FAIL
+```
+
+`scripts/run-gates.sh` rerun: 1504 offline and 52 network passed (one warning
+each), smoke 25/25, fixture + D4 31/31.
 
 ```text
 == summary

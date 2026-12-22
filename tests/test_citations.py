@@ -40,9 +40,11 @@ def test_field_provenance():
 
     fields = package_fields(load('public', 'AAPL'))
     assert fields['valuation.pe'] == dict(value=36.720478, kind='ratio', unit=None,
-                                          as_of='2026-12-21', source='yahoo:info')
+                                          as_of='2026-12-21', period_end='2026-12-21', source='yahoo:info',
+                                          label='Price to earnings, as of 2026-12-21')
     assert fields['statements.annual.revenue.2026-09-30'] == dict(
-        value=478834000000, kind='money', unit='USD', as_of='2026-09-30', source='yahoo')
+        value=478834000000, kind='money', unit='USD', as_of='2026-09-30', source='yahoo',
+        label='Revenue, FY2026', period_end='2026-09-30')
 
 
 @pytest.mark.parametrize('override', [{'sources': {'Total Revenue': 'specific'}},
@@ -54,7 +56,80 @@ def test_revenue_alias_keeps_metric_source(override):
     fields = package_fields({'statements': {'annual': {'income': income}}})
     original = fields['statements.annual.income.Total Revenue.2025-12-31']
     assert original['source'] == 'specific'
-    assert fields['statements.annual.revenue.2025-12-31'] == original
+    alias = fields['statements.annual.revenue.2025-12-31']
+    assert alias == {**original, 'label': 'Revenue, FY2025'}
+    assert original['label'] == 'Income statement: total revenue, FY2025'
+
+
+def assert_labels(fields):
+    from test_portfolio_intel_wording import banned_hits
+
+    seen = {}
+    for path, field in fields.items():
+        label = field['label']
+        assert not banned_hits(label), (path, label)
+        assert label.strip() and '_' not in label and path not in label, (path, label)
+        if not path.startswith('sec.filing_intelligence.'):
+            key = label.casefold(), field['period_end']
+            assert key not in seen, (seen.get(key), path, label)
+            seen[key] = path
+
+
+@pytest.mark.parametrize('recording', sorted(ROOT.glob('*/*.json')), ids=str)
+def test_recorded_labels(recording):
+    from stocklens.citations import package_fields
+
+    assert_labels(package_fields(json.loads(recording.read_text())))
+
+
+def test_period_labels():
+    from stocklens.citations import package_fields
+
+    fields = package_fields(load('public', 'AAPL'))
+    for path, label in {
+        'statements.quarterly.revenue.2026-09-30': 'Revenue, 2026-Q3',
+        'statements.ttm.ttm.revenue': 'Revenue, TTM',
+        'earnings.growth_trends.revenue_yoy.2026-09-30': 'Revenue growth year over year, FY2026',
+        'health.profitability_trends.gross_margin.2026-09-30': 'Gross margin, 2026-Q3',
+    }.items():
+        assert fields[path]['label'] == label
+        assert fields[path]['as_of'] == '2026-09-30'
+    assert fields['dividends.cagr']['label'] == 'Distribution CAGR, 2022–2025'
+    assert fields['dividends.trailing_yield']['label'] == 'Trailing yield, 2026-02-09–2026-11-12'
+    assert fields['dividends.cagr']['period_end'] == '2025'
+    assert fields['score.total']['label'] == 'Overall score, period not stated'
+    assert fields['sec.insiders.filings.0.transactions.0.shares']['label'] == (
+        'Insider filing 1, transaction 1: shares, as of 2026-12-15')
+    fund = package_fields(load('public', 'SCHD'))
+    trailing = fund['dividends.trailing_yield']
+    assert trailing['as_of'] == '2026-12-21'
+    assert trailing['period_end'] == '2026-12-09'
+    assert fund['dividends.etf_extras.total_return_proxy']['label'] == (
+        'Estimated total return, 2022-02-28–2026-12-21')
+
+
+def test_repeated_observations_and_equivalent_sector_names():
+    from stocklens.citations import package_fields
+
+    sectors = {'realestate': 0.1, 'real_estate': 0.2}
+    pkg = {'historical': {'months': [{'pe': 12}, {'pe': 13}]},
+           'dividends': {'etf_extras': {'sector_weightings': sectors}}}
+    fields = package_fields(pkg)
+    assert_labels(fields)
+    pkg['dividends']['etf_extras']['sector_weightings'] = dict(reversed(sectors.items()))
+    assert package_fields(pkg) == fields
+
+
+def test_no_implied_reporting_period():
+    from stocklens.citations import package_fields
+
+    pkg = {'generated_at_utc': '2026-12-22T12:00:00Z', 'as_of': '2026-12-21',
+           'dividends': {'cagr': 5, 'annual_totals': {'2024': 1, '2025': 2}},
+           'health': {'net_debt': 10}, 'statements': {'ttm': {'ttm': {'revenue': 42}}}}
+    fields = package_fields(pkg)
+    for path in ('dividends.cagr', 'health.net_debt', 'statements.ttm.ttm.revenue'):
+        assert fields[path]['label'].endswith(', period not stated')
+        assert fields[path]['period_end'] is None
 
 
 # Hand-transcribed expectations: equal-looking numbers need not have equal scales.
@@ -391,6 +466,11 @@ def test_intel_fixture(intel_payload):
     from stocklens.citations import intel_fields
 
     fields = intel_fields(intel_payload)
+    assert_labels(fields)
+    assert fields['intel.risk.worst_quarter.return_pct']['label'].endswith(', 2026-Q1')
+    assert fields['intel.risk.max_drawdown.pct']['label'].endswith(', 2026-02-26–2026-03-13')
+    assert fields['intel.income.ttm_recorded.total']['label'] == (
+        'Recorded income, TTM ending 2026-06-30')
     assert all(k.startswith('intel.') and f['source'] and f['as_of'] for k, f in fields.items())
     for path, value, expected in [
         ('holdings_count', 4, COUNT),

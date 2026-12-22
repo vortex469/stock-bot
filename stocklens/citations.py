@@ -4,6 +4,7 @@ import re
 import unicodedata
 from fractions import Fraction
 
+from .citation_labels import distinguish_records, field_label
 from .citation_measures import PERIOD as _PERIOD
 from .citation_measures import REGISTRY, numeric_family, unknown_statement_label
 from .fundamentals import REVENUE_ALIASES
@@ -56,7 +57,9 @@ def _flatten(payload, prefix):
             source = value.get('source') or source
             sources = value.get('sources') or sources
             currency = value.get('currency') or currency
-            as_of = _as_of(value, as_of)
+            # A package snapshot is provenance, not a reporting period for its sections.
+            if path or prefix:
+                as_of = _as_of(value, as_of)
             excluded = value.get('not_applicable') or ()
             # Resolve §3.1's shorthand once, then reuse the original field's provenance.
             revenue = None
@@ -101,13 +104,18 @@ def _flatten(payload, prefix):
         unit = currency if kind == 'money' else None
         if kind == 'count' and key in _SHARES:
             unit = 'shares'
-        field = dict(value=value, kind=kind, unit=unit, as_of=as_of, source=source)
+        period = str(value).split('T')[0] if kind == 'date' else as_of
+        label, end = field_label(path, row, payload, period, bool(prefix))
+        field = dict(value=value, kind=kind, unit=unit, as_of=as_of or snapshot,
+                     source=source, label=label, period_end=end)
         if scale:
             field['scale'] = scale
         fields[prefix + '.'.join(map(str, path))] = field
 
     default_source = 'portfolio_intelligence' if prefix else 'company_package'
-    visit(payload, (), payload.get('generated_at_utc'), default_source, 'USD', {}, {})
+    snapshot = _as_of(payload, payload.get('generated_at_utc'))
+    visit(payload, (), None, default_source, 'USD', {}, {})
+    distinguish_records(fields)
     if not prefix:
         fields.metadata['skipped_statement_labels'] = sorted(skipped)
     return fields
