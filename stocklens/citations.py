@@ -125,6 +125,7 @@ def intel_fields(payload):
 
 _CITE = re.compile(r'\[f:([^\[\]\r\n]+)\]')
 _BARE_YEAR = re.compile(r'\b\d{4}\b')
+_YEAR_JOIN = re.compile(r'\b(?:early|mid|late|end|post|pre|\d{4})-(?=\d{4}\b)', re.I)
 _IMMEDIATE = re.compile(r'[ \t]*' + _CITE.pattern)
 _LIST = re.compile(r'^[ \t]*\d+[.)](?=\s|$)', re.M)
 # Start only once per component, not at every internal hyphen.
@@ -291,6 +292,7 @@ def _claims(text, tickers, fields):
     if symbols:
         clean = re.sub(r'(?<!\w)(?:' + '|'.join(symbols) + r')(?!\w)', _mask, clean, flags=re.I)
     clean = _LABEL.sub(_mask, clean)
+    clean = _YEAR_JOIN.sub(lambda m: m[0][:-1] + ' ', clean)
     return [m for m in _NUMBER.finditer(clean) if m[0].lower() != 'one']
 
 
@@ -303,13 +305,15 @@ def validate(text, fields, *, tickers=()):
     claims = _claims(prose, tickers, fields)
     violations = []
     for i, claim in enumerate(claims):
+        # Resolve a cited period before considering a following dash as a range.
+        if (claim[0] in years and _BARE_YEAR.match(text, claim.start())
+                and not _IMMEDIATE.match(text, claim.end())):
+            continue
         endpoint = claim
         if i + 1 < len(claims) and text[claim.end():claims[i+1].start()].strip(' \t') == '–':
             endpoint = claims[i+1]
         marker = _IMMEDIATE.match(text, endpoint.end())
         path = marker[1] if marker else None
-        if not marker and claim[0] in years and _BARE_YEAR.match(text, claim.start()):
-            continue
         if not _matches(claim, fields.get(path), endpoint, _directions(prose, claims, i)):
             violations.append(dict(written=original[claim.start():claim.end()], path=path))
     return dict(numbers=len(claims), traced=len(claims) - len(violations), untraceable=violations)

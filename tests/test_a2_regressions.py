@@ -44,3 +44,10 @@ def test_long_path_candidate(fragment):
     start = perf_counter()
     assert accepts(text) == (fragment == 'a-')
     assert perf_counter() - start < 1
+
+
+def test_year_separator_is_not_a_sign_or_shared_citation():
+    for period in ('mid-2026', '2026-2026', '2026 –'):
+        assert accepts(f'In {period} 5% [f:gain]')
+    assert not accepts('In mid-2025 5% [f:gain]')
+    assert not accepts('Change -2026 and 5% [f:gain]')
