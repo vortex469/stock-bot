@@ -28,3 +28,9 @@ def test_leading_dot():
     assert not accepts('．０５％ [f:gain]')
     assert accepts('$.005K [f:usd]')
     assert accepts('５．０% [f:gain]')
+
+
+@pytest.mark.parametrize('prefix', ['€', '£ ', '₹', '₿', 'C$', 'HK$', 'CAD ', 'EUR', 'JPY ', 'CHF ', 'NZD $'])
+def test_currency(prefix):
+    assert not accepts(f'Price was {prefix}5 [f:usd]')
+    assert accepts('Price was US$5 [f:usd] and USD 5 [f:usd]')

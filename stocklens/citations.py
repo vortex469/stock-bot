@@ -196,6 +196,39 @@ def _years(text, fields):
     return years
 
 
+# ISO currency codes, plus common market aliases. Don't interpret arbitrary
+# three-letter prose (e.g. "was") as a currency.
+_CODES = frozenset('''
+AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD
+CAD CDF CHE CHF CHW CLF CLP CNH CNY COP COU CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP
+GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF
+KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN
+NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RMB RON RSD RUB RWF SAR SBD SCR SDG SEK SGD
+SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS
+VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG
+'''.split())
+
+
+def _currency(match):
+    text = match.string
+    end = match.start()
+    while end and text[end-1] in ' \t':
+        end -= 1
+    if end and unicodedata.category(text[end-1]) == 'Sc':
+        return {'€': 'EUR', '£': 'GBP', '₹': 'INR'}.get(text[end-1], 'unsupported')
+    start = end
+    while start and text[start-1].isalpha():
+        start -= 1
+    code = text[start:end].upper()
+    if code in ('ALL', 'TOP', 'TRY', 'MAD') and not text[start:end].isupper():
+        code = ''
+    if '$' in match['prefix']:
+        if code and end == match.start() and code not in ('US', 'USD'):
+            return 'unsupported'
+        return 'unsupported' if code in _CODES and code != 'USD' else 'USD'
+    return code if code in _CODES else None
+
+
 def _matches(match, field, endpoint, directions):
     if match['date'] or (field and field['kind'] == 'date'):
         return bool(field and field['kind'] == 'date' and match[0] == field['value'].split('T')[0])
@@ -204,7 +237,8 @@ def _matches(match, field, endpoint, directions):
     kind = field['kind']
     unit = (match['unit'] or endpoint['unit'] or '').lower()
     mag = (match['mag'] or endpoint['mag'] or '').lower()
-    if '$' in match['prefix'] and (kind != 'money' or field['unit'] != 'USD'):
+    currency = _currency(match)
+    if currency and (kind != 'money' or field['unit'] != currency):
         return False
     if unit == 'shares' and field['unit'] != 'shares':
         return False
