@@ -145,8 +145,10 @@ _DOWN = set('fell declined decreased dropped down lost loss negative deficit bur
 _UP = set('rose grew increased up gained increase gain'.split())
 _BREAK = re.compile(r'[,;:.!?\r\n]|(?<![\w-])(?:and|but|or)(?![\w-])', re.I)
 _WORD = re.compile(r'\w+(?:-\w+)*')  # Compounds such as non-negative are not standalone cues.
-_FACTORS = dict(doubled=2, tripled=3, halved=.5, half=.5, quadrupled=4, quintupled=5,
+_FACTORS = dict(half=.5, quintupled=5,
                 sextupled=6, septupled=7, octupled=8, nonupled=9, decupled=10)
+for _stem, _value in [('doubl', 2), ('tripl', 3), ('quadrupl', 4), ('halv', .5)]:
+    _FACTORS.update({_stem + ending: _value for ending in ('e', 'es', 'ed', 'ing')})
 for _word, _value in [('hundred', 100), *((k, v) for k, v in _MAG.items() if len(k) > 2)]:
     _FACTORS[_word + 'fold'] = _FACTORS[_word + '-fold'] = _value
 _MONTHS = 'january february march april may june july august september october november december'.split()
@@ -155,11 +157,12 @@ _SMALL = ('one two three four five six seven eight nine ten eleven twelve thirte
 _TENS = 'twenty thirty forty fifty sixty seventy eighty ninety'.split()
 _VALUES = {word: n for n, word in enumerate(_SMALL, 1)}
 _VALUES.update({word: n * 10 for n, word in enumerate(_TENS, 2)})
-_VALUES.update(zero=0, dozen=12, dozens=12)
+_VALUES.update(zero=0, dozen=12, dozens=12, a=1)
 _ONES = '(?:' + '|'.join(_SMALL[:9]) + ')'
 _PAIR = '(?:(?:' + '|'.join(_TENS) + r')(?:[ -]' + _ONES + ')?|' + '|'.join(_SMALL) + ')'
-_GROUP = rf'(?:{_ONES}[ -]hundred(?:[ -](?:and ){_PAIR})?|{_PAIR})'
-_CARDINAL = rf'{_GROUP}(?:[ -](?:trillion|billion|million|thousand)[ -](?:and )?{_GROUP})*'
+_SCALE = r'(?:trillion|billion|million|thousand)'
+_GROUP = rf'(?:(?:a|{_ONES})[ -]hundred(?:[ -](?:and ){_PAIR})?|{_PAIR}|a(?= +{_SCALE}\b))'
+_CARDINAL = rf'{_GROUP}(?:[ -]{_SCALE}[ -](?:and )?{_GROUP})*'
 _SIGN = r'(?:[-+−－]|(?<![^\s$(\[{])[–—])'
 _NUMBER = re.compile(
     r'(?P<date>\b\d{4}-(?:Q[1-4]|\d\d(?:-\d\d)?)\b|'

@@ -70,3 +70,19 @@ def test_compound_window(noun):
     assert not ok(f'{noun} last fiscal period 7% [f:n]')
     assert not ok('7% [f:n] gain')
     assert not ok('increase of -7% [f:n]')
+
+
+@pytest.mark.parametrize('word,value', [('doubles', 2), ('tripling', 3), ('quadruple', 4), ('halving', .5)])
+def test_inflected_factors(word, value):
+    assert not ok(f'Sales {word}.')
+    assert validate(f'{word} [f:x]', {'x': dict(kind='ratio', value=value)})['traced'] == 1
+    assert not ok(f'{word} [f:count]')
+
+
+def test_article_cardinals():
+    for power, magnitude in enumerate(('thousand', 'million', 'billion', 'trillion'), 1):
+        assert not ok(f'A {magnitude} records.')
+        fields = {'x': dict(kind='count', value=1000**power)}
+        assert validate(f'a {magnitude} [f:x]', fields)['traced'] == 1
+    assert validate('a hundred and seven [f:x]', {'x': dict(kind='count', value=107)})['traced'] == 1
+    assert ok('A growing market.')
