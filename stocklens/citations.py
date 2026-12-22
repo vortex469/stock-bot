@@ -124,10 +124,11 @@ def intel_fields(payload):
 
 
 _CITE = re.compile(r'\[f:([^\[\]\r\n]+)\]')
-_BARE_YEAR = re.compile(r'\b\d{4}\b')
+_BARE_YEAR = re.compile(
+    r'\b\d{4}\b(?!\s+(?:people|employees|workers|staff|customers|units|sites|jobs|users|stores)\b)', re.I)
 _YEAR_JOIN = re.compile(r'\b(?:early|mid|late|end|post|pre|\d{4})-(?=\d{4}\b)', re.I)
 _IMMEDIATE = re.compile(r'[ \t]*' + _CITE.pattern)
-_LIST = re.compile(r'^[ \t]*\d+[.)](?=\s|$)', re.M)
+_LIST = re.compile(r'^[ \t]*[1-9]\d*[.)](?=[ \t]+\S)', re.M)
 # Start only once per component, not at every internal hyphen.
 _PATH = re.compile(r'(?<![\w-])\w[\w-]*(?:\.[\w-]+)+\b')
 _MAG = dict(k=10**3, thousand=10**3, m=10**6, million=10**6,
@@ -285,8 +286,16 @@ def _matches(match, field, endpoint, directions):
     return abs(value - target) * 2 * 10**places <= 1
 
 
+def _list_marker(match):
+    text, start = match.string, match.start()
+    previous = text[text.rfind('\n', 0, start-1)+1:start].rstrip() if start else ''
+    if not previous or previous.endswith(('.', ':', '!', '?')) or _LIST.match(previous):
+        return _mask(match)
+    return match[0]  # continuation of an unfinished line
+
+
 def _claims(text, tickers, fields):
-    clean = _LIST.sub(_mask, text)
+    clean = _LIST.sub(_list_marker, text)
     clean = _PATH.sub(lambda m: _mask(m) if m[0] in fields else m[0], clean)
     symbols = [re.escape(t) for t in tickers if re.search(r'\d', t)]
     if symbols:

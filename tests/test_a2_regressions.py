@@ -51,3 +51,9 @@ def test_year_separator_is_not_a_sign_or_shared_citation():
         assert accepts(f'In {period} 5% [f:gain]')
     assert not accepts('In mid-2025 5% [f:gain]')
     assert not accepts('Change -2026 and 5% [f:gain]')
+
+
+def test_counts_are_not_list_items_or_periods():
+    assert not accepts('Staff was\n500. Next.')
+    assert not accepts('Growth was 5% [f:gain] with 2026 people.')
+    assert accepts('1. Growth was 5% [f:gain]\n2) Reported in 2026.')
