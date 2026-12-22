@@ -21,3 +21,10 @@ def test_minus(dash):
     assert not accepts(f'Change: {dash}5% [f:gain]')
     assert not accepts(f'Cost: ${dash}5 [f:usd]')
     assert accepts('Change—5% [f:gain]—was reported.')
+
+
+def test_leading_dot():
+    assert not accepts('.05% [f:gain]')
+    assert not accepts('．０５％ [f:gain]')
+    assert accepts('$.005K [f:usd]')
+    assert accepts('５．０% [f:gain]')

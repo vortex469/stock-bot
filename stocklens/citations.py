@@ -152,7 +152,7 @@ _SIGN = r'(?:[-+−‑－]|(?<![\w%×])[–—])'
 _NUMBER = re.compile(
     r'(?P<date>\b\d{4}-(?:Q[1-4]|\d\d(?:-\d\d)?)\b)|'
     rf'(?P<prefix>\${_SIGN}?|{_SIGN}?\$?)'
-    r'(?:(?P<value>\d+(?:,\d{3})*(?:\.\d+)?)|'
+    r'(?:(?P<value>\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)|'
     r'\b(?P<factor>' + '|'.join(_FACTORS) + r')\b|\b(?P<words>' + _CARDINAL + r')\b)'
     r'(?:[ \t]*(?P<mag>' + '|'.join(_MAG) + r')\b)?'
     r'(?:[ \t]*(?P<unit>%|×|(?:x|times|shares|' + _PERCENT + r')\b))?', re.I)
@@ -261,6 +261,8 @@ def _claims(text, tickers, fields):
 
 def validate(text, fields, *, tickers=()):
     """Count numeric claims; return only written values and paths for retry."""
+    original = text
+    text = text.replace('．', '.')
     years = _years(text, fields)
     prose = _CITE.sub(_mask, text)
     claims = _claims(prose, tickers, fields)
@@ -274,5 +276,5 @@ def validate(text, fields, *, tickers=()):
         if not marker and claim[0] in years and _BARE_YEAR.match(text, claim.start()):
             continue
         if not _matches(claim, fields.get(path), endpoint, _directions(prose, claims, i)):
-            violations.append(dict(written=claim[0], path=path))
+            violations.append(dict(written=original[claim.start():claim.end()], path=path))
     return dict(numbers=len(claims), traced=len(claims) - len(violations), untraceable=violations)
