@@ -107,6 +107,9 @@ def test_period_labels():
     assert fields['dividends.trailing_yield']['label'] == 'Trailing yield, 2026-02-09–2026-11-12'
     assert fields['dividends.cagr']['period_end'] == '2025'
     assert fields['score.total']['label'] == 'Overall score, period not stated'
+    assert fields['earnings.price_targets.current']['label'] == 'Current market price, as of 2026-12-21'
+    assert fields['earnings.price_targets.mean']['label'] == (
+        'Earnings: analyst price estimates: mean, period not stated')
     assert fields['sec.insiders.filings.0.transactions.0.shares']['label'] == (
         'Insider filing 1, transaction 1: shares, as of 2026-12-15')
     fund = package_fields(load('public', 'SCHD'))

@@ -6,6 +6,7 @@ from .citation_measures import PERIOD
 _UNSTATED = 'period not stated'
 _MEASURES = {
     ('score', 'total'): 'overall score',
+    ('earnings', 'price_targets', 'current'): 'current market price',
     ('dividends', 'etf_extras', 'total_return_proxy'): 'estimated total return',
     ('dividends', 'coverage'): 'distribution coverage',
     ('risk', 'max_drawdown', 'pct'): 'maximum drawdown',
@@ -140,7 +141,7 @@ def _span(path, row, package, period):
             if len(years) >= 2:
                 return f'{years[0]}–{years[-1]}', years[-1]
         return _UNSTATED, None
-    if path == ('dividends', 'trailing_yield_basis', 'price'):
+    if path in (('dividends', 'trailing_yield_basis', 'price'), ('earnings', 'price_targets', 'current')):
         price_date = row.get('price_date') or period or package.get('as_of')
         return (f'as of {price_date}' if price_date else _UNSTATED), price_date
     if path == ('dividends', 'trailing_yield'):
