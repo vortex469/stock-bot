@@ -4,17 +4,14 @@ REJECT: must be rejected. ACCEPT: must pass and render the given pattern.
 LIMIT: false or vague wording that §3.2 point 10 does not claim to catch, or a case the
 contract leaves open; printed, never scored.
 
-Expects in stocklens.citations:
-  check(text, fields)  -> {'placeholders': n, 'rejected': [{'reason', 'written', 'path'}]}
-  render(text, fields) -> text with each placeholder replaced by its value and citation
+The interface it expects in stocklens.citations is described in a9/common.py.
 """
 import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from heldout import F
-from stocklens import citations
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'a9'))
+from common import F, citations, ready
 
 A, L, S, Y = 'AAPL', 'LUNR', 'SCHD', 'YMAX'
 AB = {'G': 'earnings.growth_trends.revenue_yoy.2026-09-30', 'E': 'earnings.growth_trends.eps_yoy.2024-09-30',
@@ -107,9 +104,7 @@ LIMIT += [('vague quantity', A, x) for x in [
     'Margins are in the teens.', 'It has a gross of stores.']]
 
 if __name__ == '__main__':
-    if not (hasattr(citations, 'check') and hasattr(citations, 'render')):
-        print('stocklens.citations has no check() and render() yet (A2 reopened by A-2026-12-21-9)')
-        sys.exit(2)
+    ready()
     bad = 0
     for group, t, s in REJECT:
         if not citations.check(ex(s), F[t])['rejected']:

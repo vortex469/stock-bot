@@ -1,0 +1,110 @@
+generated_at_utc	December 21, 2026
+as_of	December 21, 2026
+valuation.as_of	December 21, 2026
+valuation.spot	$34.09
+valuation.pe	18.4x
+dividends.distributions.0.ex_date	March 23, 2022
+dividends.distributions.0.amount	$0.17
+dividends.distributions.1.ex_date	June 22, 2022
+dividends.distributions.1.amount	$0.23
+dividends.distributions.2.ex_date	September 21, 2022
+dividends.distributions.2.amount	$0.21
+dividends.distributions.3.ex_date	December 7, 2022
+dividends.distributions.3.amount	$0.23
+dividends.distributions.4.ex_date	March 22, 2023
+dividends.distributions.4.amount	$0.20
+dividends.distributions.5.ex_date	June 21, 2023
+dividends.distributions.5.amount	$0.22
+dividends.distributions.6.ex_date	September 20, 2023
+dividends.distributions.6.amount	$0.22
+dividends.distributions.7.ex_date	December 6, 2023
+dividends.distributions.7.amount	$0.25
+dividends.distributions.8.ex_date	March 20, 2024
+dividends.distributions.8.amount	$0.20
+dividends.distributions.9.ex_date	June 26, 2024
+dividends.distributions.9.amount	$0.27
+dividends.distributions.10.ex_date	September 25, 2024
+dividends.distributions.10.amount	$0.25
+dividends.distributions.11.ex_date	December 11, 2024
+dividends.distributions.11.amount	$0.27
+dividends.distributions.12.ex_date	March 26, 2025
+dividends.distributions.12.amount	$0.25
+dividends.distributions.13.ex_date	June 25, 2025
+dividends.distributions.13.amount	$0.26
+dividends.distributions.14.ex_date	September 24, 2025
+dividends.distributions.14.amount	$0.26
+dividends.distributions.15.ex_date	December 10, 2025
+dividends.distributions.15.amount	$0.28
+dividends.distributions.16.ex_date	March 25, 2026
+dividends.distributions.16.amount	$0.26
+dividends.distributions.17.ex_date	June 24, 2026
+dividends.distributions.17.amount	$0.25
+dividends.distributions.18.ex_date	September 23, 2026
+dividends.distributions.18.amount	$0.27
+dividends.distributions.19.ex_date	December 9, 2026
+dividends.distributions.19.amount	$0.28
+dividends.annual_totals.2022	$0.85
+dividends.annual_totals.2023	$0.89
+dividends.annual_totals.2024	$1.00
+dividends.annual_totals.2025	$1.05
+dividends.annual_totals.2026	$1.06
+dividends.yoy_growth.2023	+3.78%
+dividends.yoy_growth.2024	+12.3%
+dividends.yoy_growth.2025	+5.23%
+dividends.cagr	+7.03%
+dividends.partial_years.0	2026
+dividends.trailing_yield	3.10%
+dividends.trailing_yield_basis.payments	4
+dividends.trailing_yield_basis.amount	$1.06
+dividends.trailing_yield_basis.price	$34.09
+dividends.trailing_yield_basis.from	March 25, 2026
+dividends.trailing_yield_basis.to	December 9, 2026
+dividends.etf_extras.top_holdings.0.pct	4.57%
+dividends.etf_extras.top_holdings.1.pct	4.44%
+dividends.etf_extras.top_holdings.2.pct	4.31%
+dividends.etf_extras.top_holdings.3.pct	4.31%
+dividends.etf_extras.top_holdings.4.pct	4.18%
+dividends.etf_extras.top_holdings.5.pct	4.11%
+dividends.etf_extras.top_holdings.6.pct	4.01%
+dividends.etf_extras.top_holdings.7.pct	3.91%
+dividends.etf_extras.top_holdings.8.pct	3.88%
+dividends.etf_extras.top_holdings.9.pct	3.82%
+dividends.etf_extras.sector_weightings.realestate	0%
+dividends.etf_extras.sector_weightings.consumer_cyclical	7.37%
+dividends.etf_extras.sector_weightings.basic_materials	0%
+dividends.etf_extras.sector_weightings.consumer_defensive	20.7%
+dividends.etf_extras.sector_weightings.technology	16.4%
+dividends.etf_extras.sector_weightings.communication_services	6.04%
+dividends.etf_extras.sector_weightings.financial_services	9.00%
+dividends.etf_extras.sector_weightings.utilities	0.090%
+dividends.etf_extras.sector_weightings.industrials	7.69%
+dividends.etf_extras.sector_weightings.energy	14.7%
+dividends.etf_extras.sector_weightings.healthcare	18.1%
+dividends.etf_extras.total_assets	$123.4 billion
+dividends.etf_extras.total_return_proxy	51.4%
+dividends.etf_extras.total_return_proxy_window.start	February 28, 2022
+dividends.etf_extras.total_return_proxy_window.end	December 21, 2026
+dividends.etf_extras.total_return_proxy_window.start_close	$25.70
+dividends.etf_extras.total_return_proxy_window.end_close	$34.08
+dividends.etf_extras.total_return_proxy_window.distributions	$4.84
+score.total	89.2
+score.components.distribution_stability.score	100
+score.components.distribution_growth.score	64.5
+score.components.total_return_proxy.score	100
+score.components.holdings_diversification.score	75.0
+score.components.scale_liquidity.score	100
+score.component_scores.distribution_stability	100
+score.component_scores.distribution_growth	64.5
+score.component_scores.total_return_proxy	100
+score.component_scores.holdings_diversification	75.0
+score.component_scores.scale_liquidity	100
+score.component_details.distribution_stability.score	100
+score.component_details.distribution_growth.score	64.5
+score.component_details.total_return_proxy.score	100
+score.component_details.holdings_diversification.score	75.0
+score.component_details.scale_liquidity.score	100
+score.weights_used.distribution_stability	30.0%
+score.weights_used.distribution_growth	20.0%
+score.weights_used.total_return_proxy	25.0%
+score.weights_used.holdings_diversification	15.0%
+score.weights_used.scale_liquidity	10.0%

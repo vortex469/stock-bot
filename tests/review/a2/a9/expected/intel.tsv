@@ -1,0 +1,559 @@
+intel.as_of	June 30, 2026
+intel.generated_at_utc	December 22, 2026
+intel.holdings_count	4
+intel.allocation.as_of	June 30, 2026
+intel.allocation.total_value	$19,660.00
+intel.allocation.coverage_pct	100.0%
+intel.allocation.by_holding.0.market_value	$8,900.00
+intel.allocation.by_holding.0.weight_pct	45.3%
+intel.allocation.by_holding.0.price	$44.50
+intel.allocation.by_holding.1.market_value	$6,000.00
+intel.allocation.by_holding.1.weight_pct	30.5%
+intel.allocation.by_holding.1.price	$15.00
+intel.allocation.by_holding.2.market_value	$3,960.00
+intel.allocation.by_holding.2.weight_pct	20.1%
+intel.allocation.by_holding.2.price	$66.00
+intel.allocation.by_holding.3.market_value	$800.00
+intel.allocation.by_holding.3.weight_pct	4.07%
+intel.allocation.by_holding.3.price	$16.00
+intel.allocation.by_asset_type.equity	24.2%
+intel.allocation.by_asset_type.etf	75.8%
+intel.allocation.by_asset_type.unknown	0%
+intel.allocation.by_etf_category.Large Value	59.7%
+intel.allocation.by_etf_category.Derivative Income	40.3%
+intel.allocation.by_sector_direct.ETF: Large Value	45.3%
+intel.allocation.by_sector_direct.ETF: Derivative Income	30.5%
+intel.allocation.by_sector_direct.Technology	20.1%
+intel.allocation.by_sector_direct.Industrials	4.07%
+intel.allocation.by_sector_lookthrough.Unclassified	30.5%
+intel.allocation.by_sector_lookthrough.Technology	29.2%
+intel.allocation.by_sector_lookthrough.Financial Services	11.3%
+intel.allocation.by_sector_lookthrough.Industrials	8.60%
+intel.allocation.by_sector_lookthrough.Healthcare	6.79%
+intel.allocation.by_sector_lookthrough.Consumer Defensive	4.53%
+intel.allocation.by_sector_lookthrough.Energy	4.53%
+intel.allocation.by_sector_lookthrough.Real Estate	2.26%
+intel.allocation.by_sector_lookthrough.Utilities	2.26%
+intel.allocation.lookthrough.stocks.0.effective_value	$4,672.00
+intel.allocation.lookthrough.stocks.0.effective_pct	23.8%
+intel.allocation.lookthrough.stocks.0.direct_pct	20.1%
+intel.allocation.lookthrough.stocks.0.via.0.pct_of_portfolio	3.62%
+intel.allocation.lookthrough.stocks.1.effective_value	$800.00
+intel.allocation.lookthrough.stocks.1.effective_pct	4.07%
+intel.allocation.lookthrough.stocks.1.direct_pct	4.07%
+intel.allocation.lookthrough.stocks.2.effective_value	$445.00
+intel.allocation.lookthrough.stocks.2.effective_pct	2.26%
+intel.allocation.lookthrough.stocks.2.direct_pct	0%
+intel.allocation.lookthrough.stocks.2.via.0.pct_of_portfolio	2.26%
+intel.allocation.lookthrough.stocks.3.effective_value	$356.00
+intel.allocation.lookthrough.stocks.3.effective_pct	1.81%
+intel.allocation.lookthrough.stocks.3.direct_pct	0%
+intel.allocation.lookthrough.stocks.3.via.0.pct_of_portfolio	1.81%
+intel.allocation.lookthrough.stocks.4.effective_value	$267.00
+intel.allocation.lookthrough.stocks.4.effective_pct	1.36%
+intel.allocation.lookthrough.stocks.4.direct_pct	0%
+intel.allocation.lookthrough.stocks.4.via.0.pct_of_portfolio	1.36%
+intel.allocation.lookthrough.undisclosed_pct	66.7%
+intel.concentration.as_of	June 30, 2026
+intel.concentration.largest.weight_pct	45.3%
+intel.concentration.top3_pct	95.9%
+intel.concentration.hhi	0.34
+intel.concentration.hhi_points	3,403
+intel.concentration.effective_holdings	2.94
+intel.concentration.lookthrough_hhi	0.28
+intel.concentration.max_single_stock_lookthrough.effective_pct	23.8%
+intel.concentration.max_sector_lookthrough.pct	29.2%
+intel.concentration.flags.0.value	45.3%
+intel.concentration.flags.0.threshold	20.0%
+intel.concentration.flags.1.value	95.9%
+intel.concentration.flags.1.threshold	50.0%
+intel.concentration.flags.2.value	0.34
+intel.concentration.flags.2.threshold	0.18
+intel.concentration.flags.3.value	23.8%
+intel.concentration.flags.3.threshold	10.0%
+intel.concentration.thresholds.largest_position_pct	20.0%
+intel.concentration.thresholds.top3_pct	50.0%
+intel.concentration.thresholds.hhi	0.18
+intel.concentration.thresholds.single_stock_lookthrough_pct	10.0%
+intel.concentration.thresholds.sector_lookthrough_pct	35.0%
+intel.income.as_of	June 30, 2026
+intel.income.ttm_recorded.total	$360.00
+intel.income.ttm_recorded.ordinary	$100.00
+intel.income.ttm_recorded.return_of_capital	$200.00
+intel.income.ttm_recorded.unknown	$60.00
+intel.income.ttm_recorded.window.from	June 30, 2025
+intel.income.ttm_recorded.window.to	June 30, 2026
+intel.income.ttm_market.total	$2,164.00
+intel.income.ttm_market.coverage_pct	100.0%
+intel.income.forward.point	$5,600.00
+intel.income.forward.low	$3,520.00
+intel.income.forward.high	$5,600.00
+intel.income.forward.coverage_pct	100.0%
+intel.income.yield_on_cost_pct.forward	31.3%
+intel.income.yield_on_cost_pct.ttm_market	12.1%
+intel.income.yield_on_cost_pct.coverage_pct.forward	100.0%
+intel.income.yield_on_cost_pct.coverage_pct.ttm_market	100.0%
+intel.income.by_holding.2.last_amount	$0.50
+intel.income.by_holding.2.last_ex_date	June 19, 2026
+intel.income.by_holding.2.forward_point	$400.00
+intel.income.by_holding.2.forward_low	$400.00
+intel.income.by_holding.2.forward_high	$400.00
+intel.income.by_holding.2.ttm_market	$200.00
+intel.income.by_holding.2.ttm_recorded	$200.00
+intel.income.by_holding.2.yoc_forward_pct	5.00%
+intel.income.by_holding.2.current_yield_pct	4.49%
+intel.income.by_holding.3.last_amount	$0.25
+intel.income.by_holding.3.last_ex_date	June 26, 2026
+intel.income.by_holding.3.forward_point	$5,200.00
+intel.income.by_holding.3.forward_low	$3,120.00
+intel.income.by_holding.3.forward_high	$5,200.00
+intel.income.by_holding.3.ttm_market	$1,964.00
+intel.income.by_holding.3.ttm_recorded	$160.00
+intel.income.by_holding.3.yoc_forward_pct	88.1%
+intel.income.by_holding.3.current_yield_pct	86.7%
+intel.income.calendar.0.ex_date	September 18, 2026
+intel.performance.as_of	June 30, 2026
+intel.performance.window.start	January 2, 2026
+intel.performance.window.end	June 30, 2026
+intel.performance.window.trading_days	128
+intel.performance.portfolio.twr_pct	25.1%
+intel.performance.portfolio.dollar_gain	$2,518.00
+intel.performance.portfolio.distributions_received	$2,104.00
+intel.performance.benchmark.twr_pct	4.37%
+intel.performance.benchmark.same_flows_value	$18,173.67
+intel.performance.benchmark.same_flows_gain	$671.67
+intel.performance.difference_pct_points	20.7%
+intel.performance.series.dates.0	January 2, 2026
+intel.performance.series.dates.1	January 5, 2026
+intel.performance.series.dates.2	January 6, 2026
+intel.performance.series.dates.3	January 7, 2026
+intel.performance.series.dates.4	January 8, 2026
+intel.performance.series.dates.5	January 9, 2026
+intel.performance.series.dates.6	January 12, 2026
+intel.performance.series.dates.7	January 13, 2026
+intel.performance.series.dates.8	January 14, 2026
+intel.performance.series.dates.9	January 15, 2026
+intel.performance.series.dates.10	January 16, 2026
+intel.performance.series.dates.11	January 19, 2026
+intel.performance.series.dates.12	January 20, 2026
+intel.performance.series.dates.13	January 21, 2026
+intel.performance.series.dates.14	January 22, 2026
+intel.performance.series.dates.15	January 23, 2026
+intel.performance.series.dates.16	January 26, 2026
+intel.performance.series.dates.17	January 27, 2026
+intel.performance.series.dates.18	January 28, 2026
+intel.performance.series.dates.19	January 29, 2026
+intel.performance.series.dates.20	January 30, 2026
+intel.performance.series.dates.21	February 2, 2026
+intel.performance.series.dates.22	February 3, 2026
+intel.performance.series.dates.23	February 4, 2026
+intel.performance.series.dates.24	February 5, 2026
+intel.performance.series.dates.25	February 6, 2026
+intel.performance.series.dates.26	February 9, 2026
+intel.performance.series.dates.27	February 10, 2026
+intel.performance.series.dates.28	February 11, 2026
+intel.performance.series.dates.29	February 12, 2026
+intel.performance.series.dates.30	February 13, 2026
+intel.performance.series.dates.31	February 16, 2026
+intel.performance.series.dates.32	February 17, 2026
+intel.performance.series.dates.33	February 18, 2026
+intel.performance.series.dates.34	February 19, 2026
+intel.performance.series.dates.35	February 20, 2026
+intel.performance.series.dates.36	February 23, 2026
+intel.performance.series.dates.37	February 24, 2026
+intel.performance.series.dates.38	February 25, 2026
+intel.performance.series.dates.39	February 26, 2026
+intel.performance.series.dates.40	February 27, 2026
+intel.performance.series.dates.41	March 2, 2026
+intel.performance.series.dates.42	March 3, 2026
+intel.performance.series.dates.43	March 4, 2026
+intel.performance.series.dates.44	March 5, 2026
+intel.performance.series.dates.45	March 6, 2026
+intel.performance.series.dates.46	March 9, 2026
+intel.performance.series.dates.47	March 10, 2026
+intel.performance.series.dates.48	March 11, 2026
+intel.performance.series.dates.49	March 12, 2026
+intel.performance.series.dates.50	March 13, 2026
+intel.performance.series.dates.51	March 16, 2026
+intel.performance.series.dates.52	March 17, 2026
+intel.performance.series.dates.53	March 18, 2026
+intel.performance.series.dates.54	March 19, 2026
+intel.performance.series.dates.55	March 20, 2026
+intel.performance.series.dates.56	March 23, 2026
+intel.performance.series.dates.57	March 24, 2026
+intel.performance.series.dates.58	March 25, 2026
+intel.performance.series.dates.59	March 26, 2026
+intel.performance.series.dates.60	March 27, 2026
+intel.performance.series.dates.61	March 30, 2026
+intel.performance.series.dates.62	March 31, 2026
+intel.performance.series.dates.63	April 1, 2026
+intel.performance.series.dates.64	April 2, 2026
+intel.performance.series.dates.65	April 3, 2026
+intel.performance.series.dates.66	April 6, 2026
+intel.performance.series.dates.67	April 7, 2026
+intel.performance.series.dates.68	April 8, 2026
+intel.performance.series.dates.69	April 9, 2026
+intel.performance.series.dates.70	April 10, 2026
+intel.performance.series.dates.71	April 13, 2026
+intel.performance.series.dates.72	April 14, 2026
+intel.performance.series.dates.73	April 15, 2026
+intel.performance.series.dates.74	April 16, 2026
+intel.performance.series.dates.75	April 17, 2026
+intel.performance.series.dates.76	April 20, 2026
+intel.performance.series.dates.77	April 21, 2026
+intel.performance.series.dates.78	April 22, 2026
+intel.performance.series.dates.79	April 23, 2026
+intel.performance.series.dates.80	April 24, 2026
+intel.performance.series.dates.81	April 27, 2026
+intel.performance.series.dates.82	April 28, 2026
+intel.performance.series.dates.83	April 29, 2026
+intel.performance.series.dates.84	April 30, 2026
+intel.performance.series.dates.85	May 1, 2026
+intel.performance.series.dates.86	May 4, 2026
+intel.performance.series.dates.87	May 5, 2026
+intel.performance.series.dates.88	May 6, 2026
+intel.performance.series.dates.89	May 7, 2026
+intel.performance.series.dates.90	May 8, 2026
+intel.performance.series.dates.91	May 11, 2026
+intel.performance.series.dates.92	May 12, 2026
+intel.performance.series.dates.93	May 13, 2026
+intel.performance.series.dates.94	May 14, 2026
+intel.performance.series.dates.95	May 15, 2026
+intel.performance.series.dates.96	May 18, 2026
+intel.performance.series.dates.97	May 19, 2026
+intel.performance.series.dates.98	May 20, 2026
+intel.performance.series.dates.99	May 21, 2026
+intel.performance.series.dates.100	May 22, 2026
+intel.performance.series.dates.101	May 25, 2026
+intel.performance.series.dates.102	May 26, 2026
+intel.performance.series.dates.103	May 27, 2026
+intel.performance.series.dates.104	May 28, 2026
+intel.performance.series.dates.105	May 29, 2026
+intel.performance.series.dates.106	June 1, 2026
+intel.performance.series.dates.107	June 2, 2026
+intel.performance.series.dates.108	June 3, 2026
+intel.performance.series.dates.109	June 4, 2026
+intel.performance.series.dates.110	June 5, 2026
+intel.performance.series.dates.111	June 8, 2026
+intel.performance.series.dates.112	June 9, 2026
+intel.performance.series.dates.113	June 10, 2026
+intel.performance.series.dates.114	June 11, 2026
+intel.performance.series.dates.115	June 12, 2026
+intel.performance.series.dates.116	June 15, 2026
+intel.performance.series.dates.117	June 16, 2026
+intel.performance.series.dates.118	June 17, 2026
+intel.performance.series.dates.119	June 18, 2026
+intel.performance.series.dates.120	June 19, 2026
+intel.performance.series.dates.121	June 22, 2026
+intel.performance.series.dates.122	June 23, 2026
+intel.performance.series.dates.123	June 24, 2026
+intel.performance.series.dates.124	June 25, 2026
+intel.performance.series.dates.125	June 26, 2026
+intel.performance.series.dates.126	June 29, 2026
+intel.performance.series.dates.127	June 30, 2026
+intel.performance.series.portfolio_index.0	100
+intel.performance.series.portfolio_index.1	100
+intel.performance.series.portfolio_index.2	100
+intel.performance.series.portfolio_index.3	100
+intel.performance.series.portfolio_index.4	100
+intel.performance.series.portfolio_index.5	100.4
+intel.performance.series.portfolio_index.6	100.4
+intel.performance.series.portfolio_index.7	100.4
+intel.performance.series.portfolio_index.8	100.4
+intel.performance.series.portfolio_index.9	100.4
+intel.performance.series.portfolio_index.10	100.7
+intel.performance.series.portfolio_index.11	100.7
+intel.performance.series.portfolio_index.12	100.7
+intel.performance.series.portfolio_index.13	100.7
+intel.performance.series.portfolio_index.14	100.7
+intel.performance.series.portfolio_index.15	101.1
+intel.performance.series.portfolio_index.16	101.1
+intel.performance.series.portfolio_index.17	101.1
+intel.performance.series.portfolio_index.18	101.1
+intel.performance.series.portfolio_index.19	101.1
+intel.performance.series.portfolio_index.20	101.4
+intel.performance.series.portfolio_index.21	101.4
+intel.performance.series.portfolio_index.22	101.4
+intel.performance.series.portfolio_index.23	101.4
+intel.performance.series.portfolio_index.24	101.4
+intel.performance.series.portfolio_index.25	101.8
+intel.performance.series.portfolio_index.26	101.8
+intel.performance.series.portfolio_index.27	101.8
+intel.performance.series.portfolio_index.28	101.8
+intel.performance.series.portfolio_index.29	101.8
+intel.performance.series.portfolio_index.30	102.1
+intel.performance.series.portfolio_index.31	102.1
+intel.performance.series.portfolio_index.32	102.1
+intel.performance.series.portfolio_index.33	102.1
+intel.performance.series.portfolio_index.34	102.1
+intel.performance.series.portfolio_index.35	102.5
+intel.performance.series.portfolio_index.36	102.5
+intel.performance.series.portfolio_index.37	102.5
+intel.performance.series.portfolio_index.38	102.5
+intel.performance.series.portfolio_index.39	102.5
+intel.performance.series.portfolio_index.40	102.8
+intel.performance.series.portfolio_index.41	103.9
+intel.performance.series.portfolio_index.42	103.9
+intel.performance.series.portfolio_index.43	103.9
+intel.performance.series.portfolio_index.44	103.9
+intel.performance.series.portfolio_index.45	104.4
+intel.performance.series.portfolio_index.46	104.4
+intel.performance.series.portfolio_index.47	104.4
+intel.performance.series.portfolio_index.48	104.4
+intel.performance.series.portfolio_index.49	104.4
+intel.performance.series.portfolio_index.50	104.7
+intel.performance.series.portfolio_index.51	104.7
+intel.performance.series.portfolio_index.52	104.7
+intel.performance.series.portfolio_index.53	104.7
+intel.performance.series.portfolio_index.54	104.7
+intel.performance.series.portfolio_index.55	105.2
+intel.performance.series.portfolio_index.56	105.2
+intel.performance.series.portfolio_index.57	105.2
+intel.performance.series.portfolio_index.58	105.2
+intel.performance.series.portfolio_index.59	105.2
+intel.performance.series.portfolio_index.60	105.6
+intel.performance.series.portfolio_index.61	105.6
+intel.performance.series.portfolio_index.62	105.6
+intel.performance.series.portfolio_index.63	108.2
+intel.performance.series.portfolio_index.64	108.2
+intel.performance.series.portfolio_index.65	108.8
+intel.performance.series.portfolio_index.66	108.8
+intel.performance.series.portfolio_index.67	108.8
+intel.performance.series.portfolio_index.68	108.8
+intel.performance.series.portfolio_index.69	108.8
+intel.performance.series.portfolio_index.70	109.2
+intel.performance.series.portfolio_index.71	109.2
+intel.performance.series.portfolio_index.72	109.2
+intel.performance.series.portfolio_index.73	109.2
+intel.performance.series.portfolio_index.74	109.2
+intel.performance.series.portfolio_index.75	109.7
+intel.performance.series.portfolio_index.76	109.7
+intel.performance.series.portfolio_index.77	109.7
+intel.performance.series.portfolio_index.78	109.7
+intel.performance.series.portfolio_index.79	109.7
+intel.performance.series.portfolio_index.80	110.2
+intel.performance.series.portfolio_index.81	110.2
+intel.performance.series.portfolio_index.82	110.2
+intel.performance.series.portfolio_index.83	110.2
+intel.performance.series.portfolio_index.84	110.2
+intel.performance.series.portfolio_index.85	118.7
+intel.performance.series.portfolio_index.86	118.7
+intel.performance.series.portfolio_index.87	118.7
+intel.performance.series.portfolio_index.88	118.7
+intel.performance.series.portfolio_index.89	118.7
+intel.performance.series.portfolio_index.90	119.1
+intel.performance.series.portfolio_index.91	119.1
+intel.performance.series.portfolio_index.92	119.1
+intel.performance.series.portfolio_index.93	119.1
+intel.performance.series.portfolio_index.94	119.1
+intel.performance.series.portfolio_index.95	119.6
+intel.performance.series.portfolio_index.96	119.6
+intel.performance.series.portfolio_index.97	119.6
+intel.performance.series.portfolio_index.98	119.6
+intel.performance.series.portfolio_index.99	119.6
+intel.performance.series.portfolio_index.100	120.1
+intel.performance.series.portfolio_index.101	120.1
+intel.performance.series.portfolio_index.102	120.1
+intel.performance.series.portfolio_index.103	120.1
+intel.performance.series.portfolio_index.104	120.1
+intel.performance.series.portfolio_index.105	120.8
+intel.performance.series.portfolio_index.106	123.0
+intel.performance.series.portfolio_index.107	123.0
+intel.performance.series.portfolio_index.108	123.0
+intel.performance.series.portfolio_index.109	123.0
+intel.performance.series.portfolio_index.110	123.4
+intel.performance.series.portfolio_index.111	123.4
+intel.performance.series.portfolio_index.112	123.4
+intel.performance.series.portfolio_index.113	123.4
+intel.performance.series.portfolio_index.114	123.4
+intel.performance.series.portfolio_index.115	123.9
+intel.performance.series.portfolio_index.116	123.9
+intel.performance.series.portfolio_index.117	123.9
+intel.performance.series.portfolio_index.118	123.9
+intel.performance.series.portfolio_index.119	123.9
+intel.performance.series.portfolio_index.120	124.4
+intel.performance.series.portfolio_index.121	124.4
+intel.performance.series.portfolio_index.122	124.4
+intel.performance.series.portfolio_index.123	124.4
+intel.performance.series.portfolio_index.124	124.4
+intel.performance.series.portfolio_index.125	125.1
+intel.performance.series.portfolio_index.126	125.1
+intel.performance.series.portfolio_index.127	125.1
+intel.performance.series.benchmark_index.0	100
+intel.performance.series.benchmark_index.1	100
+intel.performance.series.benchmark_index.2	100
+intel.performance.series.benchmark_index.3	100
+intel.performance.series.benchmark_index.4	100
+intel.performance.series.benchmark_index.5	100
+intel.performance.series.benchmark_index.6	100
+intel.performance.series.benchmark_index.7	100
+intel.performance.series.benchmark_index.8	100
+intel.performance.series.benchmark_index.9	100
+intel.performance.series.benchmark_index.10	100
+intel.performance.series.benchmark_index.11	100
+intel.performance.series.benchmark_index.12	100
+intel.performance.series.benchmark_index.13	100
+intel.performance.series.benchmark_index.14	100
+intel.performance.series.benchmark_index.15	100
+intel.performance.series.benchmark_index.16	100
+intel.performance.series.benchmark_index.17	100
+intel.performance.series.benchmark_index.18	100
+intel.performance.series.benchmark_index.19	100
+intel.performance.series.benchmark_index.20	100
+intel.performance.series.benchmark_index.21	102
+intel.performance.series.benchmark_index.22	102
+intel.performance.series.benchmark_index.23	102
+intel.performance.series.benchmark_index.24	102
+intel.performance.series.benchmark_index.25	102
+intel.performance.series.benchmark_index.26	102
+intel.performance.series.benchmark_index.27	102
+intel.performance.series.benchmark_index.28	102
+intel.performance.series.benchmark_index.29	102
+intel.performance.series.benchmark_index.30	102
+intel.performance.series.benchmark_index.31	102
+intel.performance.series.benchmark_index.32	102
+intel.performance.series.benchmark_index.33	102
+intel.performance.series.benchmark_index.34	102
+intel.performance.series.benchmark_index.35	102
+intel.performance.series.benchmark_index.36	102
+intel.performance.series.benchmark_index.37	102
+intel.performance.series.benchmark_index.38	102
+intel.performance.series.benchmark_index.39	102
+intel.performance.series.benchmark_index.40	102
+intel.performance.series.benchmark_index.41	102
+intel.performance.series.benchmark_index.42	102
+intel.performance.series.benchmark_index.43	102
+intel.performance.series.benchmark_index.44	102
+intel.performance.series.benchmark_index.45	102
+intel.performance.series.benchmark_index.46	102
+intel.performance.series.benchmark_index.47	102
+intel.performance.series.benchmark_index.48	102
+intel.performance.series.benchmark_index.49	102
+intel.performance.series.benchmark_index.50	102
+intel.performance.series.benchmark_index.51	102
+intel.performance.series.benchmark_index.52	102
+intel.performance.series.benchmark_index.53	102
+intel.performance.series.benchmark_index.54	102
+intel.performance.series.benchmark_index.55	102
+intel.performance.series.benchmark_index.56	102
+intel.performance.series.benchmark_index.57	102
+intel.performance.series.benchmark_index.58	102
+intel.performance.series.benchmark_index.59	102
+intel.performance.series.benchmark_index.60	102
+intel.performance.series.benchmark_index.61	102
+intel.performance.series.benchmark_index.62	102
+intel.performance.series.benchmark_index.63	98.3
+intel.performance.series.benchmark_index.64	98.3
+intel.performance.series.benchmark_index.65	98.3
+intel.performance.series.benchmark_index.66	98.3
+intel.performance.series.benchmark_index.67	98.3
+intel.performance.series.benchmark_index.68	98.3
+intel.performance.series.benchmark_index.69	98.3
+intel.performance.series.benchmark_index.70	98.3
+intel.performance.series.benchmark_index.71	98.3
+intel.performance.series.benchmark_index.72	98.3
+intel.performance.series.benchmark_index.73	98.3
+intel.performance.series.benchmark_index.74	98.3
+intel.performance.series.benchmark_index.75	98.3
+intel.performance.series.benchmark_index.76	98.3
+intel.performance.series.benchmark_index.77	98.3
+intel.performance.series.benchmark_index.78	98.3
+intel.performance.series.benchmark_index.79	98.3
+intel.performance.series.benchmark_index.80	98.3
+intel.performance.series.benchmark_index.81	98.3
+intel.performance.series.benchmark_index.82	98.3
+intel.performance.series.benchmark_index.83	98.3
+intel.performance.series.benchmark_index.84	98.3
+intel.performance.series.benchmark_index.85	104.4
+intel.performance.series.benchmark_index.86	104.4
+intel.performance.series.benchmark_index.87	104.4
+intel.performance.series.benchmark_index.88	104.4
+intel.performance.series.benchmark_index.89	104.4
+intel.performance.series.benchmark_index.90	104.4
+intel.performance.series.benchmark_index.91	104.4
+intel.performance.series.benchmark_index.92	104.4
+intel.performance.series.benchmark_index.93	104.4
+intel.performance.series.benchmark_index.94	104.4
+intel.performance.series.benchmark_index.95	104.4
+intel.performance.series.benchmark_index.96	104.4
+intel.performance.series.benchmark_index.97	104.4
+intel.performance.series.benchmark_index.98	104.4
+intel.performance.series.benchmark_index.99	104.4
+intel.performance.series.benchmark_index.100	104.4
+intel.performance.series.benchmark_index.101	104.4
+intel.performance.series.benchmark_index.102	104.4
+intel.performance.series.benchmark_index.103	104.4
+intel.performance.series.benchmark_index.104	104.4
+intel.performance.series.benchmark_index.105	104.4
+intel.performance.series.benchmark_index.106	104.4
+intel.performance.series.benchmark_index.107	104.4
+intel.performance.series.benchmark_index.108	104.4
+intel.performance.series.benchmark_index.109	104.4
+intel.performance.series.benchmark_index.110	104.4
+intel.performance.series.benchmark_index.111	104.4
+intel.performance.series.benchmark_index.112	104.4
+intel.performance.series.benchmark_index.113	104.4
+intel.performance.series.benchmark_index.114	104.4
+intel.performance.series.benchmark_index.115	104.4
+intel.performance.series.benchmark_index.116	104.4
+intel.performance.series.benchmark_index.117	104.4
+intel.performance.series.benchmark_index.118	104.4
+intel.performance.series.benchmark_index.119	104.4
+intel.performance.series.benchmark_index.120	104.4
+intel.performance.series.benchmark_index.121	104.4
+intel.performance.series.benchmark_index.122	104.4
+intel.performance.series.benchmark_index.123	104.4
+intel.performance.series.benchmark_index.124	104.4
+intel.performance.series.benchmark_index.125	104.4
+intel.performance.series.benchmark_index.126	104.4
+intel.performance.series.benchmark_index.127	104.4
+intel.risk.as_of	June 30, 2026
+intel.risk.window.start	June 30, 2023
+intel.risk.window.end	June 30, 2026
+intel.risk.window.days	783
+intel.risk.window.lookback_start	June 30, 2023
+intel.risk.weights.FXA	21.0%
+intel.risk.weights.FXE1	47.2%
+intel.risk.weights.FXE2	31.8%
+intel.risk.volatility_annual_pct	12.2%
+intel.risk.beta_vs_spy	0.82
+intel.risk.max_drawdown.pct	−15.9%
+intel.risk.max_drawdown.peak	February 26, 2026
+intel.risk.max_drawdown.trough	March 13, 2026
+intel.risk.worst_month.period	March 2026
+intel.risk.worst_month.return_pct	−14.6%
+intel.risk.worst_quarter.period	2026-Q1
+intel.risk.worst_quarter.return_pct	−11.6%
+intel.risk.correlation.matrix.0.0	1.00
+intel.risk.correlation.matrix.0.1	0.91
+intel.risk.correlation.matrix.0.2	0.96
+intel.risk.correlation.matrix.0.3	0.88
+intel.risk.correlation.matrix.1.0	0.91
+intel.risk.correlation.matrix.1.1	1.00
+intel.risk.correlation.matrix.1.2	0.98
+intel.risk.correlation.matrix.1.3	0.91
+intel.risk.correlation.matrix.2.0	0.96
+intel.risk.correlation.matrix.2.1	0.98
+intel.risk.correlation.matrix.2.2	1.00
+intel.risk.correlation.matrix.2.3	0.92
+intel.risk.correlation.matrix.3.0	0.88
+intel.risk.correlation.matrix.3.1	0.91
+intel.risk.correlation.matrix.3.2	0.92
+intel.risk.correlation.matrix.3.3	1.00
+intel.risk.correlation.min_overlap	60
+intel.quality.as_of	June 30, 2026
+intel.quality.weighted_score	65.0
+intel.quality.coverage_pct	69.5%
+intel.quality.by_methodology.company-v1.weighted_score	64.9
+intel.quality.by_methodology.company-v1.coverage_pct	24.2%
+intel.quality.by_methodology.etf-v1.weighted_score	65
+intel.quality.by_methodology.etf-v1.coverage_pct	45.3%
+intel.quality.holdings.0.score	72
+intel.quality.holdings.0.weight_pct	20.1%
+intel.quality.holdings.1.score	30
+intel.quality.holdings.1.weight_pct	4.07%
+intel.quality.holdings.2.score	65
+intel.quality.holdings.2.weight_pct	45.3%
+intel.quality.holdings.3.weight_pct	30.5%
+intel.quality.distress.0.as_of_period	March 31, 2026
+intel.quality.distress.0.weight_pct	4.07%

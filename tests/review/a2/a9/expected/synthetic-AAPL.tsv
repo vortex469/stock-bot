@@ -1,0 +1,34 @@
+generated_at_utc	December 21, 2026
+as_of	December 21, 2026
+statements.annual.income.revenue.2025-09-30	$100.00
+statements.annual.revenue.2025-09-30	$100.00
+statements.annual.derived.revenue_growth.2025-09-30	+5.00%
+statements.quarterly.income.revenue.2025-09-30	$100.00
+statements.quarterly.revenue.2025-09-30	$100.00
+statements.quarterly.derived.revenue_growth.2025-09-30	+5.00%
+statements.ttm.income.revenue.2025-09-30	$100.00
+statements.ttm.revenue.2025-09-30	$100.00
+statements.ttm.derived.revenue_growth.2025-09-30	+5.00%
+health.profitability_trends.net_margin.2025-09-30	22.0%
+valuation.spot	$100.00
+valuation.pe	25.0x
+valuation.ps	5.00x
+valuation.pb	8.00x
+valuation.fcf_yield	3.00%
+dcf.per_share	$120.00
+historical.months.0.month	November 2026
+historical.months.0.pe	30.0x
+historical.months.0.ps	9.00x
+historical.months.0.pb	40.0x
+historical.coverage.pe	100.0%
+historical.coverage.ps	100.0%
+historical.coverage.pb	100.0%
+historical.coverage.any	100.0%
+historical.coverage.months	1
+sec.as_of	December 21, 2026
+dividends.annual_totals.2025	$4.00
+dividends.distributions.0.amount	$1.00
+dividends.distributions.1.amount	$1.00
+dividends.distributions.2.amount	$1.00
+dividends.distributions.3.amount	$1.00
+score.total	71.5
