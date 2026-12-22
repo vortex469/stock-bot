@@ -59,3 +59,14 @@ def test_identifiers_and_dates():
     assert not ok('７．１％ [f:p]')
     assert not ok('．７％ [f:p]')
     assert not ok('mid-2023 [f:p]')
+
+
+@pytest.mark.parametrize('noun', ['decline', 'decrease', 'drop'])
+def test_compound_window(noun):
+    assert ok(f'{noun} quarter-on-quarter of 7% [f:n]')
+    assert not ok(f'7% [f:p] reported year-to-date {noun}')
+    assert ok(f'non-{noun} of 7% [f:p]')
+    assert not ok(f'non-{noun} of 7% [f:n]')
+    assert not ok(f'{noun} last fiscal period 7% [f:n]')
+    assert not ok('7% [f:n] gain')
+    assert not ok('increase of -7% [f:n]')

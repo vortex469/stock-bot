@@ -140,9 +140,11 @@ _LABEL = re.compile(
     r'(?:company|etf)-v\d+|(?:first|second) +half|H[12])\b'
     rf'(?![.,]\d|[ \t]*(?:%|×|(?:{_PERCENT}|times|x|'
     + '|'.join(_MAG) + r')\b))', re.I)
-_DOWN = set('fell declined decreased dropped down lost loss negative deficit burned burn outflow shortfall'.split())
-_UP = set('rose grew increased up gained'.split())
-_BREAK = re.compile(r'[,;:.!?\r\n]|\b(?:and|but|or)\b', re.I)
+_DOWN = set('fell declined decreased dropped down lost loss negative deficit burned burn '
+            'outflow shortfall decline decrease drop'.split())
+_UP = set('rose grew increased up gained increase gain'.split())
+_BREAK = re.compile(r'[,;:.!?\r\n]|(?<![\w-])(?:and|but|or)(?![\w-])', re.I)
+_WORD = re.compile(r'\w+(?:-\w+)*')  # Compounds such as non-negative are not standalone cues.
 _FACTORS = dict(doubled=2, tripled=3, halved=.5, half=.5, quadrupled=4, quintupled=5,
                 sextupled=6, septupled=7, octupled=8, nonupled=9, decupled=10)
 for _word, _value in [('hundred', 100), *((k, v) for k, v in _MAG.items() if len(k) > 2)]:
@@ -197,7 +199,7 @@ def _directions(text, claims, i):
     before = _BREAK.split(text[start:claims[i].start()])[-1]
     after = _BREAK.split(text[claims[i].end():end], 1)[0]
     cues = set()
-    for words in (re.findall(r'\w+', before.lower())[-3:], re.findall(r'\w+', after.lower())[:5]):
+    for words in (_WORD.findall(before.lower())[-3:], _WORD.findall(after.lower())[:5]):
         for j, word in enumerate(words[:3]):
             if word == 'sellers' and j and words[j-1] == 'net':
                 word = 'outflow'
