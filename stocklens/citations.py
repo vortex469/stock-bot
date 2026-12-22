@@ -241,7 +241,24 @@ SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX 
 VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG
 '''.split())
 _CODE = '|'.join(sorted(_CODES))
+_AFTER_UNIT = re.compile(
+    rf'[ \t]*(?:[%×]|(?:{_PERCENT}|times|x|{"|".join(_MAG)})\b(?!-))', re.I)
+_AFTER_CURRENCY = re.compile(
+    rf'[ \t]*(?:(?:{_CODE}|(?i:dollars?|euros?|pounds?|sterling|yen|yuan|renminbi|'
+    r'francs?|rupees?|pesos?|reais|real|rubles?|won|kroner|krona|rand|baht|dirhams?))\b(?!-)|[$€£¥₹₩₽])')
 _IMMEDIATE = re.compile(rf'(?:[ \t]*(?P<currency>{_CODE})\b)?[ \t]*\[f:(?P<path>[^\[\]\r\n]+)\]')
+
+
+def _misplaced_unit(text, end):
+    if _AFTER_UNIT.match(text, end):
+        return True
+    currency = _AFTER_CURRENCY.match(text, end)
+    if not currency:
+        return False
+    start = currency.end()
+    while start < len(text) and text[start] in ' \t':
+        start += 1
+    return not _NUMBER.match(text, start)
 
 
 def _currency(match):
@@ -398,8 +415,9 @@ def validate(text, fields, *, tickers=()):
             score = _DENOMINATOR.match(text, marker.end())
             if score:
                 denominator = score.end()
-        if not marker or not _matches(claim, fields.get(path), endpoint,
-                                      _directions(prose, claims, i), marker['currency']):
+        if (not marker or _misplaced_unit(text, marker.end())
+                or not _matches(claim, fields.get(path), endpoint,
+                                _directions(prose, claims, i), marker['currency'])):
             written = original[offsets[claim.start()]:offsets[claim.end()-1]+1]
             violations.append(dict(written=written, path=path))
     traced = numbers - len(violations)

@@ -35,3 +35,16 @@ def test_currency_position_and_kind():
     assert not ok('JPY 7mn [f:cash]')
     assert not ok('7% JPY [f:p]')
     assert ok('EUR7M [f:cash]')
+
+
+@pytest.mark.parametrize('unit', ['pp', 'per cent', '×', 'bn', 'thousand', 'GBP', 'dollars', '£'])
+def test_misplaced_unit(unit):
+    assert not ok(f'7 [f:count] {unit}.')
+
+
+def test_post_citation_boundaries():
+    assert ok('7 [f:count] M-class shares')
+    assert ok('7 [f:count] shares')
+    assert ok('7 [f:count] EUR 7mn [f:cash]')
+    assert ok('7 [f:count] €7mn [f:cash]')
+    assert ok('7 [f:count] timespan estimates')
