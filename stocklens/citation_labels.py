@@ -119,8 +119,11 @@ def _reporting_period(end, frequency):
         return _UNSTATED
     if frequency == 'annual':
         return 'FY' + end[:4]
-    if frequency == 'quarterly' and re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])-\d\d', end):
-        return f'{end[:4]}-Q{(int(end[5:7]) - 1) // 3 + 1}'
+    if frequency == 'quarterly':
+        if re.fullmatch(r'\d{4}-\d\d-\d\d', end):
+            return f'Quarter ended {end}'
+        # A fiscal quarter number alone does not identify a calendar date.
+        return 'quarter end not stated' if '-Q' in end else end
     return end
 
 
@@ -138,7 +141,14 @@ def _span(path, row, package, period):
         row = row.get('trailing_yield_basis') or {}
     if path == ('dividends', 'etf_extras', 'total_return_proxy'):
         row = row.get('total_return_proxy_window') or {}
-    if path[:2] in (('risk', 'worst_quarter'), ('risk', 'worst_month')):
+    if path[:2] == ('risk', 'worst_quarter'):
+        # Portfolio returns explicitly use calendar quarters.
+        end = row.get('period')
+        if end and re.fullmatch(r'\d{4}-Q[1-4]', end):
+            day = ('03-31', '06-30', '09-30', '12-31')[int(end[-1]) - 1]
+            end = f'{end[:4]}-{day}'
+        return _reporting_period(end, 'quarterly'), end
+    if path[:2] == ('risk', 'worst_month'):
         return row.get('period') or _UNSTATED, row.get('period')
     if path[:2] == ('risk', 'max_drawdown'):
         if row.get('peak') and row.get('trough'):

@@ -88,10 +88,11 @@ def test_period_labels():
     fields = package_fields(load('public', 'AAPL'))
     for path, label in {
         'health.cash_burn_quarterly': 'Average quarterly operating cash flow, last four quarters',
-        'statements.quarterly.revenue.2026-09-30': 'Revenue, 2026-Q3',
+        'statements.quarterly.revenue.2026-09-30': 'Revenue, Quarter ended 2026-09-30',
+        'statements.ttm.revenue.2026-09-30': 'TTM inputs: revenue, Quarter ended 2026-09-30',
         'statements.ttm.ttm.revenue': 'Revenue, TTM',
         'earnings.growth_trends.revenue_yoy.2026-09-30': 'Revenue growth year over year, FY2026',
-        'health.profitability_trends.gross_margin.2026-09-30': 'Gross margin, 2026-Q3',
+        'health.profitability_trends.gross_margin.2026-09-30': 'Gross margin, Quarter ended 2026-09-30',
     }.items():
         assert fields[path]['label'] == label
         assert fields[path]['as_of'] == '2026-09-30'
@@ -479,7 +480,8 @@ def test_intel_fixture(intel_payload):
 
     fields = intel_fields(intel_payload)
     assert_labels(fields)
-    assert fields['intel.risk.worst_quarter.return_pct']['label'].endswith(', 2026-Q1')
+    assert fields['intel.risk.worst_quarter.return_pct']['label'] == (
+        'Worst quarterly return, Quarter ended 2026-03-31')
     assert fields['intel.risk.max_drawdown.pct']['label'].endswith(', 2026-02-26–2026-03-13')
     assert fields['intel.income.ttm_recorded.total']['label'] == (
         'Recorded income, TTM ending 2026-06-30')
