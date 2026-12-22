@@ -90,7 +90,7 @@ def test_period_labels():
         'health.cash_burn_quarterly': 'Average quarterly operating cash flow, last four quarters',
         'statements.quarterly.revenue.2026-09-30': 'Revenue, Quarter ended 2026-09-30',
         'statements.ttm.revenue.2026-09-30': 'TTM inputs: revenue, Quarter ended 2026-09-30',
-        'statements.ttm.ttm.revenue': 'Revenue, TTM',
+        'statements.ttm.ttm.revenue': 'Revenue, TTM ending 2026-09-30',
         'earnings.growth_trends.revenue_yoy.2026-09-30': 'Revenue growth year over year, FY2026',
         'statements.annual.derived.revenue_growth.2026-09-30': 'Calculated: revenue growth year over year, FY2026',
         'statements.quarterly.derived.earnings_growth.2026-09-30': (
@@ -104,7 +104,10 @@ def test_period_labels():
         assert fields[path]['label'] == label
         assert fields[path]['as_of'] == '2026-09-30'
     assert fields['dividends.cagr']['label'] == 'Distribution CAGR, 2022–2025'
-    assert fields['dividends.trailing_yield']['label'] == 'Trailing yield, 2026-02-09–2026-11-12'
+    assert fields['dividends.trailing_yield']['label'] == (
+        'Trailing yield, last 4 payments (ex-dates 2026-02-09–2026-11-12) at price as of 2026-12-21')
+    assert fields['dividends.payout_ratio']['label'] == 'Payout ratio, TTM ending 2026-12-21'
+    assert fields['earnings.ratings.buy']['label'] == 'Analyst ratings: positive, period not stated'
     assert fields['dividends.cagr']['period_end'] == '2025'
     assert fields['score.total']['label'] == 'Overall score, period not stated'
     assert fields['earnings.price_targets.current']['label'] == 'Current market price, as of 2026-12-21'
@@ -113,6 +116,7 @@ def test_period_labels():
     assert fields['sec.insiders.filings.0.transactions.0.shares']['label'] == (
         'Insider filing 1, transaction 1: shares, as of 2026-12-15')
     fund = package_fields(load('public', 'SCHD'))
+    assert fund['dividends.etf_extras.top_holdings.0.pct']['label'] == 'Fund holding PG weight, period not stated'
     trailing = fund['dividends.trailing_yield']
     assert trailing['as_of'] == '2026-12-21'
     assert trailing['period_end'] == '2026-12-09'
@@ -121,6 +125,18 @@ def test_period_labels():
     assert price['period_end'] == '2026-12-21'
     assert fund['dividends.etf_extras.total_return_proxy']['label'] == (
         'Estimated total return, 2022-02-28–2026-12-21')
+
+
+def test_payout_ratio_requires_a_stated_basis():
+    from stocklens.citations import package_fields
+
+    notes = ['payout_ratio: dividends per share with ex-dates in the fiscal year ending 2025-06-28 (1) / EPS (5)']
+    pkg = {'as_of': '2026-12-21', 'dividends': {'payout_ratio': 0.2, 'notes': notes}}
+    field = package_fields(pkg)['dividends.payout_ratio']
+    assert field['label'] == 'Payout ratio, fiscal year ending 2025-06-28'
+    assert field['period_end'] == '2025-06-28'
+    notes.clear()
+    assert package_fields(pkg)['dividends.payout_ratio']['label'] == 'Payout ratio, period not stated'
 
 
 def test_partial_distribution_years():
@@ -493,6 +509,14 @@ def test_intel_fixture(intel_payload):
 
     fields = intel_fields(intel_payload)
     assert_labels(fields)
+    assert fields['intel.risk.weights.FXA']['label'] == 'Risk: weights: FXA, 2023-06-30–2026-06-30'
+    assert fields['intel.allocation.by_holding.0.weight_pct']['label'] == (
+        'Allocation for FXE1: weight percentage, as of 2026-06-30')
+    assert fields['intel.quality.holdings.0.score']['label'] == 'Quality for FXA: score, as of 2026-06-30'
+    assert fields['intel.income.by_holding.2.ttm_market']['label'] == (
+        'Income for FXE1: market-based TTM income, TTM ending 2026-06-30')
+    assert fields['intel.allocation.lookthrough.stocks.0.effective_pct']['label'] == (
+        'Underlying holding FXA: effective percentage, as of 2026-06-30')
     assert fields['intel.risk.worst_quarter.return_pct']['label'] == (
         'Worst quarterly return, Quarter ended 2026-03-31')
     assert fields['intel.risk.max_drawdown.pct']['label'].endswith(', 2026-02-26–2026-03-13')

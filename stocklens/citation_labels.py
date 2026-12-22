@@ -73,9 +73,17 @@ def _name(path, row, intel):
     if path in _MEASURES:
         return _MEASURES[path]
     if intel:
-        if len(parts) == 3 and parts[0] == 'by_holding':
-            return f'{root} for holding {parts[1] + 1}: {_words(parts[2])}'
+        if path[:2] == ('risk', 'weights') and len(path) == 3:
+            return f'risk: weights: {path[-1].upper()}'
+        symbol = (row.get('symbol') or '').upper()
+        if len(parts) == 3 and parts[0] in ('by_holding', 'holdings'):
+            holding = symbol or f'holding {parts[1] + 1}'
+            return f'{root} for {holding}: {_words(parts[2])}'
+        if path[:3] == ('allocation', 'lookthrough', 'stocks') and symbol:
+            return f'underlying holding {symbol}: {_words(path[-1])}'
         return ': '.join(_words(k) for k in path)
+    if path[:2] == ('earnings', 'ratings'):
+        return 'analyst ratings: ' + _words(path[-1])
     if path[:3] == ('sec', 'insiders', 'filings') and len(path) == 7 and path[4] == 'transactions':
         return f'insider filing {path[3] + 1}, transaction {path[5] + 1}: {_words(path[6])}'
     if path[:3] == ('sec', 'institutional', 'holders') and len(path) == 5:
@@ -109,7 +117,8 @@ def _name(path, row, intel):
     if path[:3] == ('dividends', 'etf_extras', 'sector_weightings'):
         return _words(path[-1]) + ' sector weight'
     if path[:3] == ('dividends', 'etf_extras', 'top_holdings') and path[-1] == 'pct':
-        return f'fund holding {path[3] + 1} weight'
+        holding = (row.get('symbol') or '').upper() or row.get('name') or path[3] + 1
+        return f'fund holding {holding} weight'
     if root in ('health', 'valuation', 'dividends', 'profile') and len(parts) == 1 and parts[0] not in (
             'name', 'symbol', 'as_of', 'notes', 'errors', 'source'):
         return _words(parts[0])
@@ -131,6 +140,21 @@ def _reporting_period(end, frequency):
     return end
 
 
+def _payout_span(row, as_of):
+    # Only the calculation note in earnings_div states the basis actually used.
+    prefix = 'payout_ratio: dividends per share with ex-dates in the '
+    for note in row.get('notes') or ():
+        if not isinstance(note, str) or not note.startswith(prefix):
+            continue
+        basis = note[len(prefix):].split(' (', 1)[0]
+        if basis == 'trailing 12 months':
+            return (f'TTM ending {as_of}' if as_of else basis), as_of
+        match = re.fullmatch(r'fiscal year ending (\d{4}-\d\d-\d\d)', basis)
+        if match:
+            return basis, match[1]
+    return _UNSTATED, None
+
+
 def _span(path, row, package, period):
     if path == ('health', 'cash_burn_quarterly'):
         return 'last four quarters', period
@@ -144,8 +168,18 @@ def _span(path, row, package, period):
     if path in (('dividends', 'trailing_yield_basis', 'price'), ('earnings', 'price_targets', 'current')):
         price_date = row.get('price_date') or period or package.get('as_of')
         return (f'as of {price_date}' if price_date else _UNSTATED), price_date
+    if path == ('dividends', 'payout_ratio'):
+        return _payout_span(row, row.get('as_of') or package.get('as_of'))
     if path == ('dividends', 'trailing_yield'):
         row = row.get('trailing_yield_basis') or {}
+        count = row.get('payments')
+        if count and row.get('from') and row.get('to'):
+            payments = 'last payment' if count == 1 else f'last {count} payments'
+            span = f"{payments} (ex-dates {row['from']}–{row['to']})"
+            price_date = row.get('price_date') or row.get('as_of') or period or package.get('as_of')
+            if price_date:
+                span += f' at price as of {price_date}'
+            return span, row['to']
     if path == ('dividends', 'etf_extras', 'total_return_proxy'):
         row = row.get('total_return_proxy_window') or {}
     if path[:2] == ('risk', 'worst_quarter'):
@@ -174,8 +208,9 @@ def _span(path, row, package, period):
             if path[-1] in ('shares_to', 'end_close'):
                 return end, end
             return f'{start}–{end}', end
-    if path[:3] == ('statements', 'ttm', 'ttm'):
-        return ('TTM' if period else _UNSTATED), period
+    if path[:3] == ('statements', 'ttm', 'ttm') or (
+            path[0] == 'income' and path[-1] in ('ttm_recorded', 'ttm_market')):
+        return (f'TTM ending {period}' if period else _UNSTATED), period
     if path[0] == 'statements' and len(path) > 2:
         frequency = 'quarterly' if path[1] == 'ttm' else path[1]
         return _reporting_period(period, frequency), period

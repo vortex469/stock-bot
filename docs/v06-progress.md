@@ -12,7 +12,7 @@ is run by Claude Code outside the sandbox at each phase review.
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
-| A1 Citation fields | Reopened for labels; implemented, awaiting owner review and checks 1b and 5 |
+| A1 Citation fields | Label review fixes implemented; awaiting owner re-review and checks 1b and 5 |
 | A2 Placeholder checker and renderer | Reopened by A-9; not started |
 
 ## F1 — 2026-12-21
@@ -386,6 +386,30 @@ gates: FAIL
 
 `scripts/run-gates.sh` rerun: 1504 offline and 52 network passed (one warning
 each), smoke 25/25, fixture + D4 31/31.
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## A1 label review fixes — 2026-12-22
+
+Exact-text tests cover the four-quarter operating cash flow average, partial
+distribution years, quarter end dates (superseding dashboard numbering),
+year-over-year growth, the yield denominator date, and current market price
+versus analyst targets. Also covered: dated TTM, trailing payment count and
+ex-dates, analyst ratings, holding tickers and the payout basis in dividend notes.
+
+66 focused tests passed. Across 11 fixture payloads, all 17,501 fields matched
+with labeling disabled except for `label` and `period_end`; no Qn labels.
+`tests/review/` unchanged. `scripts/run-gates.sh`:
 
 ```text
 == summary
