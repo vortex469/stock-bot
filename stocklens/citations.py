@@ -148,9 +148,11 @@ _ONES = '(?:' + '|'.join(_SMALL[:9]) + ')'
 _PAIR = '(?:(?:' + '|'.join(_TENS) + r')(?:[ -]' + _ONES + ')?|' + '|'.join(_SMALL) + ')'
 _GROUP = rf'(?:{_ONES}[ -]hundred(?:[ -](?:and ){_PAIR})?|{_PAIR})'
 _CARDINAL = rf'{_GROUP}(?:[ -](?:trillion|billion|million|thousand)[ -](?:and )?{_GROUP})*'
+_SIGN = r'(?:[-+−‑－]|(?<![\w%×])[–—])'
 _NUMBER = re.compile(
     r'(?P<date>\b\d{4}-(?:Q[1-4]|\d\d(?:-\d\d)?)\b)|'
-    r'(?P<prefix>\$[-+−]?|[-+−]?\$?)(?:(?P<value>\d+(?:,\d{3})*(?:\.\d+)?)|'
+    rf'(?P<prefix>\${_SIGN}?|{_SIGN}?\$?)'
+    r'(?:(?P<value>\d+(?:,\d{3})*(?:\.\d+)?)|'
     r'\b(?P<factor>' + '|'.join(_FACTORS) + r')\b|\b(?P<words>' + _CARDINAL + r')\b)'
     r'(?:[ \t]*(?P<mag>' + '|'.join(_MAG) + r')\b)?'
     r'(?:[ \t]*(?P<unit>%|×|(?:x|times|shares|' + _PERCENT + r')\b))?', re.I)
@@ -236,7 +238,7 @@ def _matches(match, field, endpoint, directions):
         digits = ''.join('.' if c == '.' else str(unicodedata.decimal(c)) for c in digits)
     value = Fraction(digits)
     sign = match['prefix'].strip('$')
-    if sign in ('-', '−') or (not sign and down and target < 0):
+    if (sign and sign != '+') or (not sign and down and target < 0):
         value = -value
     if value == target:
         return True
