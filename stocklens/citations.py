@@ -129,7 +129,8 @@ _EMPHASIS = re.compile(r'(?<!\w)(\*{1,3}|_{1,3})([^*_\[\]\n]+?)\1(?!\w)')
 _DENOMINATOR = re.compile(r'[ \t]+out[ \t]+of[ \t]+100\b', re.I)
 _BARE_YEAR = re.compile(r'\b\d{4}\b|\(\d{4}\)')
 _YEAR_JOIN = re.compile(r'\b(?:early|mid|late|end|post|pre|\d{4})-(?=\d{4}\b)', re.I)
-_LIST = re.compile(r'^[ \t]*[1-9]\d*[.)](?=[ \t]+\S)', re.M)
+_LIST = re.compile(r'^([ \t]*)([1-9]\d*)[.)](?=[ \t]+\S)')
+_HEADING = re.compile(r'^(?:#{1,6}[ \t]+\S|(\*\*|__).+\1$)')
 # Start only once per component, not at every internal hyphen.
 _PATH = re.compile(r'(?<![\w-])\w[\w-]*(?:\.[\w-]+)+\b')
 _MAG = dict(k=10**3, thousand=10**3, m=10**6, mn=10**6, million=10**6,
@@ -353,16 +354,36 @@ def _matches(match, field, endpoint, directions, suffix):
     return abs(value - target) * 2 * 10**places <= 1
 
 
-def _list_marker(match):
-    text, start = match.string, match.start()
-    previous = text[text.rfind('\n', 0, start-1)+1:start].rstrip() if start else ''
-    if not previous or previous.endswith(('.', ':', '!', '?')) or _LIST.match(previous):
-        return _mask(match)
-    return match[0]  # continuation of an unfinished line
+def _mask_lists(text, original):
+    if '\n' not in text:
+        return _LIST.sub(_mask, text)
+    lines = text.split('\n')
+    previous = ''
+    levels = {}
+    for i, raw in enumerate(original.split('\n')):
+        # Inspect markup before emphasis removal; mask at the normalized offsets.
+        marker = _LIST.match(lines[i])
+        if marker:
+            indent = len(marker[1].expandtabs())
+            number = marker[2]
+            boundary = not previous or previous.endswith(('.', ':', ';', '!', '?'))
+            sequential = number == '1' or number == levels.get(indent)
+            if boundary or (sequential and (levels or _HEADING.match(previous))):
+                lines[i] = _mask(marker) + lines[i][marker.end():]
+                while levels and next(reversed(levels)) > indent:
+                    levels.popitem()
+                # Compute the successor as text, even for arbitrarily long markers.
+                prefix = number.rstrip('9')
+                carry = prefix[:-1] + str(int(prefix[-1]) + 1) if prefix else '1'
+                levels[indent] = carry + '0' * (len(number) - len(prefix))
+        previous = raw.strip()
+        if not previous or _HEADING.match(previous):
+            levels.clear()
+    return '\n'.join(lines)
 
 
-def _claims(text, tickers, fields):
-    clean = _LIST.sub(_list_marker, text)
+def _claims(text, tickers, fields, original=None):
+    clean = _mask_lists(text, text if original is None else original)
     clean = _PATH.sub(lambda m: _mask(m) if m[0] in fields else m[0], clean)
     symbols = [re.escape(t) for t in tickers if re.search(r'\d', t)]
     if symbols:
@@ -389,11 +410,12 @@ def _plain_text(text):
 def validate(text, fields, *, tickers=()):
     """Count numeric claims; return only written values and paths for retry."""
     original = text
-    text, offsets = _plain_text(text.translate(_TYPOGRAPHY))
+    normalized = text.translate(_TYPOGRAPHY)
+    text, offsets = _plain_text(normalized)
     periods = _periods(text, fields)
     years = {period[:4] for period in periods}
     prose = _CITE.sub(_mask, text)
-    claims = _claims(prose, tickers, fields)
+    claims = _claims(prose, tickers, fields, normalized)
     # Unknown attached paths already fail their claim. Reject standalone and
     # malformed markers too, without copying bracket prose into retry data.
     bad_markers = {m.start() for m in _CITE.finditer(text) if m[1] not in fields}

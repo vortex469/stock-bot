@@ -86,3 +86,14 @@ def test_article_cardinals():
         assert validate(f'a {magnitude} [f:x]', fields)['traced'] == 1
     assert validate('a hundred and seven [f:x]', {'x': dict(kind='count', value=107)})['traced'] == 1
     assert ok('A growing market.')
+
+
+@pytest.mark.parametrize('heading', ['### Summary', '__Summary__', '**Summary**'])
+def test_marker_context(heading):
+    assert ok(f'{heading}\n1) Main\n  1. Child\n  2. Child\ncontinued\n2) Main')
+    assert not ok(f'{heading}\n2) Main')
+    assert not ok(f'{heading}\n1. Main\n  2. Child')
+    assert not ok('1. Main\ncontinued\n4. Main')
+    assert ok('Previous;\n9. Main')
+    assert not ok('Plain line\n1. Main')
+    assert ok('1. Main\n2. Main\n1. Restart')

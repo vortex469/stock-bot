@@ -105,7 +105,8 @@ BASE = [
     ('Filed 2024-12-31 [f:date].', '2024-12-31'),
     ('Filed 2025-03-01 [f:cash].', '!2025-03-01@cash'),
     ('Filed 2024-12-31.', '!2024-12-31'),
-    ('1. Cost $2 [f:two]\n  2) Margin 5% [f:pos].', '$2|5%'),
+    # A-8: the nested indentation has no previous marker.
+    ('1. Cost $2 [f:two]\n  2) Margin 5% [f:pos].', '$2|!2|5%'),
     ('Item 2) refers to series.2023-12-31.', '!2'),
 ]
 
