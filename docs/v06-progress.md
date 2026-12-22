@@ -13,7 +13,7 @@ is run by Claude Code outside the sandbox at each phase review.
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
 | A1 Citation fields | Owner review approved; no blocking findings |
-| A2 Numeric validator | Implemented; awaiting owner review and checks 1b and 5 |
+| A2 Numeric validator | Review fixes implemented through -7; awaiting owner re-review and checks 1b and 5 |
 
 ## F1 — 2026-12-21
 
@@ -276,6 +276,39 @@ and whitespace in percentage units following `top N`. Focused citation tests:
 188 passed, 5 deselected.
 
 `scripts/run-gates.sh`:
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## A2 review fixes — 2026-12-22
+
+Based on `8db7e6a`. Regression tests in `tests/test_a2_regressions.py`:
+
+1. `bed552e`: unary dash variants, with prose and range controls.
+2. `2a9b7d9`: leading-dot decimals and full-width decimal points.
+3. `1c8f846`: currency symbols, codes and dollar qualifiers.
+4. `addda55`: avoid restarting `_PATH` at internal hyphens.
+5. `b589cdb`: distinguish year separators from signs and shared citations.
+6. `710f2d5`: wrapped counts and headcounts are not markers or years.
+7. `86912e3`: A-2026-12-21-6 and -7, including level cues, units, dates,
+   accounting, emphasis, labels, number words, typography and marker checks.
+8. `tests/test_a2_reviewer.py` runs all four unchanged reviewer scripts
+   under gate 1. All four passed. Held-out + edge: **0/100 false rejects,
+   0/88 false accepts** by expected verdict; 8 undecided excluded. Slowest
+   standalone 100 KB pattern: 0.193 s. Fuzz: no errors, no mutation,
+   deterministic across hash seeds.
+
+`scripts/run-gates.sh`: 1466 offline and 52 network passed, one warning
+each. Smoke 25/25; fixture + D4 31/31.
 
 ```text
 == summary
