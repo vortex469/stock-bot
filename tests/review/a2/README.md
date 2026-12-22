@@ -14,5 +14,18 @@ the scripts it lists as part of gate 1. Each exits 0 only when clean:
 .venv/bin/python tests/review/a2/fuzz.py     # exceptions, purity, determinism
 ```
 
+```sh
+.venv/bin/python tests/review/a2/placeholder.py  # placeholder probes, A-2026-12-21-9
+```
+
+`placeholder.py` holds the A-9 probes, labelled by §3.2 as amended by
+A-2026-12-21-9. It calls `check()` and `render()` (interface in its
+docstring) and exits 2 until the reopened A2 adds them, so gate 1 does not run
+it yet. Its `LIMIT` cases are printed but never fail.
+
+The five scripts above still test the typed-value validator. Under A-9,
+`heldout.py`, `fresh.py` and `edge.py` are to be converted to placeholders,
+and `timing.py` and `fuzz.py` extended to the renderer, as part of A2.
+
 In `edge.py`, `None` cases are not decided by the contract; they are printed
 but never fail. Only expectations stated in the contract are scored.

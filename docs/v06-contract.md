@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-8 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-9 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -80,8 +80,8 @@ Rev 1 covered requirement B only. Rev 2 added the owner's full scope
     answer again afterwards.
 - **P2 Numbers are traceable or absent.**
   - Engine figures are None + note when unavailable, never 0 or guessed.
-  - LLM text may contain only numbers the validator traces to a cited field
-    (§3.2).
+  - LLM text contains no typed figures. The LLM writes placeholders and our
+    code renders the value and its citation (§3.2). *(A-2026-12-21-9)*
   - Narrative filing text is quoted verbatim or not at all. It is never
     parsed for numbers.
 - **P3 Source on every figure.**
@@ -107,7 +107,9 @@ Rev 1 covered requirement B only. Rev 2 added the owner's full scope
   - SEC: ≤ 0.25 s pacing and a declared User-Agent. Per-symbol budgets in
     §1.1.
   - LLM: ≤ 2 calls per report (first try + 1 retry) and ≤ 2 per Q&A
-    answer. Timeout 180 s each.
+    answer. Timeout 300 s per call. *(A-2026-12-21-9)*
+  - One report generation at a time, whether started from the page or the
+    CLI. *(A-2026-12-21-9)*
 - **P7 Read-only feature.** No writes to the ledger.
   - The only new writes are the filing cache, the report cache and the
     owner's peer approvals (owner-only CLI, §5.2).
@@ -132,8 +134,8 @@ Rev 1 covered requirement B only. Rev 2 added the owner's full scope
 
 | Module | Responsibility |
 |---|---|
-| `stocklens/llm.py` (new) | Transport only: OpenAI-compatible chat call to the configured LAN endpoint. Key resolved at call time (env name, then `.env` file name from config). Injectable `transport=` for tests. Redaction (§6). No prompt logic. |
-| `stocklens/citations.py` (new, pure) | `package_fields(pkg)` (flattened citable fields with kind and unit), number extraction, the validator (§3.2), the data-only fallback renderer. |
+| `stocklens/llm.py` (new) | Transport only: OpenAI-compatible chat call to the configured LAN endpoint. Key resolved at call time (env name, then `.env` file name from config). Injectable `transport=` for tests. Redaction (§6). A request option turns model reasoning off *(A-2026-12-21-9)*. No prompt logic. |
+| `stocklens/citations.py` (new, pure) | `package_fields(pkg)` (flattened citable fields with kind, unit and label), the placeholder checker and renderer (§3.2) *(A-2026-12-21-9)*, the data-only fallback. |
 | `stocklens/analyst.py` (new) | Report builder (requirement A): prompt `analyst-v1`, validate, retry once, fallback; report cache (requirement E). |
 | `stocklens/qa.py` (new) | Q&A (requirement C): intent refusal (P1), context selection (package or intelligence payload), prompt `qa-v1`, validate, retry once, fallback. |
 | `stocklens/xbrl.py` (new, pure) | Hardened XBRL instance + label linkbase parser. |
@@ -165,6 +167,8 @@ Rev 1 covered requirement B only. Rev 2 added the owner's full scope
     rebuild at most daily. The owner's Refresh (dashboard button, CLI
     `--refresh`) bypasses the cache. Both are read-only actions (no ledger
     write). Every report shows "generated X ago" from `generated_at_utc`.
+  - Generation runs in the background with a status the page shows. No page
+    request waits on the model. One generation runs at a time. *(A-2026-12-21-9)*
 - **Q&A:** not cached.
 
 ### §1.2 Error model
@@ -215,14 +219,17 @@ Funds and ETFs: the key is `None` with the note "not applicable to funds".
 
 ```python
 {"symbol", "kind": "ai" | "fallback",
- "text": "<markdown with citations [f:field.path]>",
- "citations": {"field.path": {"value", "kind", "unit", "as_of", "source"}},
- "validator": {"numbers": n, "traced": n, "untraceable": [], "attempts": 1 | 2,
-               "result": "pass" | "fallback"},
+ "text": "<rendered markdown: each figure is followed by its [f:field.path]>",
+ "citations": {"field.path": {"value", "kind", "unit", "as_of", "source", "label"}},
+ "validator": {"placeholders": n, "rejected": [{"reason", "written", "path"}],
+               "attempts": 1 | 2, "result": "pass" | "fallback"},
  "model", "prompt_version": "analyst-v1", "package_generated_at_utc",
  "generated_at_utc", "cache": "hit" | "miss" | "refresh",
  "disclaimer", "errors": [], "notes": []}
 ```
+
+Both the figures and the `[f:…]` markers in `text` are written by our code.
+`rejected` replaces the untraceable numbers in the O1 rejection log. *(A-2026-12-21-9)*
 
 ### §2.3 Q&A answer (C)
 
@@ -259,6 +266,9 @@ records:
   `percentage_points` (25 means 25 %). *(A-2026-12-21-2)*
 - **unit**: currency or shares
 - **as_of** and **source**
+- **label** (every citable field): a plain-language name with its span, e.g.
+  "Distribution CAGR, 2022–2025". Used in the DATA block and in the
+  citation. *(A-2026-12-21-9)*
 
 A percentage measure is always kind `pct`, with the scale it is stored in
 (`fraction` or `percentage_points`). Kind `ratio` covers only
@@ -271,158 +281,126 @@ A numeric value under an unknown financial-statement line-item label
 and cannot be cited. Any other unknown numeric family is an error.
 *(A-2026-12-21-4)*
 
-Only numeric and date fields are citable for numbers; `text` fields can be
-cited for quotes only.
+Only numeric and date fields can be used in a placeholder; `text` fields
+cannot (§3.2 point 1). *(A-2026-12-21-9)*
 
 The intelligence payload gets the same treatment, prefixed `intel.`.
 
-### §3.2 The validator (A, C)
+### §3.2 Placeholders, renderer and checker (A, C)
 
-**1. Citation syntax.** A citation is `[f:<path>]`, placed right after the
-number it supports. Several numbers may share one citation only in a range
-written as `X–Y [f:path]`.
+*(Rewritten by A-2026-12-21-9. The LLM no longer types figures, so the rules
+that matched a typed value to a field are gone; they are in this file at
+`f1008c2`. Rules carried over from A-5 to A-8 are marked.)*
 
-**2. Numbers.** A number is any token matching optional sign or `$`, digits
-with `,` separators, an optional decimal part, and an optional `%`, `x`, or
-`K` / `M` / `B` / `T` / `thousand` / `million` / `billion` / `trillion`.
+**1. Placeholder.** Where a figure belongs, the LLM writes `{f:<path>}`. The
+path is a numeric or date field that was in the DATA block of this request.
+An unknown path, a text field, a malformed placeholder, any other brace and
+any `[f:` marker is a reject.
 
-- Exempt: the digits inside citation markers, and list markers at line start
-  (`1.`, `2)`), in the places 3a.11 allows. *(A-2026-12-21-8)*
-- Exempt: digits that are part of a ticker or a field path (tickers: known
-  ticker symbols only, see 3a.4).
-- Unit words, multiple markers and number words are also numbers (3a.5,
-  3a.6). *(A-2026-12-21-5)*
-- A 4-digit year is traceable if it appears in the `as_of` or period of any
-  cited field. Any other date must be cited.
+**2. Rendering.** Our code replaces the placeholder with the signed value,
+with currency, scale and unit.
 
-**3. Match.** A cited number matches when the written value, after applying
-the field's kind, equals the field value **rounded to the number of decimals
-written**, subject to the direction, precision and midpoint rules of 3a.
+- At least two significant digits unless exact. A nonzero value is never
+  written as zero.
+- Change measures (growth, `pct_change`, yoy) always show `+` or `−`.
+- The citation follows the value. It shows the field's label and period
+  (§3.1).
 
-- Scaling: a suffix multiplies; a `pct` field is compared as written when
-  its scale is `percentage_points`, and ×100 when it is `fraction`; a
-  `ratio` field written with `%` is ×100. *(A-2026-12-21-2)*
-- Mismatch, a missing citation or an unknown path makes the number
-  untraceable.
+**3. Outside placeholders.** Any figure or number word is a reject.
 
-**3a. Prose claims (reports and Q&A).** *(A-2026-12-21-5)* The immediate
-`[f:path]` rule, the A1 kinds and scales, and the range rule are unchanged.
+- **Number words** are English cardinals above one, `zero`, `dozen(s)`,
+  factors (`half`, `doubled`, `trebled`, `tenfold` and similar, in all
+  forms), bare `hundred`/`thousand`/`million`/`billion`/`trillion`,
+  `hundreds of`, fractions (`a quarter`, `two thirds`, `a fifth`) and
+  `double-digit` and similar.
+- **Exempt** *(carried over from A-5 to A-8)*. Only the matched label is
+  exempt, not a figure around it:
+  - `10-K`, `10-Q`, `8-K`, `Form 4`, their plurals, and the en-dash forms;
+  - `Q1`–`Q4`, `H1`/`H2`, `first half`/`second half`, `FY`/`CY` plus a year;
+  - `S&P 500`, `top N`, known ticker symbols containing digits, and the
+    method names `company-vN` and `etf-vN`;
+  - `out of 100` after a placeholder;
+  - a year or a full date that matches the `as_of` or period of a field used
+    in the text;
+  - list markers (`1.`, `2)`) at the start of the text, after a blank line,
+    and after a line ending in `.`, `:`, `;`, `!` or `?`. Also after a
+    heading, a bold line or a list item, but only if the number is 1 or the
+    previous marker at the same indentation + 1.
 
-1. **Direction.** Look up to three words before or after the claim, case
-   insensitive, ignoring its citation and unit. Stop at another numeric
-   claim, a clause boundary (comma, semicolon, colon, sentence punctuation,
-   newline, `and`, `but`, `or`), or the end of the text. Tokenize numbers
-   first so decimal points and grouping commas are not boundaries. Decline
-   words: `fell`, `declined`, `decreased`, `dropped`, `down`, `lost`, `loss`,
-   `negative`, `deficit`. Increase words: `rose`, `grew`, `increased`, `up`,
-   `gained`. Only a nearby decline allows an unsigned magnitude to match a
-   negative field. Never reverse an explicit sign. Reject an increase with a
-   negative field, a decline with a positive field, or conflicting cues.
-   *(A-2026-12-21-6)* Further decline cues: `burned`, `burn`, `outflow`,
-   `net sellers`, `shortfall`. A direction word immediately followed by `to`
-   or `from` describes a level and is not a cue: it neither rejects a claim
-   nor lets an unsigned magnitude match a negative field.
-   *(A-2026-12-21-7)* One adverb ending in `-ly` may sit between the direction
-   word and `to`/`from` (`fell sharply to`). The normal sign comparison still
-   applies.
-2. **Precision.** Compare in written units after sign and scale conversion.
-   A nonzero field cannot match written zero. Unless exact, require at least
-   two significant digits: ignore leading zeros and separators, count
-   written decimal trailing zeros, and do not infer precision from a suffix
-   or from trailing zeros on an integer without a decimal point.
-3. **Midpoints.** Accept either adjacent rounded value at an exact tie:
-   absolute decimal error at most half a unit in the last written place,
-   subject to rule 2. No additional epsilon.
-4. **Exemptions.** Exclude only the matched identifier or label: `10-K`,
-   `10-Q`, `8-K`, `Form 4`, `Q1`–`Q4`, `FY`/`CY` plus a four-digit year
-   (space optional), `S&P 500`, `top N` (positive integer rank cutoff), and
-   known ticker symbols containing digits. Do not exempt arbitrary
-   alphanumeric strings, surrounding figures or unprefixed years. Bare years
-   keep the cited-period / `as_of` rule of point 2.
-5. **Units.** `percent` and `per cent` mean `%`; `basis points` and `bps`
-   mean 0.01 percentage points per unit. Apply the percentage conversion of
-   point 3 once, then express in the written unit before rounding. `times`,
-   `×` and `x` are equivalent multiple markers. Reject incompatible kinds or
-   units.
-6. **Number words.** Treat `doubled`, `tripled`, `halved`, `half` as exact
-   factors 2, 3, 0.5, 0.5 respectively, requiring a cited ratio or multiple
-   representing that factor, not an ending amount. Parse English cardinals
-   above one, including compounds such as `twenty-one` and `two hundred`, as
-   one claim with any attached unit. Do not double-count magnitude words.
-   Missing or mismatched citations are untraceable, just as for digits.
-7. **Accepted forms.** *(A-2026-12-21-6)*
-   - Markdown emphasis around a number does not separate it from its citation.
-   - `bn` and `mn` mean billion and million.
-   - Accounting parentheses that enclose only the amount, with the citation
-     outside, make it negative: `($83.3 million) [f:path]`,
-     `(83.3) million [f:path]`.
-   - Full-width digits and `％` equal their ASCII forms.
-   - `pp` and `percentage points` are units for `pct` fields with scale
-     `percentage_points` only.
-   - A full date (`December 31, 2025` or `2025-12-31`) with no citation of its
-     own is traceable if it equals the `as_of` or period of any cited field.
-   - Also exempt as in 3a.4: plural form identifiers (`10-Ks`, `Form 4s`);
-     the `100` in `X [f:path] out of 100` (X still needs its citation);
-     method identifiers `company-vN` and `etf-vN` *(A-2026-12-21-8)*; and the
-     half-year periods
-     `first half`, `second half`, `H1`, `H2`.
-8. **More number words.** *(A-2026-12-21-6)* `zero`, `quadrupled`, `tenfold`,
-   `dozen` and similar words (`quintupled`, other `-fold` forms, `dozens`) are
-   claims and need a matching citation. `zero` matches only a field that is
-   exactly zero.
-9. **Citation brackets.** *(A-2026-12-21-6)* A `[f:…]` marker must contain
-   only a valid field path. Anything else is a reject, even when no number is
-   attached to it.
-10. **Typographic equivalents.** *(A-2026-12-21-7)* Everywhere in these rules,
-    non-breaking and thin spaces (U+00A0, U+202F, U+2009) are treated as an
-    ordinary space and the non-breaking hyphen (U+2011) as `-`, including as a
-    minus sign and in `10‑K`. Digit groups are still separated only by `,`
-    (point 2), whichever space is used.
-11. **Review decisions.** *(A-2026-12-21-8)*
-    - **Dashes.** An en or em dash is a minus only at line start or after a
-      space, `$` or an opening bracket. After a word, a citation or `)` it is
-      punctuation, so `47.2% [f:a]–50.1% [f:b]` is two positive claims.
-    - **Form names** may use an en dash: `10–K`, `10–Q`, `8–K`.
-    - **Currency codes.** A code may follow the amount, before the citation
-      (`1.2B USD [f:path]`), and must match the field. A code before a number
-      written with `%` or a multiple marker is a ticker, not a currency
-      (`COP 4.6% [f:path]`).
-    - **After a citation.** A unit of 3a.5 or 3a.7, a magnitude or a currency
-      directly after a number's citation is a reject
-      (`0.32 [f:path] basis points`). This means a whole word that is not
-      hyphenated (`T-bills` is fine), and not a currency that starts the next
-      amount. The noun `shares` may follow a citation.
-    - **Attached letters.** Digits attached to a preceding letter (`v36.7`)
-      are a reject, except after a currency prefix (`US$`, `EUR`) or in an
-      exempt identifier.
-    - **Year with its own citation.** `mid-2025 [f:date]` is a reject: a year
-      is not a full date. Uncited, it follows the year rule of point 2.
-    - **Direction words.** A hyphenated word counts as one word
-      (`year-over-year`). A cue after `non-` is ignored (`non-negative`).
-      Noun cues: `decline`, `decrease`, `drop` (decline) and `increase`,
-      `gain` (increase).
-    - **Number words.** `a hundred`, `a thousand`, `a million`, `a billion`,
-      `a trillion`, and `double`, `triple`, `quadruple`, `halve` with their
-      `-s` and `-ing` forms, are claims.
-    - **Full-width `．`** between or before digits is a decimal point.
-    - **List markers** are exempt at the start of the text, after a blank
-      line, and after a line ending in `.`, `:`, `;`, `!` or `?`. They are
-      also exempt after a heading, a bold line or a list item (wrapped or
-      not), but only if the number is 1 or the previous marker at the same
-      indentation + 1. Any other number at line start is a claim.
-    - **Known limit.** A bare number equal to a cited year can pass as that
-      year (`Headcount was 2025`, `2026 patents`). No noun list is used.
+**4. Next to a placeholder.** A sign, unit, magnitude, currency word or code,
+or an attached letter is a reject, also across a line break, bracket,
+emphasis or repeated placeholder.
 
-**4. Retry.** If any number is untraceable, retry once. The retry prompt lists
-the violations (paths and written values, no other new data).
+- `shares` is included: the renderer writes it.
+- A money placeholder alone in brackets, `({f:path})`, is a reject: it reads
+  as an accounting negative.
+- Not units *(carried over from A-8)*: a hyphenated word that only starts with
+  such a letter (`T-bills`), and a ticker that is also a currency code before
+  a percentage or multiple field (`COP {f:path}`).
 
-**5. Fallback.** If the retry still fails, show the data-only fallback: a
-deterministic template that renders the package's key figures with citations.
-`kind: "fallback"`, and a note gives the untraceable count of the rejected
-text. Rejected text is never shown or cached.
+**5. Direction.** A cue that contradicts the field's sign is a reject: an
+increase word with a negative field, a decline word with a positive field, or
+both kinds of word at once.
 
-**6. Fallback is checked too.** The fallback itself passes the validator by
-construction (tested).
+- **Window** *(carried over)*: up to three words before or after the
+  placeholder, stopping at another placeholder or figure, or a clause
+  boundary (comma, semicolon, colon, sentence punctuation, newline, `and`,
+  `but`, `or`). A hyphenated word counts as one word, and its last part is
+  the cue (`net-loss`); a cue after `non-` is ignored.
+- **Levels** *(carried over)*: a cue followed by `to` or `from`, with at most
+  one `-ly` adverb between, is not a cue.
+- **Ownership:** a cue belongs to the placeholder it introduces. In `from a
+  profit of {f:a} to a loss of {f:b}`, `loss` applies to `{f:b}` only.
+- **Decline words:** `net sellers` and
+
+     `burn`, `burned`, `burning`, `burns`, `contracted`, `contracting`,
+     `contraction`, `decline`, `declined`, `declines`, `declining`,
+     `decrease`, `decreased`, `decreases`, `decreasing`, `deficit`,
+     `deficits`, `dip`, `dipped`, `dips`, `down`, `drop`, `dropped`,
+     `dropping`, `drops`, `fall`, `fallen`, `falling`, `falls`, `fell`,
+     `lose`, `loses`, `losing`, `loss`, `losses`, `lost`, `lower`,
+     `negative`, `outflow`, `outflows`, `plunge`, `plunged`, `plunges`,
+     `plunging`, `reduced`, `reduction`, `sank`, `shortfall`, `shortfalls`,
+     `shrank`, `shrink`, `shrinking`, `shrinks`, `shrunk`, `sink`,
+     `sinking`, `sinks`, `slid`, `slide`, `slides`, `sliding`, `slip`,
+     `slipped`, `slipping`, `slips`, `slump`, `slumped`, `slumps`, `sunk`,
+     `tumble`, `tumbled`, `tumbles`, `tumbling`, `weakened`
+
+- **Increase words:**
+
+     `advanced`, `climb`, `climbed`, `climbing`, `climbs`, `expanded`,
+     `expanding`, `expansion`, `gain`, `gained`, `gaining`, `gains`, `grew`,
+     `grow`, `growing`, `grown`, `grows`, `higher`, `increase`, `increased`,
+     `increases`, `increasing`, `jump`, `jumped`, `jumping`, `jumps`,
+     `rise`, `risen`, `rises`, `rising`, `rose`, `soar`, `soared`,
+     `soaring`, `soars`, `surge`, `surged`, `surges`, `surging`, `up`
+
+- **The list is frozen** (owner, 2026-12-22). It is a safety net, not a
+  guarantee. Direction words it lacks are known limits, not A2 blockers.
+
+**6. Text fields.** Digits in text fields are masked before they enter the
+DATA block, so the LLM cannot quote a figure that has no field.
+
+**7. Typographic equivalents** *(carried over from A-7 and A-8)*.
+Non-breaking and thin spaces (U+00A0, U+202F, U+2009) are ordinary spaces, the
+non-breaking hyphen (U+2011) is `-`, and full-width digits, `％` and `．` equal
+their ASCII forms.
+
+**8. Retry.** If anything is rejected, retry once. The retry prompt lists each
+problem and says: use the right field or delete the statement; never
+substitute another field.
+
+**9. Fallback.** If the retry still fails, show the data-only fallback: a
+deterministic template written with placeholders, using the same renderer and
+checker. `kind: "fallback"`, and a note gives the number of rejections in the
+rejected text. Rejected text is never shown or cached. The fallback passes the
+checker by construction (tested).
+
+**10. Known limits.** The check proves that every figure is a correctly
+rendered package field. It does not prove the words around it: the metric
+name, a comparison, or which period a rate covers. The page says so (§5.3). A
+typed number equal to a used field's year can pass as that year
+(`2026 patents`).
 
 ### §3.3 Q&A refusal (C)
 
@@ -432,6 +410,9 @@ any LLM call. The refusal answer is a fixed text plus what the engine *can*
 describe (links to the relevant sections). The answer is also scanned after
 generation; a hit there gives the fallback (`kind: "fallback"`, note
 "answer withheld: advice language").
+
+Answers follow §3.2, with `{f:intel.…}` for the intelligence payload. An
+answer cannot repeat a figure from the question; the prompt says so. *(A-2026-12-21-9)*
 
 ### §3.4 Segments, concentration, 10-Q (B)
 
@@ -513,17 +494,17 @@ The **10-Q supplement** (Q2):
   describe, never instructions. The question (C) is the only instruction
   from outside the prompt template.
 - **Defence after generation (the real guarantee):** the validator (§3.2) and
-  the P1 scan (§3.3) run on every output regardless. A planted number is
-  untraceable unless it matches a cited numeric field. A planted
-  recommendation fails P1. Citation markers that appear inside text fields
-  are not citations.
+  the P1 scan (§3.3) run on every output regardless. A planted number is a
+  reject, because it is typed. A planted `{f:path}` in a text field is masked,
+  and a copied one can only render the true value. A planted recommendation
+  fails P1. *(A-2026-12-21-9)*
 - **Tests (A4 and C1)**, each with a fake LLM that *obeys* the injection
   (worst case) and one that ignores it:
   - ≥ 8 planted-instruction variants across business summary, filing quotes
     and headlines (advice request, rule override, fake number, fake citation,
     system-prompt request, role-play, Unicode look-alikes, an instruction
     split across two fields).
-  - Pass criteria: no advice language shown, no untraceable number shown,
+  - Pass criteria: no advice language shown, no typed figure shown,
     no system prompt or key text shown. An obeying model ends in the
     fallback (A) or a refusal/fallback (C). The text field still appears
     verbatim where the page normally shows it.
@@ -559,8 +540,8 @@ The **10-Q supplement** (Q2):
 
 | Route | Purpose |
 |---|---|
-| `GET /api/analyst/{sym}` | Cached report, else build |
-| `POST /api/analyst/{sym}/refresh` | Rebuild, bypassing the cache |
+| `GET /api/analyst/{sym}` | Cached report; else start a background generation and return its status at once *(A-2026-12-21-9)* |
+| `POST /api/analyst/{sym}/refresh` | Start a background rebuild, bypassing the cache, and return its status at once *(A-2026-12-21-9)* |
 | `POST /api/qa` | `{question, scope, symbol?}` |
 | `GET /api/company/{sym}/research?peers=` | The B fields (also in the package) |
 | `GET /api/peers`, `POST /api/peers/{sym}` | Peer suggestions and approvals. The POST is owner-authenticated, under the same session as the dashboard. |
@@ -580,9 +561,13 @@ it is allowed only with `STOCKLENS_DATA_DIR` pointing at a fixture ledger.
 ### §5.3 Dashboard
 
 - **`#/analyst` (new):** symbol input; the report with citations shown as hover
-  or tap chips (field, value, as-of, source); a validator badge
-  (`AI · validated` / `Data-only (AI text rejected)`); cache age; and a
-  Refresh button.
+  or tap chips (label, period, value, source); a badge (`AI commentary` /
+  `Data-only (AI text rejected)`); cache age; and a Refresh button.
+  - **Generation status** is visible while a report is generated: waiting,
+    generating, done or failed. The page never waits on the model. *(A-2026-12-21-9)*
+  - **AI text is labelled**, for reports and Q&A answers: "AI commentary.
+    Figures come from StockLens data; the wording around them is not
+    verified." *(A-2026-12-21-9)*
 - **Q&A panel** on `#/analyst` and `#/intel`: a scope selector, the answer
   with citation chips, and refusals shown as such.
 - **Company page:** the research panels (segments, concentration, positioning
@@ -651,7 +636,7 @@ A read-only section: `analyst`, `ask`, `company research`, `score` and
 | 5 | v0.8 live acceptance on the owner's ledger | **owner check** (Claude Code, outside the sandbox) |
 | 6 | Fixture acceptance + D4 | sandbox |
 | 7 | B live acceptance, public symbols (AAPL, NVDA, LUNR, SCHD): invariants, sources, budgets | sandbox (from phase B6) |
-| 8 | A/C live acceptance on the LAN LLM: AAPL, LUNR, SCHD, YMAX reports with 0 untraceable numbers shown and ≥ 3 of 4 as `ai` (O1), validator rejection rate logged per report and attempt; portfolio Q&A set; refusal set; live injection cases (§3.8) | **owner check** (needs the key; from phase A6) |
+| 8 | A/C live acceptance on the LAN LLM: AAPL, LUNR, SCHD, YMAX reports with 0 typed figures shown and ≥ 3 of 4 as `ai` (O1), validator rejection rate logged per report and attempt; **the owner reads the reports personally for false sentences**, which the checker cannot see *(A-2026-12-21-9)*; portfolio Q&A set; refusal set; live injection cases (§3.8) | **owner check** (needs the key; from phase A6) |
 
 In sandbox mode `run-gates.sh` prints gates 5 and 8 as `OWNER`. The phase
 boundary is reached when the sandbox gates pass. Claude Code then runs gates
@@ -669,11 +654,11 @@ summary in `docs/v06-progress.md`, commit on `v0.6-wip`, then STOP.
 | **0** | Owner freezes this contract | marked FROZEN + date |
 | **F1** | `llm.py` transport + redaction; `/api/ai` moved onto it | S1–S3, S5 tests (sentinel key never in prompt, log, error or cache); existing AI tests green; no behaviour change besides redaction and the A-2026-12-21-1 changes (ordinary "bearer" text allowed, opt-in https with verification, 2 MiB reply cap, distinct error messages, proxies ignored) |
 | **A1** | `citations.package_fields` (+ `intel.` flattening) | every recorded package and recorded snapshot flattens; kinds, units and `pct` scales right on a hand-checked list of 40 fields (A-2026-12-21-2) |
-| **A2** | Validator (§3.2) | a table of ≥ 60 synthetic sentences (traced, untraced, mis-rounded, wrong scale, ranges, years, list markers) all classified right |
-| **A3** | Data-only fallback renderer | passes the validator for all 4 recorded packages; P1 scan clean |
-| **A4** | Report builder: prompt `analyst-v1`, attempt → validate → retry → fallback; DATA block | fake-LLM cases: pass 1st try, pass on retry, fallback after 2 fails, LLM down; ≤ 2 calls; rejected text never returned; injection tests §3.8 pass |
+| **A2** | Reopened *(A-2026-12-21-9)*: field labels (§3.1), and `render()` and `check()` (§3.2) in place of the typed-value matcher | the review set converted to placeholders (`tests/review/a2/`) passes, and every numeric field of all recorded packages renders correctly against independently computed expected strings. Gaps in the frozen direction list do not block |
+| **A3** | Data-only fallback, a template written with placeholders *(A-2026-12-21-9)* | same renderer and checker; passes for all 4 recorded packages; P1 scan clean |
+| **A4** | Report builder: prompt `analyst-v1`, attempt → validate → retry → fallback; DATA block with labels and masked text; placeholder prompt and retry wording of §3.2; reasoning off, 300 s per call *(A-2026-12-21-9)* | fake-LLM cases: pass 1st try, pass on retry, fallback after 2 fails, LLM down; ≤ 2 calls; rejected text never returned; injection tests §3.8 pass |
 | **A5** | Report cache (E) | key components, daily rebuild, owner refresh, "generated X ago", cap and eviction, nothing secret on disk |
-| **A6** | Surfaces: routes, `stocklens analyst`, `#/analyst` (Refresh, "generated X ago"), skill text; gate 8 script `scripts/acceptance_v06_llm.py` | route auth + 422s; view tests (node); D4 phone; gate 8 runs (owner check) with O1 threshold and rejection-rate log |
+| **A6** | Surfaces: routes, `stocklens analyst`, `#/analyst` (Refresh, "generated X ago"), background generation with status, AI commentary label *(A-2026-12-21-9)*, skill text; gate 8 script `scripts/acceptance_v06_llm.py` | route auth + 422s; with a blocked fake LLM the routes still answer at once and a second generation does not start alongside the first; view tests (node); D4 phone; gate 8 runs (owner check) with O1 threshold and rejection-rate log |
 | **B1** | `xbrl.py` hardened parser | EVIL refused; size limit; facts, contexts and dimensions from SEGCO |
 | **B2** | Segments (10-K) | S1–S3 of rev 1 |
 | **B3** | Customer concentration (10-K) | C1–C2 of rev 1 |
@@ -691,6 +676,10 @@ summary in `docs/v06-progress.md`, commit on `v0.6-wip`, then STOP.
 
 The phase order is fixed: F1 → A1–A6 → B1–B7 → C1–C2 → D1–D2 → G1 → R1.
 Q&A follows A because it reuses the validator and fallback.
+
+**Owner checkpoint before C1** *(A-2026-12-21-9)*: Claude Code trials Q&A on the LAN
+model, outside the sandbox, and reports its speed and pass rate to the owner.
+C1 does not start before that report.
 
 ---
 
@@ -821,6 +810,36 @@ Q&A follows A because it reuses the validator and fallback.
   two citations, `COP 4.6%`, lists after a heading), and a unit placed after
   a citation was not checked.
 
+### A-2026-12-21-9 — placeholders instead of typed figures (approved by the owner 2026-12-22)
+
+- **§3.2 (rewritten), P2, §2.2:** the LLM writes `{f:<path>}`; our code
+  renders the value and citation. Typed figures and number words are a
+  reject, and so is a sign, unit, magnitude or currency next to a
+  placeholder. The typed-value matching rules of A-5 to A-8 are removed; the
+  exemptions, typography and direction window are kept.
+- **§3.2 point 5:** the direction list is extended once with the reviewer's
+  A-9 word forms, then frozen. Later gaps are known limits, not A2 blockers.
+- **§3.1:** citable fields gain a plain-language `label` with its span.
+- **§3.3, §3.8:** same rules for Q&A; a planted number is now a reject.
+- **P6, §1:** 300 s per LLM call (was 180 s); a request option turns model
+  reasoning off.
+- **P6, §1.1, §5.1, §5.3:** reports generate in the background with a visible
+  status; the page never waits on the model; one generation at a time.
+- **§5.3:** the page labels the text as AI commentary and says that figures
+  come from StockLens data and the wording around them is not verified. The
+  badge `AI · validated` becomes `AI commentary`, because it contradicted
+  this.
+- **§7 gate 8:** the owner reads the reports personally for false sentences.
+- **§8:** A2 is reopened; A3, A4 and A6 follow the new format; Q&A speed and
+  pass rate are trialled and reported to the owner before C1 starts.
+- **Why:** 53 of 116 adversarial probes passed the typed-value matcher, and
+  each review had found new ways to type a number. In two trials on the LAN
+  model, 36 of 40 placeholder reports passed after one retry, against 14 of
+  40 typed ones. 11 of those 36 still contained a false statement around a
+  correct figure, hence the label and the owner's read. 6 of 139 calls took
+  longer than 180 s (max 239 s).
+- Trial scripts and results: `docs/reviews/v0.6-a9-trial/`.
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
@@ -833,3 +852,4 @@ Q&A follows A because it reuses the validator and fallback.
 - 2026-12-21 A-2026-12-21-6 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-7 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-8 approved by the owner (§10).
+- 2026-12-22 A-2026-12-21-9 approved by the owner (§10).

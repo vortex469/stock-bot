@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -8). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -9). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -356,6 +356,50 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 ```
 
 ## Amendments
+
+### A-2026-12-21-9 — placeholders instead of typed figures (APPROVED by the owner 2026-12-22)
+
+**Approval:** approved as drafted by the owner on 2026-12-22, with the 300 s
+per-call limit and the additions below. Applied to `docs/v06-contract.md`
+§3.2 (rewritten), P2, P6, §1, §2.2, §3.1, §3.3, §3.8, §5.1, §5.3, §7, §8, §10
+and §11. Not implemented yet: **A2 is reopened.**
+
+**What:** the LLM writes `{f:<path>}`; our code renders the value and its
+citation. Typed figures are a reject.
+
+**Added by the owner:**
+
+- Reports generate in the background with a visible status; the page never
+  waits on the model. One generation at a time.
+- The page labels the text as AI commentary and says that figures come from
+  StockLens data and the wording around them is not verified.
+- The direction list is extended once with the reviewer's A-9 word forms,
+  then frozen. Later gaps are known limits, not A2 blockers.
+- Before C1 starts, Q&A speed and pass rate are trialled and reported to the
+  owner.
+- Gate 8: the owner reads the reports personally for false sentences.
+
+**A2 code (`stocklens/citations.py`):**
+
+- **Kept:** `package_fields`, `intel_fields`, `_flatten`; typography and
+  emphasis handling; `_LABEL`, `_YEAR_JOIN`, `_mask_lists`, `_periods`,
+  `_date`; `_NUMBER` and `_claims` (now only to find typed figures); the
+  direction window; the currency code list.
+- **Removed:** `_matches`, `_currency` as a matcher, `_cardinal` and the word
+  values, factor values, midpoint and precision matching, accounting signs,
+  range endpoints, `_IMMEDIATE`, `_misplaced_unit`.
+- **New:** `render()` and `check()`, and the field labels of §3.1.
+
+**Why:** 53 of 116 adversarial probes passed the typed-value matcher. In two
+trials on the LAN model, 36 of 40 placeholder reports passed after one retry,
+against 14 of 40 typed ones; 11 of the 36 still contained a false statement.
+Evidence: `docs/reviews/v0.6-a9-trial/`.
+
+**Open, to settle in A4:** §3.2 point 6 masks digits in all text fields. The
+trial left `symbol`, `name` and `methodology` unmasked (`etf-v1`, `3M`).
+
+**Regression set:** `tests/review/a2/placeholder.py`. `heldout.py`, `fresh.py`
+and `edge.py` are still in typed form and are converted in A2.
 
 ### A-2026-12-21-8 — A2 re-review decisions (APPROVED by the owner 2026-12-21)
 
