@@ -1,0 +1,27 @@
+"""Independent §3.2 3a.11 regression cases."""
+import pytest
+
+from stocklens.citations import validate
+
+
+FIELDS = {
+    'p': dict(kind='pct', scale='percentage_points', value=7, as_of='2023-01-01'),
+    'n': dict(kind='pct', scale='percentage_points', value=-7),
+    'r': dict(kind='ratio', value=2),
+    'cash': dict(kind='money', unit='EUR', value=7000000),
+    'count': dict(kind='count', value=7),
+}
+
+
+def ok(text):
+    return not validate(text, FIELDS)['untraceable']
+
+
+@pytest.mark.parametrize('dash', '–—')
+def test_dash_context(dash):
+    assert ok(f'7% [f:p]{dash}7% [f:p]')
+    assert ok(f'(sales){dash}7% [f:p]')
+    assert ok(f'{dash}7% [f:n]')
+    assert not ok(f'[{dash}7% [f:p]]')
+    assert ok('10–Qs, 10–K and 8–Ks')
+    assert not ok('9–K')

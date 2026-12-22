@@ -138,7 +138,7 @@ _MAG = dict(k=10**3, thousand=10**3, m=10**6, mn=10**6, million=10**6,
             b=10**9, bn=10**9, billion=10**9, t=10**12, trillion=10**12)
 _PERCENT = r'percent|per[ \t]+cent|basis[ \t]+points|bps|pp|percentage[ \t]+points'
 _LABEL = re.compile(
-    r'\b(?:(?:10-[KQ]|8-K|Form +4)s?|(?<!\d{4}-)Q[1-4]|[FC]Y *\d{4}|S&P +500|top +[1-9]\d*|'
+    r'\b(?:(?:10[-–][KQ]|8[-–]K|Form +4)s?|(?<!\d{4}-)Q[1-4]|[FC]Y *\d{4}|S&P +500|top +[1-9]\d*|'
     r'(?:company|analyst|qa|portfolio)-v\d+|(?:first|second) +half|H[12])\b'
     rf'(?![.,]\d|[ \t]*(?:%|×|(?:{_PERCENT}|times|x|'
     + '|'.join(_MAG) + r')\b))', re.I)
@@ -160,7 +160,7 @@ _ONES = '(?:' + '|'.join(_SMALL[:9]) + ')'
 _PAIR = '(?:(?:' + '|'.join(_TENS) + r')(?:[ -]' + _ONES + ')?|' + '|'.join(_SMALL) + ')'
 _GROUP = rf'(?:{_ONES}[ -]hundred(?:[ -](?:and ){_PAIR})?|{_PAIR})'
 _CARDINAL = rf'{_GROUP}(?:[ -](?:trillion|billion|million|thousand)[ -](?:and )?{_GROUP})*'
-_SIGN = r'(?:[-+−－]|(?<![\w%×])[–—])'
+_SIGN = r'(?:[-+−－]|(?<![^\s$(\[{])[–—])'
 _NUMBER = re.compile(
     r'(?P<date>\b\d{4}-(?:Q[1-4]|\d\d(?:-\d\d)?)\b|'
     r'\b(?P<month>(?a:' + '|'.join(_MONTHS) + r')) +(?P<day>\d{1,2}), +(?P<year>\d{4})\b)|'
