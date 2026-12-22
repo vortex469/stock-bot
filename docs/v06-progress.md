@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -4). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -5). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -12,7 +12,8 @@ is run by Claude Code outside the sandbox at each phase review.
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
-| A1 Citation fields | Review fixes complete; awaiting owner re-review and checks 1b and 5 |
+| A1 Citation fields | Owner review approved; no blocking findings |
+| A2 Numeric validator | Implemented; awaiting owner review and checks 1b and 5 |
 
 ## F1 — 2026-12-21
 
@@ -245,6 +246,36 @@ Based on `440adbb`. Reproduced failures on all five live equities.
 
 `scripts/run-gates.sh`: 1263 offline and 52 network tests passed (one warning
 in each suite); live smoke 25/25 passed.
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## A2 — 2026-12-22
+
+`stocklens.citations.validate` checks report and Q&A claims under §3.2,
+including amendment A-2026-12-21-5. It returns counts and only written
+values and paths for violations. Retry and fallback are later phases.
+
+`tests/test_citation_validator.py`: 128 distinct sentences (72 baseline +
+56 amendment), checking extracted spans, counts and exact violations.
+59 valid accepted, 69 invalid rejected. **0/59 false rejects**: all valid
+claims traced or qualified for exemptions. The bare AAPL payout `0.116`
+is intentionally rejected: `0.1159` is a fraction, compared as `11.59`.
+Integration checks cover four synthetic packages, recorded AAPL and intel.
+Seven additional regressions cover embedded years, Unicode zero precision
+and whitespace in percentage units following `top N`. Focused citation tests:
+188 passed, 5 deselected.
+
+`scripts/run-gates.sh`:
 
 ```text
 == summary

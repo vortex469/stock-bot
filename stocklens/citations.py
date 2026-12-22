@@ -1,5 +1,8 @@
-"""Pure citation index over the company and intelligence payloads (§3.1)."""
+"""Pure citation index and numeric claim validation (§3.1–3.2)."""
 import math
+import re
+import unicodedata
+from fractions import Fraction
 
 from .citation_measures import PERIOD as _PERIOD
 from .citation_measures import REGISTRY, numeric_family, unknown_statement_label
@@ -118,3 +121,156 @@ def package_fields(pkg):
 def intel_fields(payload):
     """Index the v0.8 intelligence payload in its own citation namespace."""
     return _flatten(payload, 'intel.')
+
+
+_CITE = re.compile(r'\[f:([^\[\]\r\n]+)\]')
+_BARE_YEAR = re.compile(r'\b\d{4}\b')
+_IMMEDIATE = re.compile(r'[ \t]*' + _CITE.pattern)
+_LIST = re.compile(r'^[ \t]*\d+[.)](?=\s|$)', re.M)
+_PATH = re.compile(r'\b[\w-]+(?:\.[\w-]+)+\b')
+_MAG = dict(k=10**3, thousand=10**3, m=10**6, million=10**6,
+            b=10**9, billion=10**9, t=10**12, trillion=10**12)
+_PERCENT = r'percent|per[ \t]+cent|basis[ \t]+points|bps'
+_LABEL = re.compile(
+    r'\b(?:10-[KQ]|8-K|Form +4|(?<!\d{4}-)Q[1-4]|[FC]Y *\d{4}|S&P +500|top +[1-9]\d*)\b'
+    rf'(?![.,]\d|[ \t]*(?:%|×|(?:{_PERCENT}|times|x|'
+    + '|'.join(_MAG) + r')\b))', re.I)
+_DOWN = set('fell declined decreased dropped down lost loss negative deficit'.split())
+_UP = set('rose grew increased up gained'.split())
+_BREAK = re.compile(r'[,;:.!?\r\n]|\b(?:and|but|or)\b', re.I)
+_FACTORS = dict(doubled=2, tripled=3, halved=.5, half=.5)
+_SMALL = ('one two three four five six seven eight nine ten eleven twelve thirteen '
+          'fourteen fifteen sixteen seventeen eighteen nineteen').split()
+_TENS = 'twenty thirty forty fifty sixty seventy eighty ninety'.split()
+_VALUES = {word: n for n, word in enumerate(_SMALL, 1)}
+_VALUES.update({word: n * 10 for n, word in enumerate(_TENS, 2)})
+_ONES = '(?:' + '|'.join(_SMALL[:9]) + ')'
+_PAIR = '(?:(?:' + '|'.join(_TENS) + r')(?:[ -]' + _ONES + ')?|' + '|'.join(_SMALL) + ')'
+_GROUP = rf'(?:{_ONES}[ -]hundred(?:[ -](?:and ){_PAIR})?|{_PAIR})'
+_CARDINAL = rf'{_GROUP}(?:[ -](?:trillion|billion|million|thousand)[ -](?:and )?{_GROUP})*'
+_NUMBER = re.compile(
+    r'(?P<date>\b\d{4}-(?:Q[1-4]|\d\d(?:-\d\d)?)\b)|'
+    r'(?P<prefix>\$[-+−]?|[-+−]?\$?)(?:(?P<value>\d+(?:,\d{3})*(?:\.\d+)?)|'
+    r'\b(?P<factor>' + '|'.join(_FACTORS) + r')\b|\b(?P<words>' + _CARDINAL + r')\b)'
+    r'(?:[ \t]*(?P<mag>' + '|'.join(_MAG) + r')\b)?'
+    r'(?:[ \t]*(?P<unit>%|×|(?:x|times|shares|' + _PERCENT + r')\b))?', re.I)
+
+
+def _mask(match):
+    # Preserve offsets without letting a suffix bind across a masked span.
+    return '\0' * len(match[0])
+
+
+def _cardinal(words):
+    total = group = 0
+    for word in re.split('[ -]', words.lower()):
+        if word in _MAG:
+            total += group * _MAG[word]
+            group = 0
+        elif word == 'hundred':
+            group *= 100
+        elif word != 'and':
+            group += _VALUES[word]
+    return total + group
+
+
+def _directions(text, claims, i):
+    start = claims[i-1].end() if i else 0
+    end = claims[i+1].start() if i+1 < len(claims) else len(text)
+    before = _BREAK.split(text[start:claims[i].start()])[-1]
+    after = _BREAK.split(text[claims[i].end():end], 1)[0]
+    words = set(re.findall(r'\w+', before.lower())[-3:] + re.findall(r'\w+', after.lower())[:3])
+    return bool(words & _DOWN), bool(words & _UP)
+
+
+def _years(text, fields):
+    years = set()
+    for path in set(_CITE.findall(text)):
+        if path in fields:
+            field = fields[path]
+            for part in (*path.split('.'), field.get('as_of'), field.get('period')):
+                if part and _PERIOD.fullmatch(str(part).split('T')[0]):
+                    years.add(str(part)[:4])
+    return years
+
+
+def _matches(match, field, endpoint, directions):
+    if match['date'] or (field and field['kind'] == 'date'):
+        return bool(field and field['kind'] == 'date' and match[0] == field['value'].split('T')[0])
+    if not field or field['kind'] == 'text':
+        return False
+    kind = field['kind']
+    unit = (match['unit'] or endpoint['unit'] or '').lower()
+    mag = (match['mag'] or endpoint['mag'] or '').lower()
+    if '$' in match['prefix'] and (kind != 'money' or field['unit'] != 'USD'):
+        return False
+    if unit == 'shares' and field['unit'] != 'shares':
+        return False
+    multiple = unit in ('x', 'times', '×')
+    percent = bool(unit and unit != 'shares' and not multiple)
+    if (multiple or match['factor']) and kind not in ('ratio', 'multiple'):
+        return False
+    if percent and kind not in ('pct', 'ratio'):
+        return False
+    # Exact rational arithmetic on decimal spellings, including float inputs.
+    # In a multi-group cardinal the last scale belongs only to the last group.
+    words = match['words']
+    if words and mag and any(w in _MAG for w in re.split('[ -]', words.lower())):
+        words += ' ' + mag
+        mag = ''
+    target = Fraction(str(field['value'])) / _MAG.get(mag, 1)
+    down, up = directions
+    if (down and up) or (down and target > 0) or (up and target < 0):
+        return False
+    if match['factor']:
+        return (not percent and not mag and not match['prefix']
+                and target == _FACTORS[match['factor'].lower()])
+    if (kind == 'pct' and field['scale'] == 'fraction') or (kind == 'ratio' and percent):
+        target *= 100
+    if unit == 'bps' or unit.startswith('basis'):
+        target *= 100
+    digits = str(_cardinal(words)) if words else match['value'].replace(',', '')
+    if len(digits) > 1000:  # Reject pathological inputs before integer conversion.
+        return False
+    if not digits.isascii():
+        digits = ''.join('.' if c == '.' else str(unicodedata.decimal(c)) for c in digits)
+    value = Fraction(digits)
+    sign = match['prefix'].strip('$')
+    if sign in ('-', '−') or (not sign and down and target < 0):
+        value = -value
+    if value == target:
+        return True
+    significant = digits.replace('.', '').lstrip('0') if '.' in digits else digits.strip('0')
+    if len(significant) < 2:
+        return False
+    places = len(digits.partition('.')[2])
+    return abs(value - target) * 2 * 10**places <= 1
+
+
+def _claims(text, tickers, fields):
+    clean = _LIST.sub(_mask, text)
+    clean = _PATH.sub(lambda m: _mask(m) if m[0] in fields else m[0], clean)
+    symbols = [re.escape(t) for t in tickers if re.search(r'\d', t)]
+    if symbols:
+        clean = re.sub(r'(?<!\w)(?:' + '|'.join(symbols) + r')(?!\w)', _mask, clean, flags=re.I)
+    clean = _LABEL.sub(_mask, clean)
+    return [m for m in _NUMBER.finditer(clean) if m[0].lower() != 'one']
+
+
+def validate(text, fields, *, tickers=()):
+    """Count numeric claims; return only written values and paths for retry."""
+    years = _years(text, fields)
+    prose = _CITE.sub(_mask, text)
+    claims = _claims(prose, tickers, fields)
+    violations = []
+    for i, claim in enumerate(claims):
+        endpoint = claim
+        if i + 1 < len(claims) and text[claim.end():claims[i+1].start()].strip(' \t') == '–':
+            endpoint = claims[i+1]
+        marker = _IMMEDIATE.match(text, endpoint.end())
+        path = marker[1] if marker else None
+        if not marker and claim[0] in years and _BARE_YEAR.match(text, claim.start()):
+            continue
+        if not _matches(claim, fields.get(path), endpoint, _directions(prose, claims, i)):
+            violations.append(dict(written=claim[0], path=path))
+    return dict(numbers=len(claims), traced=len(claims) - len(violations), untraceable=violations)

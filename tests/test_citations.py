@@ -360,6 +360,33 @@ def test_guard_detects_missing_company_and_intel_families(monkeypatch, intel_pay
     assert unregistered_families(intel_payload) == removed
 
 
+@pytest.mark.parametrize('symbol', SYMBOLS)
+def test_validate_synthetic_package(symbol):
+    from stocklens.citations import package_fields, validate
+
+    fields = package_fields(load('synthetic', symbol))
+    path = ('valuation.spot' if symbol in ('SCHD', 'YMAX') else
+            'statements.annual.income.revenue.2025-09-30')
+    assert validate(f'$100 [f:{path}]', fields)['traced'] == 1
+
+
+def test_validate_public_payout():
+    from stocklens.citations import package_fields, validate
+
+    fields = package_fields(load('public', 'AAPL'))
+    for written, traced in [('11.59%', 1), ('11.6%', 1), ('0.116%', 0), ('0.116', 0)]:
+        result = validate(f'{written} [f:dividends.payout_ratio]', fields)
+        assert (result['numbers'], result['traced']) == (1, traced)
+
+
+def test_validate_intel(intel_payload):
+    from stocklens.citations import intel_fields, validate
+
+    result = validate('Weight 45.27% [f:intel.allocation.by_holding.0.weight_pct]',
+                      intel_fields(intel_payload))
+    assert result == dict(numbers=1, traced=1, untraceable=[])
+
+
 def test_intel_fixture(intel_payload):
     from stocklens.citations import intel_fields
 
