@@ -92,6 +92,13 @@ def test_period_labels():
         'statements.ttm.revenue.2026-09-30': 'TTM inputs: revenue, Quarter ended 2026-09-30',
         'statements.ttm.ttm.revenue': 'Revenue, TTM',
         'earnings.growth_trends.revenue_yoy.2026-09-30': 'Revenue growth year over year, FY2026',
+        'statements.annual.derived.revenue_growth.2026-09-30': 'Calculated: revenue growth year over year, FY2026',
+        'statements.quarterly.derived.earnings_growth.2026-09-30': (
+            'Calculated: earnings growth year over year, Quarter ended 2026-09-30'),
+        'statements.ttm.derived.gross_profit_growth.2026-09-30': (
+            'TTM inputs: calculated: gross profit growth year over year, Quarter ended 2026-09-30'),
+        'statements.annual.derived.operating_income_growth.2026-09-30': (
+            'Calculated: operating income growth year over year, FY2026'),
         'health.profitability_trends.gross_margin.2026-09-30': 'Gross margin, Quarter ended 2026-09-30',
     }.items():
         assert fields[path]['label'] == label
