@@ -1,4 +1,4 @@
-"""Time pathological input: timing.py [SIZE=100000] [LIMIT_SECONDS=2]. Named so it cannot shadow stdlib time."""
+"""Time pathological input: timing.py [SIZE=100000] [LIMIT_SECONDS=1]. Named so it cannot shadow stdlib time."""
 import signal
 import time
 import sys
@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from stocklens.citations import validate
 F={'g':dict(value=15.0598,kind='pct',unit=None,as_of='2025-12-31',source='t',scale='percentage_points')}
 N=int(sys.argv[1]) if len(sys.argv)>1 else 100000
-LIMIT=int(sys.argv[2]) if len(sys.argv)>2 else 2
+LIMIT=int(sys.argv[2]) if len(sys.argv)>2 else 1
 bad=0
 def rep(s): return (s*(N//len(s)+1))[:N]
 P={'prose cited':rep('Growth was 15.1% [f:g] in 2025. '),'digits':rep('1'),'digit commas':rep('1,234,'),'1 1 1':rep('1 '),'spaces':'1'+rep(' '),'tabs lines':rep('\t\n'),'words':rep('word '),

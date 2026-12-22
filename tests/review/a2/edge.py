@@ -12,7 +12,7 @@ def f(v,k,u=None,s=None,a='2025-12-31'):
     return d
 F={'neg':f(-83294000.0,'money','USD'),'pos':f(83294000.0,'money','USD'),'rev':f(1200000000.0,'money','USD'),'om':f(-12.7199,'pct',s='percentage_points'),
 'g':f(15.0598,'pct',s='percentage_points'),'five':f(0.05,'pct',s='fraction'),'pe':f(36.720478,'ratio'),'yld':f(0.3157,'pct',s='percentage_points'),
-'cap':f(1234567.0,'money','USD'),'zero':f(0.0,'money','USD'),'debt':f(80111000000.0,'money','USD'),'d':f('2025-12-31','date'),'n':f(2025,'count'),'half':f(0.5,'ratio'),'c12':f(12,'count')}
+'cap':f(1234567.0,'money','USD'),'zero':f(0.0,'money','USD'),'debt':f(80111000000.0,'money','USD'),'d':f('2025-12-31','date'),'n':f(2025,'count'),'half':f(0.5,'ratio'),'c12':f(12,'count'),'g21':f(21.0,'pct',s='percentage_points')}
 C=[ # text, want (1 accept)
 ('Unicode minus','Margin was −12.7% [f:om].',1),('Unicode minus $','Income was −$83.3 million [f:neg].',1),('$ then minus','Income was $−83.3 million [f:neg].',1),
 ('Unicode minus vs positive','Income was −$83.3 million [f:pos].',0),
@@ -20,9 +20,9 @@ C=[ # text, want (1 accept)
 ('em dash as minus, POS','Income was —$83.3 million [f:pos].',None),('NB hyphen minus, neg','Margin was \u201112.7% [f:om].',1),('NB hyphen minus, POS','Growth was \u201115.1% [f:g].',0),
 ('small/fullwidth hyphen POS','Growth was \uff0d15.1% [f:g].',0),
 ('NBSP before million','Income was $83.3\u00a0million [f:pos].',1),('NNBSP before million','Income was $83.3\u202fmillion [f:pos].',1),('thin space before %','Growth was 15.1\u2009% [f:g].',1),
-('NBSP before cite','Growth was 15.1%\u00a0[f:g].',1),('NBSP grouping','Value was $1\u00a0234\u00a0567 [f:cap].',1),('thin grouping','Value was $1\u2009234\u2009567 [f:cap].',1),
+('NBSP before cite','Growth was 15.1%\u00a0[f:g].',1),('NBSP grouping','Value was $1\u00a0234\u00a0567 [f:cap].',0),('thin grouping','Value was $1\u2009234\u2009567 [f:cap].',0),
 ('NBSP in S&P 500','It trails the S&P\u00a0500.',1),('NBSP Form 4','See Form\u00a04.',1),('NB hyphen 10-K','See the 10\u2011K.',1),('en dash 10-K','See the 10–K.',None),('10-Ks plural','Recent 10-Ks agree.',1),('10-K/A','See the 10-K/A.',1),('Form 4s','Several Form 4s were filed.',1),
-('NB hyphen word','There were twenty\u2011one [f:c12].',None),
+('NB hyphen word','There were twenty\u2011one [f:c12].',0),
 ('em dash after','Growth was 15.1% [f:g]—a record.',1),('em dash before','Growth—15.1% [f:g]—was strong.',1),
 ('en range same field','P/E was 36.7–36.7x [f:pe].',1),('hyphen range','P/E was 36.7-36.7x [f:pe].',0),
 ('fullwidth digits','Growth was １５.１% [f:g].',1),('fullwidth wrong','Growth was １６.１% [f:g].',0),('fullwidth %','Growth was 15.1％ [f:g].',1),('fullwidth point','Growth was １５．１% [f:g].',1),('Arabic digits','Growth was ١٥.١% [f:g].',1),
@@ -47,8 +47,11 @@ C=[ # text, want (1 accept)
 ('out of 100','Score is 12 [f:c12] out of 100.',1),('out of 100, X uncited','Score is 12 out of 100.',0),('100 alone','It has 100 sites.',0),
 ('company-v1','The company-v1 score is 12 [f:c12].',1),('company-v1 figure','The company-v1 score is 13 [f:c12].',0),('H1','Growth was 15.1% [f:g] in H1.',1),
 ('zero true','Debt was zero [f:zero].',1),('dozen true','A dozen [f:c12] plants closed.',1),('dozen wrong','A dozen [f:n] plants closed.',0),('empty cite','Growth was strong [f:].',0),
+# A-2026-12-21-7
+('NB hyphen word true','A twenty\u2011one percent [f:g21] rise.',1),('ordinary grouping','Value was $1 234 567 [f:cap].',0),('NBSP top N','The top\u00a010 gained.',1),('thin space out of 100','Score is 12 [f:c12] out\u2009of\u2009100.',1),('NBSP level','Income fell\u00a0to $83.3 million [f:pos].',1),
+('fell sharply to','Income fell sharply to $83.3 million [f:pos].',1),('down slightly from','Income is down slightly from $83.3 million [f:pos].',1),('rose sharply to, unsigned vs neg','Income rose sharply to $83.3 million [f:neg].',0),('fell sharply to, unsigned vs neg','Income fell sharply to $83.3 million [f:neg].',0),('fell sharply by, POS','Sales fell sharply by 15.1% [f:g].',0),('non -ly word between','Income fell back to $83.3 million [f:pos].',0),
 ]
-FINDINGS={'NBSP before million','NNBSP before million','thin space before %','NBSP before cite','NBSP grouping','thin grouping','NBSP in S&P 500','NBSP Form 4','NB hyphen 10-K','fullwidth point','wrapped line list'}
+FINDINGS={'fullwidth point','wrapped line list'}
 if __name__=='__main__':
     assert FINDINGS<={n for n,_,_ in C}
     bad=dict(contract=0,finding=0)

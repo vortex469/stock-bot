@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -6). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -7). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -290,6 +290,28 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 ```
 
 ## Amendments
+
+### A-2026-12-21-7 — typographic equivalents and "-ly" adverbs (APPROVED by the owner 2026-12-21)
+
+**Approval:** approved by the owner on 2026-12-21, together with the wording
+of A-2026-12-21-6. Applied to `docs/v06-contract.md` §3.2 (3a.1 extended; new
+3a.10), §10 and §11. Not implemented in `citations.py` yet.
+
+**What (owner decisions):**
+
+- Non-breaking/thin spaces and the non-breaking hyphen are treated as their
+  ordinary equivalents everywhere, including `10‑K`.
+- One `-ly` adverb may sit between a direction word and `to`/`from`
+  (`fell sharply to`). The normal sign comparison still applies.
+
+**Why:** LLM output often contains these characters, and "fell sharply to"
+describes a level just as "fell to" does.
+
+**Consequence:** a space is not a digit separator (§3.2 point 2), so
+`$1 234 567` stays a reject with any kind of space.
+
+**Regression set:** `tests/review/a2/` labels follow this amendment;
+`timing.py` now allows 1 s per pattern.
 
 ### A-2026-12-21-6 — A2 review: levels, cues and accepted forms (APPROVED by the owner 2026-12-21)
 

@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-6 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-7 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -322,6 +322,9 @@ written**, subject to the direction, precision and midpoint rules of 3a.
    `net sellers`, `shortfall`. A direction word immediately followed by `to`
    or `from` describes a level and is not a cue: it neither rejects a claim
    nor lets an unsigned magnitude match a negative field.
+   *(A-2026-12-21-7)* One adverb ending in `-ly` may sit between the direction
+   word and `to`/`from` (`fell sharply to`). The normal sign comparison still
+   applies.
 2. **Precision.** Compare in written units after sign and scale conversion.
    A nonzero field cannot match written zero. Unless exact, require at least
    two significant digits: ignore leading zeros and separators, count
@@ -369,6 +372,11 @@ written**, subject to the direction, precision and midpoint rules of 3a.
 9. **Citation brackets.** *(A-2026-12-21-6)* A `[f:…]` marker must contain
    only a valid field path. Anything else is a reject, even when no number is
    attached to it.
+10. **Typographic equivalents.** *(A-2026-12-21-7)* Everywhere in these rules,
+    non-breaking and thin spaces (U+00A0, U+202F, U+2009) are treated as an
+    ordinary space and the non-breaking hyphen (U+2011) as `-`, including as a
+    minus sign and in `10‑K`. Digit groups are still separated only by `,`
+    (point 2), whichever space is used.
 
 **4. Retry.** If any number is untraceable, retry once. The retry prompt lists
 the violations (paths and written values, no other new data).
@@ -756,6 +764,15 @@ Q&A follows A because it reuses the validator and fallback.
   text inside citation brackets passed.
 - The reviewer's regression set is in `tests/review/a2/`.
 
+### A-2026-12-21-7 — typographic equivalents and "-ly" adverbs (approved by the owner 2026-12-21)
+
+- **§3.2 3a.10 (new):** non-breaking/thin spaces and the non-breaking hyphen
+  are treated as their ordinary equivalents everywhere, including `10‑K`.
+- **§3.2 3a.1:** one `-ly` adverb may sit between a direction word and
+  `to`/`from`. The normal sign comparison still applies.
+- **Why:** LLM output often contains these characters, and "fell sharply to"
+  describes a level just as "fell to" does.
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
@@ -766,3 +783,4 @@ Q&A follows A because it reuses the validator and fallback.
 - 2026-12-21 A-2026-12-21-4 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-5 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-6 approved by the owner (§10).
+- 2026-12-21 A-2026-12-21-7 approved by the owner (§10).
