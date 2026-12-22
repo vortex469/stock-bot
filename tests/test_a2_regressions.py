@@ -53,9 +53,11 @@ def test_year_separator_is_not_a_sign_or_shared_citation():
     assert not accepts('Change -2026 and 5% [f:gain]')
 
 
-def test_counts_are_not_list_items_or_periods():
+def test_wrapped_counts_and_cited_year_limit():
     assert not accepts('Staff was\n500. Next.')
-    assert not accepts('Growth was 5% [f:gain] with 2026 people.')
+    # A-8 removes the noun heuristic; only a cited year qualifies.
+    assert accepts('Growth was 5% [f:gain] with 2026 people.')
+    assert not accepts('Growth was 5% [f:gain] with 2027 people.')
     assert accepts('1. Growth was 5% [f:gain]\n2) Reported in 2026.')
 
 

@@ -48,3 +48,14 @@ def test_post_citation_boundaries():
     assert ok('7 [f:count] EUR 7mn [f:cash]')
     assert ok('7 [f:count] €7mn [f:cash]')
     assert ok('7 [f:count] timespan estimates')
+
+
+def test_identifiers_and_dates():
+    assert ok('etf-v23 and company-v11')
+    assert not ok('analyst-v7 [f:count]')
+    assert not ok('α7 [f:count]')
+    assert ok('Staff (2023): ７．０％ [f:p]')
+    assert not ok('($2023): 7% [f:p]')
+    assert not ok('７．１％ [f:p]')
+    assert not ok('．７％ [f:p]')
+    assert not ok('mid-2023 [f:p]')

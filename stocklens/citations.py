@@ -127,8 +127,7 @@ _TYPOGRAPHY = str.maketrans('０１２３４５６７８９．％‑\u00a0\u202f
 _CITE = re.compile(r'\[f:([^\[\]\r\n]+)\]')
 _EMPHASIS = re.compile(r'(?<!\w)(\*{1,3}|_{1,3})([^*_\[\]\n]+?)\1(?!\w)')
 _DENOMINATOR = re.compile(r'[ \t]+out[ \t]+of[ \t]+100\b', re.I)
-_BARE_YEAR = re.compile(
-    r'\b\d{4}\b(?!\s+(?:people|employees|workers|staff|customers|units|sites|jobs|users|stores)\b)', re.I)
+_BARE_YEAR = re.compile(r'\b\d{4}\b|\(\d{4}\)')
 _YEAR_JOIN = re.compile(r'\b(?:early|mid|late|end|post|pre|\d{4})-(?=\d{4}\b)', re.I)
 _LIST = re.compile(r'^[ \t]*[1-9]\d*[.)](?=[ \t]+\S)', re.M)
 # Start only once per component, not at every internal hyphen.
@@ -138,7 +137,7 @@ _MAG = dict(k=10**3, thousand=10**3, m=10**6, mn=10**6, million=10**6,
 _PERCENT = r'percent|per[ \t]+cent|basis[ \t]+points|bps|pp|percentage[ \t]+points'
 _LABEL = re.compile(
     r'\b(?:(?:10[-–][KQ]|8[-–]K|Form +4)s?|(?<!\d{4}-)Q[1-4]|[FC]Y *\d{4}|S&P +500|top +[1-9]\d*|'
-    r'(?:company|analyst|qa|portfolio)-v\d+|(?:first|second) +half|H[12])\b'
+    r'(?:company|etf)-v\d+|(?:first|second) +half|H[12])\b'
     rf'(?![.,]\d|[ \t]*(?:%|×|(?:{_PERCENT}|times|x|'
     + '|'.join(_MAG) + r')\b))', re.I)
 _DOWN = set('fell declined decreased dropped down lost loss negative deficit burned burn outflow shortfall'.split())
@@ -274,6 +273,9 @@ def _currency(match):
     code = text[start:end].upper()
     if code in ('ALL', 'TOP', 'TRY', 'MAD') and not text[start:end].isupper():
         code = ''
+    if (match['value'] and match.start('value') == end and start < end
+            and code not in _CODES):
+        return 'unsupported'  # Letter-attached digits outside exempt identifiers.
     if '$' in match['prefix'] or match['account'] == '$(':
         if code and end == match.start() and code not in ('US', 'USD'):
             return 'unsupported'
@@ -399,7 +401,8 @@ def validate(text, fields, *, tickers=()):
             continue
         numbers += 1
         # Resolve a cited period before considering a following dash as a range.
-        year = claim[0] in years and _BARE_YEAR.match(text, claim.start()) and not _currency(claim)
+        year = (claim['value'] in years and claim[0] in (claim['value'], f"({claim['value']})")
+                and _BARE_YEAR.match(text, claim.start()) and not _currency(claim))
         dated = claim['date'] and len(_date(claim)) == 10 and _date(claim) in periods
         if (year or dated) and not _IMMEDIATE.match(text, claim.end()):
             continue
