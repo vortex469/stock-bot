@@ -1,4 +1,6 @@
 """A2 review regressions beyond the frozen reviewer scripts."""
+from time import perf_counter
+
 import pytest
 
 from stocklens.citations import validate
@@ -34,3 +36,11 @@ def test_leading_dot():
 def test_currency(prefix):
     assert not accepts(f'Price was {prefix}5 [f:usd]')
     assert accepts('Price was US$5 [f:usd] and USD 5 [f:usd]')
+
+
+@pytest.mark.parametrize('fragment', ['a-', '2025-'])
+def test_long_path_candidate(fragment):
+    text = fragment * (100_000 // len(fragment))
+    start = perf_counter()
+    assert accepts(text) == (fragment == 'a-')
+    assert perf_counter() - start < 1

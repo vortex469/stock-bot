@@ -127,7 +127,8 @@ _CITE = re.compile(r'\[f:([^\[\]\r\n]+)\]')
 _BARE_YEAR = re.compile(r'\b\d{4}\b')
 _IMMEDIATE = re.compile(r'[ \t]*' + _CITE.pattern)
 _LIST = re.compile(r'^[ \t]*\d+[.)](?=\s|$)', re.M)
-_PATH = re.compile(r'\b[\w-]+(?:\.[\w-]+)+\b')
+# Start only once per component, not at every internal hyphen.
+_PATH = re.compile(r'(?<![\w-])\w[\w-]*(?:\.[\w-]+)+\b')
 _MAG = dict(k=10**3, thousand=10**3, m=10**6, million=10**6,
             b=10**9, billion=10**9, t=10**12, trillion=10**12)
 _PERCENT = r'percent|per[ \t]+cent|basis[ \t]+points|bps'
