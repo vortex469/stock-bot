@@ -13,7 +13,7 @@ is run by Claude Code outside the sandbox at each phase review.
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
 | A1 Citation fields | Owner review approved; no blocking findings |
-| A2 Numeric validator | Review fixes implemented through -7; awaiting owner re-review and checks 1b and 5 |
+| A2 Numeric validator | Review fixes implemented through -8; awaiting owner re-review and checks 1b and 5 |
 
 ## F1 — 2026-12-21
 
@@ -322,13 +322,46 @@ each. Smoke 25/25; fixture + D4 31/31.
 gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
 ```
 
+## A2 re-review — 2026-12-22 (A-2026-12-21-8)
+
+Based on `f1008c2`. Regression cases in `tests/test_a2_amendment8.py`:
+
+1. `0f627c9`: unary dash contexts and en-dash form names.
+2. `68fbb79`: trailing currency codes and ticker prefixes.
+3. `080e760`: misplaced units, including next-amount and hyphen controls.
+4. `fbc0be0`: attached digits, method names and cited years; tested existing
+   full-width decimals. Updated the builder's people-count test for the
+   approved bare-year limit; removed the noun heuristic.
+5. `ef96e22`: direction nouns and compound-word windows.
+6. `6b5ae48`: article-led quantities and inflected factors.
+7. `af22581`: heading, bold, wrapped and nested lists. Updated the builder's
+   mixed-indent case: a new level cannot continue the parent sequence at 2.
+
+Gate 1 now runs all five scripts, including `fresh.py`. No changes under
+`tests/review/a2/`. Edge mismatches went from 32 to 0, fresh from 1 to 0;
+held-out had 0 mismatches. Timing and fuzz passed. Focused validator tests:
+216 passed. Offline: 1491 passed; network: 52 passed (one warning each).
+Smoke: 25/25; fixture + D4: 31/31.
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
 ## Amendments
 
 ### A-2026-12-21-8 — A2 re-review decisions (APPROVED by the owner 2026-12-21)
 
 **Approval:** approved by the owner on 2026-12-21, from the re-review of
 1790b1b. Applied to `docs/v06-contract.md` §3.2 (point 2, 3a.7, new 3a.11),
-§10 and §11. Not implemented in `citations.py` yet.
+§10 and §11. Implemented in the A2 re-review above.
 
 **What (owner decisions):**
 

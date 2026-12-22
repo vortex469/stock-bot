@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize('script', ['heldout.py', 'edge.py', 'timing.py', 'fuzz.py'])
+@pytest.mark.parametrize('script', ['heldout.py', 'fresh.py', 'edge.py', 'timing.py', 'fuzz.py'])
 def test_a2_reviewer(script):
     # Isolate argv, the timing alarm and the fuzz script's hash-seed child.
     path = Path(__file__).resolve().parent / 'review' / 'a2' / script
