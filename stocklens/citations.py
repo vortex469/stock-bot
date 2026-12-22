@@ -130,7 +130,6 @@ _DENOMINATOR = re.compile(r'[ \t]+out[ \t]+of[ \t]+100\b', re.I)
 _BARE_YEAR = re.compile(
     r'\b\d{4}\b(?!\s+(?:people|employees|workers|staff|customers|units|sites|jobs|users|stores)\b)', re.I)
 _YEAR_JOIN = re.compile(r'\b(?:early|mid|late|end|post|pre|\d{4})-(?=\d{4}\b)', re.I)
-_IMMEDIATE = re.compile(r'[ \t]*' + _CITE.pattern)
 _LIST = re.compile(r'^[ \t]*[1-9]\d*[.)](?=[ \t]+\S)', re.M)
 # Start only once per component, not at every internal hyphen.
 _PATH = re.compile(r'(?<![\w-])\w[\w-]*(?:\.[\w-]+)+\b')
@@ -241,6 +240,8 @@ NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RMB RON RSD RUB RWF 
 SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS
 VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG
 '''.split())
+_CODE = '|'.join(sorted(_CODES))
+_IMMEDIATE = re.compile(rf'(?:[ \t]*(?P<currency>{_CODE})\b)?[ \t]*\[f:(?P<path>[^\[\]\r\n]+)\]')
 
 
 def _currency(match):
@@ -260,10 +261,14 @@ def _currency(match):
         if code and end == match.start() and code not in ('US', 'USD'):
             return 'unsupported'
         return 'unsupported' if code in _CODES and code != 'USD' else 'USD'
+    if (match['unit'] or '').lower() in ('%', 'x', '×', 'times'):
+        return None  # A preceding code denotes a ticker here.
     return code if code in _CODES else None
 
 
-def _matches(match, field, endpoint, directions):
+def _matches(match, field, endpoint, directions, suffix):
+    if suffix and (not field or field['kind'] != 'money' or field.get('unit') != suffix):
+        return False
     if match['date'] or (field and field['kind'] == 'date'):
         return bool(field and field['kind'] == 'date' and _date(match) == field['value'].split('T')[0])
     if not field or field['kind'] == 'text':
@@ -385,15 +390,16 @@ def validate(text, fields, *, tickers=()):
         if i + 1 < len(claims) and text[claim.end():claims[i+1].start()].strip(' \t') == '–':
             endpoint = claims[i+1]
         marker = _IMMEDIATE.match(text, endpoint.end())
-        path = marker[1] if marker else None
+        path = marker['path'] if marker else None
         if marker:
-            bad_markers.discard(marker.start(1) - 3)
+            bad_markers.discard(marker.start('path') - 3)
             if path not in fields and not re.fullmatch(r'[\w-]+(?:\.[\w-]+)*', path):
                 path = None
             score = _DENOMINATOR.match(text, marker.end())
             if score:
                 denominator = score.end()
-        if not marker or not _matches(claim, fields.get(path), endpoint, _directions(prose, claims, i)):
+        if not marker or not _matches(claim, fields.get(path), endpoint,
+                                      _directions(prose, claims, i), marker['currency']):
             written = original[offsets[claim.start()]:offsets[claim.end()-1]+1]
             violations.append(dict(written=written, path=path))
     traced = numbers - len(violations)

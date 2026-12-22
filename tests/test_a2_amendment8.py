@@ -25,3 +25,13 @@ def test_dash_context(dash):
     assert not ok(f'[{dash}7% [f:p]]')
     assert ok('10–Qs, 10–K and 8–Ks')
     assert not ok('9–K')
+
+
+def test_currency_position_and_kind():
+    assert ok('7mn EUR [f:cash]')
+    assert not ok('USD 7mn EUR [f:cash]')
+    assert not ok('7mn CAD [f:cash]')
+    assert ok('JPY 7% [f:p] and NOK 2 times [f:r]')
+    assert not ok('JPY 7mn [f:cash]')
+    assert not ok('7% JPY [f:p]')
+    assert ok('EUR7M [f:cash]')
