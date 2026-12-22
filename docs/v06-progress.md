@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -7). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -8). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -323,6 +323,38 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 ```
 
 ## Amendments
+
+### A-2026-12-21-8 — A2 re-review decisions (APPROVED by the owner 2026-12-21)
+
+**Approval:** approved by the owner on 2026-12-21, from the re-review of
+1790b1b. Applied to `docs/v06-contract.md` §3.2 (point 2, 3a.7, new 3a.11),
+§10 and §11. Not implemented in `citations.py` yet.
+
+**What (owner decisions):**
+
+- The 8 undecided review cases follow the reviewer's recommended rules:
+  `—$83.3` after a space is a minus, after a word, citation or `)` it is
+  punctuation; `10–K` is a form name; `1.2B USD` is accepted if the currency
+  matches; `v36.7` and `mid-2025 [f:date]` are rejects; `Headcount was 2025`
+  is a known limit; hyphenated words count as one word; a cue after `non-` is
+  ignored.
+- List markers are also allowed after a heading, bold line or wrapped list
+  item, but only if the number is 1 or the previous marker + 1.
+- Full-width `．` is a decimal point.
+- A unit, magnitude or currency after a citation is a reject.
+- Noun cues: decline, decrease, drop, increase, gain. Number words
+  "a hundred", "a million", "double" and similar are claims.
+- A currency code before a `%` or `x` number is a ticker, not a currency.
+- Method names `company-vN` and `etf-vN` are exempt.
+- Known limit: a number equal to a cited year ("Headcount was 2025",
+  "2026 patents") can pass. The year-noun list is to be removed.
+
+**Why:** the re-review found no false accepts in 81 wrong sentences, but
+common correct forms were rejected, and a unit after a citation was ignored.
+
+**Regression set:** `tests/review/a2/` follows this amendment and gains
+`fresh.py`, the second held-out set. `edge.py` no longer scores expectations
+that the contract does not state.
 
 ### A-2026-12-21-7 — typographic equivalents and "-ly" adverbs (APPROVED by the owner 2026-12-21)
 

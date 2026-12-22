@@ -1,4 +1,4 @@
-"""Held-out analyst prose on the recorded packages; labels follow §3.2 as amended through A-2026-12-21-7."""
+"""Held-out analyst prose on the recorded packages; labels follow §3.2 as amended through A-2026-12-21-8."""
 import json
 import sys
 from pathlib import Path

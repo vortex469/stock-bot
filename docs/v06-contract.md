@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-7 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-21-8 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -287,7 +287,7 @@ with `,` separators, an optional decimal part, and an optional `%`, `x`, or
 `K` / `M` / `B` / `T` / `thousand` / `million` / `billion` / `trillion`.
 
 - Exempt: the digits inside citation markers, and list markers at line start
-  (`1.`, `2)`).
+  (`1.`, `2)`), in the places 3a.11 allows. *(A-2026-12-21-8)*
 - Exempt: digits that are part of a ticker or a field path (tickers: known
   ticker symbols only, see 3a.4).
 - Unit words, multiple markers and number words are also numbers (3a.5,
@@ -363,7 +363,8 @@ written**, subject to the direction, precision and midpoint rules of 3a.
      own is traceable if it equals the `as_of` or period of any cited field.
    - Also exempt as in 3a.4: plural form identifiers (`10-Ks`, `Form 4s`);
      the `100` in `X [f:path] out of 100` (X still needs its citation);
-     method identifiers such as `company-v1`; and the half-year periods
+     method identifiers `company-vN` and `etf-vN` *(A-2026-12-21-8)*; and the
+     half-year periods
      `first half`, `second half`, `H1`, `H2`.
 8. **More number words.** *(A-2026-12-21-6)* `zero`, `quadrupled`, `tenfold`,
    `dozen` and similar words (`quintupled`, other `-fold` forms, `dozens`) are
@@ -377,6 +378,40 @@ written**, subject to the direction, precision and midpoint rules of 3a.
     ordinary space and the non-breaking hyphen (U+2011) as `-`, including as a
     minus sign and in `10‑K`. Digit groups are still separated only by `,`
     (point 2), whichever space is used.
+11. **Review decisions.** *(A-2026-12-21-8)*
+    - **Dashes.** An en or em dash is a minus only at line start or after a
+      space, `$` or an opening bracket. After a word, a citation or `)` it is
+      punctuation, so `47.2% [f:a]–50.1% [f:b]` is two positive claims.
+    - **Form names** may use an en dash: `10–K`, `10–Q`, `8–K`.
+    - **Currency codes.** A code may follow the amount, before the citation
+      (`1.2B USD [f:path]`), and must match the field. A code before a number
+      written with `%` or a multiple marker is a ticker, not a currency
+      (`COP 4.6% [f:path]`).
+    - **After a citation.** A unit of 3a.5 or 3a.7, a magnitude or a currency
+      directly after a number's citation is a reject
+      (`0.32 [f:path] basis points`). This means a whole word that is not
+      hyphenated (`T-bills` is fine), and not a currency that starts the next
+      amount. The noun `shares` may follow a citation.
+    - **Attached letters.** Digits attached to a preceding letter (`v36.7`)
+      are a reject, except after a currency prefix (`US$`, `EUR`) or in an
+      exempt identifier.
+    - **Year with its own citation.** `mid-2025 [f:date]` is a reject: a year
+      is not a full date. Uncited, it follows the year rule of point 2.
+    - **Direction words.** A hyphenated word counts as one word
+      (`year-over-year`). A cue after `non-` is ignored (`non-negative`).
+      Noun cues: `decline`, `decrease`, `drop` (decline) and `increase`,
+      `gain` (increase).
+    - **Number words.** `a hundred`, `a thousand`, `a million`, `a billion`,
+      `a trillion`, and `double`, `triple`, `quadruple`, `halve` with their
+      `-s` and `-ing` forms, are claims.
+    - **Full-width `．`** between or before digits is a decimal point.
+    - **List markers** are exempt at the start of the text, after a blank
+      line, and after a line ending in `.`, `:`, `;`, `!` or `?`. They are
+      also exempt after a heading, a bold line or a list item (wrapped or
+      not), but only if the number is 1 or the previous marker at the same
+      indentation + 1. Any other number at line start is a claim.
+    - **Known limit.** A bare number equal to a cited year can pass as that
+      year (`Headcount was 2025`, `2026 patents`). No noun list is used.
 
 **4. Retry.** If any number is untraceable, retry once. The retry prompt lists
 the violations (paths and written values, no other new data).
@@ -773,6 +808,19 @@ Q&A follows A because it reuses the validator and fallback.
 - **Why:** LLM output often contains these characters, and "fell sharply to"
   describes a level just as "fell to" does.
 
+### A-2026-12-21-8 — A2 re-review decisions (approved by the owner 2026-12-21)
+
+- **§3.2 3a.11 (new):** the rules for the 8 cases the review set had left
+  undecided; where list markers are exempt; full-width `．`; units,
+  magnitudes and currencies after a citation; noun cues; further number
+  words; tickers that are also currency codes; the known limit on years.
+- **§3.2 point 2** refers to 3a.11 for list markers.
+- **§3.2 3a.7:** the exempt method identifiers are `company-vN` and `etf-vN`.
+- **Why:** the re-review of 1790b1b found no false accepts in 81 wrong
+  sentences, but common correct forms were rejected (`etf-v1`, ranges with
+  two citations, `COP 4.6%`, lists after a heading), and a unit placed after
+  a citation was not checked.
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
@@ -784,3 +832,4 @@ Q&A follows A because it reuses the validator and fallback.
 - 2026-12-21 A-2026-12-21-5 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-6 approved by the owner (§10).
 - 2026-12-21 A-2026-12-21-7 approved by the owner (§10).
+- 2026-12-21 A-2026-12-21-8 approved by the owner (§10).
