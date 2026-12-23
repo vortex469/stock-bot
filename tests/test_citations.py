@@ -479,29 +479,36 @@ def test_guard_detects_missing_company_and_intel_families(monkeypatch, intel_pay
 
 @pytest.mark.parametrize('symbol', SYMBOLS)
 def test_validate_synthetic_package(symbol):
-    from stocklens.citations import package_fields, validate
+    from stocklens.citations import check, package_fields, render
 
     fields = package_fields(load('synthetic', symbol))
     path = ('valuation.spot' if symbol in ('SCHD', 'YMAX') else
             'statements.annual.income.revenue.2025-09-30')
-    assert validate(f'$100 [f:{path}]', fields)['traced'] == 1
+    text = f'{{f:{path}}}'
+    assert check(text, fields) == dict(placeholders=1, rejected=[])
+    assert render(text, fields) == f'$100.00 [f:{path}]'
+    assert check(f'$100 [f:{path}]', fields)['rejected']
 
 
 def test_validate_public_payout():
-    from stocklens.citations import package_fields, validate
+    from stocklens.citations import check, package_fields, render
 
     fields = package_fields(load('public', 'AAPL'))
-    for written, traced in [('11.59%', 1), ('11.6%', 1), ('0.116%', 0), ('0.116', 0)]:
-        result = validate(f'{written} [f:dividends.payout_ratio]', fields)
-        assert (result['numbers'], result['traced']) == (1, traced)
+    text = '{f:dividends.payout_ratio}'
+    assert check(text, fields) == dict(placeholders=1, rejected=[])
+    assert render(text, fields) == '11.6% [f:dividends.payout_ratio]'
+    for written in ('11.59%', '11.6%', '0.116%', '0.116'):
+        assert check(written, fields)['rejected']
 
 
 def test_validate_intel(intel_payload):
-    from stocklens.citations import intel_fields, validate
+    from stocklens.citations import check, intel_fields, render
 
-    result = validate('Weight 45.27% [f:intel.allocation.by_holding.0.weight_pct]',
-                      intel_fields(intel_payload))
-    assert result == dict(numbers=1, traced=1, untraceable=[])
+    fields = intel_fields(intel_payload)
+    text = 'Weight {f:intel.allocation.by_holding.0.weight_pct}'
+    assert check(text, fields) == dict(placeholders=1, rejected=[])
+    assert render(text, fields) == 'Weight 45.3% [f:intel.allocation.by_holding.0.weight_pct]'
+    assert check('Weight 45.27%', fields)['rejected']
 
 
 def test_intel_fixture(intel_payload):

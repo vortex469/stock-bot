@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through -9). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through A-2026-12-22-10). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -12,8 +12,8 @@ is run by Claude Code outside the sandbox at each phase review.
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
-| A1 Citation fields | Label review fixes implemented; awaiting owner re-review and checks 1b and 5 |
-| A2 Placeholder checker and renderer | Reopened by A-9; not started |
+| A1 Citation fields | APPROVED by owner, including labels |
+| A2 Placeholder checker and renderer | Implemented; awaiting owner review and checks 1b and 5 |
 
 ## F1 — 2026-12-21
 
@@ -413,6 +413,51 @@ with labeling disabled except for `label` and `period_end`; no Qn labels.
 
 ```text
 == summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## A2 reopened — 2026-12-23 (A-9, A-10)
+
+Replaced `validate` and typed-value matching with `check` and `render`.
+The checker uses only the supplied field index and reports rejected spans in
+source order. The renderer supplies the signed figures and `[f:path]` markers.
+The frozen direction vocabulary does not verify the surrounding prose.
+
+Gate 1 now runs the seven unchanged placeholder reviewer programs. Removed the
+five superseded typed scripts per the reviewer README. Replaced the builder's
+`test_citation_validator.py`, `test_a2_regressions.py` and `test_a2_amendment8.py`
+with `test_placeholders.py`; converted the synthetic, payout and intel integration
+checks in `test_citations.py`. Oracle: 12,901 fields and 31 hand cases, zero
+mismatches. All seven reviewer programs passed, including timing and fuzz.
+
+`scripts/run-gates.sh`: 1358 offline and 52 network passed (one warning each),
+smoke 25/25, fixture + D4 31/31.
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+Pre-commit review found a direction cue assigned to the parenthetical figure
+instead of the preceding one. Fixed with three paired regressions. The word
+“one” remains outside the cardinal ban (§3.2 point 3: above one); this includes
+“one percent”. Final rerun: 1361 offline, 52 network, smoke 25/25, fixture + D4 31/31.
+
+```text
 1 offline suite (sandbox)          PASS
 1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
 2 network suite                    PASS

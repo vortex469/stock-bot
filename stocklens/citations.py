@@ -1,8 +1,8 @@
-"""Pure citation index and numeric claim validation (§3.1–3.2)."""
+"""Pure citation index, placeholder checking and rendering (§3.1–3.2)."""
 import math
 import re
 import unicodedata
-from fractions import Fraction
+from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 
 from .citation_labels import distinguish_records, field_label
 from .citation_measures import PERIOD as _PERIOD
@@ -131,60 +131,110 @@ def intel_fields(payload):
     return _flatten(payload, 'intel.')
 
 
+_MARKER = re.compile(r'\{f:([^{}\[\]\r\n]+)\}|[{}]|\[f:')
+_MONTHS = 'January February March April May June July August September October November December'.split()
+
+
+def _change(path):
+    if path.startswith('score.'):
+        return False
+    parts = path.split('.')
+    metric = _metric(parts)
+    return (metric in ('pct_change', 'cagr') or metric.endswith('_yoy')
+            or (metric.endswith('_growth') and metric != parts[-1]))
+
+
+def _reference_error(path, fields):
+    if not path or path != path.strip():
+        return 'malformed marker'
+    if path not in fields:
+        return 'unknown path'
+    if fields[path]['kind'] not in ('money', 'pct', 'ratio', 'multiple', 'count', 'date'):
+        return 'text field'
+    return None
+
+
+def _digits(amount, kind, scaled):
+    if not amount or (kind == 'count' and amount == amount.to_integral_value()):
+        return f'{amount:,.0f}'
+    places = 2 if amount < 10 or (kind == 'money' and not scaled) else 1
+    if amount < 1:
+        # A carry can supply the second digit (0.096 -> 0.10).
+        places = max(places, -amount.adjusted())
+        rounded = round(amount, places)
+        if rounded != amount and rounded.adjusted() + places < 1:
+            places += 1
+    return f'{amount:,.{places}f}'
+
+
+def _figure(path, field):
+    kind, value = field['kind'], field['value']
+    if kind == 'date':
+        period = str(value).partition('T')[0]
+        if len(period) not in (7, 10) or '-Q' in period:
+            return period
+        day = f' {int(period[8:])},' if len(period) == 10 else ''
+        return f'{_MONTHS[int(period[5:7]) - 1]}{day} {period[:4]}'
+
+    amount = Decimal(str(value)).copy_abs()
+    sign = '−' if value < 0 else '+' if value > 0 and _change(path) else ''
+    prefix = suffix = ''
+    if kind == 'money':
+        currency = field['unit']
+        prefix = '$' if currency == 'USD' else currency + ' '
+        for power, name in ((12, 'trillion'), (9, 'billion'), (6, 'million')):
+            if amount.adjusted() >= power:
+                amount = amount.scaleb(-power)
+                suffix = ' ' + name
+                break
+    elif kind == 'pct':
+        if field['scale'] == 'fraction':
+            amount = amount.scaleb(2)
+        suffix = '%'
+    elif kind in ('ratio', 'multiple'):
+        if not path.startswith(('intel.concentration.', 'intel.risk.correlation.', 'intel.risk.beta_')):
+            suffix = 'x'
+    elif field.get('unit') == 'shares':
+        suffix = ' shares'
+    return sign + prefix + _digits(amount, kind, bool(suffix)) + suffix
+
+
+def render(text, fields):
+    """Expand references in checked prose; never reinterpret generated citations."""
+    def replace(match):
+        path = match[1]
+        error = _reference_error(path, fields)
+        if error:
+            raise ValueError(error)
+        return f'{_figure(path, fields[path])} [f:{path}]'
+
+    # Independent of the caller's decimal precision and rounding mode.
+    with localcontext(Context(prec=350, rounding=ROUND_HALF_UP)):
+        return _MARKER.sub(replace, text)
+
+
 _TYPOGRAPHY = str.maketrans('０１２３４５６７８９．％‑\u00a0\u202f\u2009', '0123456789.%-   ')
-_CITE = re.compile(r'\[f:([^\[\]\r\n]+)\]')
-_EMPHASIS = re.compile(r'(?<!\w)(\*{1,3}|_{1,3})([^*_\[\]\n]+?)\1(?!\w)')
-_DENOMINATOR = re.compile(r'[ \t]+out[ \t]+of[ \t]+100\b', re.I)
-_BARE_YEAR = re.compile(r'\b\d{4}\b|\(\d{4}\)')
+_DENOMINATOR = re.compile(r'[*_]{0,3}[ \t]+out[ \t]+of[ \t]+100\b', re.I)
+_EMPHASIS = re.compile(r'(?<!\w)(\*{1,3}|_{1,3})([^*_\n]+?)\1(?!\w)')
 _YEAR_JOIN = re.compile(r'\b(?:early|mid|late|end|post|pre|\d{4})-(?=\d{4}\b)', re.I)
 _LIST = re.compile(r'^([ \t]*)([1-9]\d*)[.)](?=[ \t]+\S)')
 _HEADING = re.compile(r'^(?:#{1,6}[ \t]+\S|(\*\*|__).+\1$)')
-# Start only once per component, not at every internal hyphen.
-_PATH = re.compile(r'(?<![\w-])\w[\w-]*(?:\.[\w-]+)+\b')
-_MAG = dict(k=10**3, thousand=10**3, m=10**6, mn=10**6, million=10**6,
-            b=10**9, bn=10**9, billion=10**9, t=10**12, trillion=10**12)
-_PERCENT = r'percent|per[ \t]+cent|basis[ \t]+points|bps|pp|percentage[ \t]+points'
+_UNIT = (r'percent|per[ \t]+cent|(?:basis|percentage)[\s-]+points?|bps?|pp|times|x|shares|'
+         r'k|m|mn|b|bn|t|thousand|million|billion|trillion')
 _LABEL = re.compile(
-    r'\b(?:(?:10[-–][KQ]|8[-–]K|Form +4)s?|(?<!\d{4}-)Q[1-4]|[FC]Y *\d{4}|S&P +500|top +[1-9]\d*|'
+    r'\b(?:(?:10[-–][KQ]|8[-–]K|Form +4)s?|Q[1-4]|[FC]Y *\d{4}|S&P +500|top +[1-9]\d*|'
     r'(?:company|etf)-v\d+|(?:first|second) +half|H[12])\b'
-    rf'(?![.,]\d|[ \t]*(?:%|×|(?:{_PERCENT}|times|x|'
-    + '|'.join(_MAG) + r')\b))', re.I)
-_DOWN = set('fell declined decreased dropped down lost loss negative deficit burned burn '
-            'outflow shortfall decline decrease drop'.split())
-_UP = set('rose grew increased up gained increase gain'.split())
-_BREAK = re.compile(r'[,;:.!?\r\n]|(?<![\w-])(?:and|but|or)(?![\w-])', re.I)
-_WORD = re.compile(r'\w+(?:-\w+)*')  # Compounds such as non-negative are not standalone cues.
-_FACTORS = dict(half=.5, quintupled=5,
-                sextupled=6, septupled=7, octupled=8, nonupled=9, decupled=10)
-for _stem, _value in [('doubl', 2), ('tripl', 3), ('quadrupl', 4), ('halv', .5)]:
-    _FACTORS.update({_stem + ending: _value for ending in ('e', 'es', 'ed', 'ing')})
-for _word, _value in [('hundred', 100), *((k, v) for k, v in _MAG.items() if len(k) > 2)]:
-    _FACTORS[_word + 'fold'] = _FACTORS[_word + '-fold'] = _value
-_MONTHS = 'january february march april may june july august september october november december'.split()
-_SMALL = ('one two three four five six seven eight nine ten eleven twelve thirteen '
-          'fourteen fifteen sixteen seventeen eighteen nineteen').split()
-_TENS = 'twenty thirty forty fifty sixty seventy eighty ninety'.split()
-_VALUES = {word: n for n, word in enumerate(_SMALL, 1)}
-_VALUES.update({word: n * 10 for n, word in enumerate(_TENS, 2)})
-_VALUES.update(zero=0, dozen=12, dozens=12, a=1)
-_ONES = '(?:' + '|'.join(_SMALL[:9]) + ')'
-_PAIR = '(?:(?:' + '|'.join(_TENS) + r')(?:[ -]' + _ONES + ')?|' + '|'.join(_SMALL) + ')'
-_SCALE = r'(?:trillion|billion|million|thousand)'
-_GROUP = rf'(?:(?:a|{_ONES})[ -]hundred(?:[ -](?:and ){_PAIR})?|{_PAIR}|a(?= +{_SCALE}\b))'
-_CARDINAL = rf'{_GROUP}(?:[ -]{_SCALE}[ -](?:and )?{_GROUP})*'
-_SIGN = r'(?:[-+−－]|(?<![^\s$(\[{])[–—])'
+    rf'(?![.,]\d|[ \t]*(?:%|×|(?:{_UNIT})\b))', re.I)
 _NUMBER = re.compile(
-    r'(?P<date>\b\d{4}-(?:Q[1-4]|\d\d(?:-\d\d)?)\b|'
+    r'(?P<date>\b\d{4}-\d\d-\d\d\b|'
     r'\b(?P<month>(?a:' + '|'.join(_MONTHS) + r')) +(?P<day>\d{1,2}), +(?P<year>\d{4})\b)|'
-    r'(?P<account>\$?\()?'
-    rf'(?P<prefix>\${_SIGN}?|{_SIGN}?\$?)'
-    r'(?:(?P<value>\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)|'
-    r'\b(?P<factor>(?a:' + '|'.join(_FACTORS) + r'))\b|\b(?P<words>(?a:zero|dozens?|' + _CARDINAL + r')))'
-    r'(?P<fold>-?fold\b)?(?(words)\b)'
-    r'(?(account)(?P<inner>\))?)'
-    r'(?:[ \t]*(?P<mag>(?a:' + '|'.join(_MAG) + r'))\b)?'
-    r'(?:[ \t]*(?P<unit>%|×|(?:x|times|shares|' + _PERCENT + r')\b))?'
-    r'(?(account)(?(inner)|\)))', re.I)
+    r'(?P<value>\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)'
+    rf'(?:[ \t]*(?:%|×|(?:{_UNIT})\b(?!-)))?|'
+    r'\b(?:zero|dozens?|half|(?:doubl|tripl|trebl|quadrupl|quintupl|sextupl|septupl|octupl|nonupl|decupl|halv)(?:e[sd]?|ing)|'
+    r'(?:single|double|triple)[- ]digits?|(?:a|an|one)[\s-]+(?:quarter|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|'
+    r'(?:thir|four|fif|six|seven|eigh|nine)teenth|(?:twen|thir|for|fif|six|seven|eigh|nine)tieth|(?:hundred|thousand|million|billion|trillion)th)|'
+    r'(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|'
+    r'twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|trillions?)(?:-?fold)?)\b', re.I)
 
 
 def _mask(match):
@@ -192,185 +242,14 @@ def _mask(match):
     return '\0' * len(match[0])
 
 
-def _cardinal(words):
-    total = group = 0
-    for word in re.split('[ -]', words.lower()):
-        if word in _MAG:
-            total += group * _MAG[word]
-            group = 0
-        elif word == 'hundred':
-            group *= 100
-        elif word != 'and':
-            group += _VALUES[word]
-    return total + group
-
-
-def _directions(text, claims, i):
-    start = claims[i-1].end() if i else 0
-    end = claims[i+1].start() if i+1 < len(claims) else len(text)
-    before = _BREAK.split(text[start:claims[i].start()])[-1]
-    after = _BREAK.split(text[claims[i].end():end], 1)[0]
-    cues = set()
-    for words in (_WORD.findall(before.lower())[-3:], _WORD.findall(after.lower())[:5]):
-        for j, word in enumerate(words[:3]):
-            if word == 'sellers' and j and words[j-1] == 'net':
-                word = 'outflow'
-            following = words[j+1:]
-            if following and following[0].endswith('ly'):
-                following = following[1:]
-            if not following or following[0] not in ('to', 'from'):
-                cues.add(word)
-    return bool(cues & _DOWN), bool(cues & _UP)
-
-
-def _periods(text, fields):
-    periods = set()
-    for path in set(_CITE.findall(text)):
-        if path in fields:
-            field = fields[path]
-            for part in (*path.split('.'), field.get('as_of'), field.get('period')):
-                if part and _PERIOD.fullmatch(str(part).split('T')[0]):
-                    periods.add(str(part).split('T')[0])
-    return periods
-
-
-def _date(match):
-    if match['month']:
-        month = _MONTHS.index(match['month'].lower()) + 1
-        return f"{match['year']}-{month:02d}-{match['day'].zfill(2)}"
-    return match[0]
-
-
-# ISO currency codes, plus common market aliases. Don't interpret arbitrary
-# three-letter prose (e.g. "was") as a currency.
-_CODES = frozenset('''
-BTC ETH XBT USDT USDC GBX RUR ZWL SLL CUC
-AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD
-CAD CDF CHE CHF CHW CLF CLP CNH CNY COP COU CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP
-GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF
-KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN
-NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RMB RON RSD RUB RWF SAR SBD SCR SDG SEK SGD
-SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS
-VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG
-'''.split())
-_CODE = '|'.join(sorted(_CODES))
-_AFTER_UNIT = re.compile(
-    rf'[ \t]*(?:[%×]|(?:{_PERCENT}|times|x|{"|".join(_MAG)})\b(?!-))', re.I)
-_AFTER_CURRENCY = re.compile(
-    rf'[ \t]*(?:(?:{_CODE}|(?i:dollars?|euros?|pounds?|sterling|yen|yuan|renminbi|'
-    r'francs?|rupees?|pesos?|reais|real|rubles?|won|kroner|krona|rand|baht|dirhams?))\b(?!-)|[$€£¥₹₩₽])')
-_IMMEDIATE = re.compile(rf'(?:[ \t]*(?P<currency>{_CODE})\b)?[ \t]*\[f:(?P<path>[^\[\]\r\n]+)\]')
-
-
-def _misplaced_unit(text, end):
-    if _AFTER_UNIT.match(text, end):
-        return True
-    currency = _AFTER_CURRENCY.match(text, end)
-    if not currency:
-        return False
-    start = currency.end()
-    while start < len(text) and text[start] in ' \t':
-        start += 1
-    return not _NUMBER.match(text, start)
-
-
-def _currency(match):
-    text = match.string
-    end = match.start()
-    while end and text[end-1] in ' \t':
-        end -= 1
-    if end and unicodedata.category(text[end-1]) == 'Sc':
-        return {'€': 'EUR', '£': 'GBP', '₹': 'INR'}.get(text[end-1], 'unsupported')
-    start = end
-    while start and text[start-1].isalpha():
-        start -= 1
-    code = text[start:end].upper()
-    if code in ('ALL', 'TOP', 'TRY', 'MAD') and not text[start:end].isupper():
-        code = ''
-    if (match['value'] and match.start('value') == end and start < end
-            and code not in _CODES):
-        return 'unsupported'  # Letter-attached digits outside exempt identifiers.
-    if '$' in match['prefix'] or match['account'] == '$(':
-        if code and end == match.start() and code not in ('US', 'USD'):
-            return 'unsupported'
-        return 'unsupported' if code in _CODES and code != 'USD' else 'USD'
-    if (match['unit'] or '').lower() in ('%', 'x', '×', 'times'):
-        return None  # A preceding code denotes a ticker here.
-    return code if code in _CODES else None
-
-
-def _matches(match, field, endpoint, directions, suffix):
-    if suffix and (not field or field['kind'] != 'money' or field.get('unit') != suffix):
-        return False
-    if match['date'] or (field and field['kind'] == 'date'):
-        return bool(field and field['kind'] == 'date' and _date(match) == field['value'].split('T')[0])
-    if not field or field['kind'] == 'text':
-        return False
-    kind = field['kind']
-    unit = (match['unit'] or endpoint['unit'] or '').lower()
-    mag = (match['mag'] or endpoint['mag'] or '').lower()
-    currency = _currency(match)
-    if currency and (kind != 'money' or field['unit'] != currency):
-        return False
-    if unit == 'shares' and field['unit'] != 'shares':
-        return False
-    multiple = unit in ('x', 'times', '×')
-    percent = bool(unit and unit != 'shares' and not multiple)
-    if (multiple or match['factor'] or match['fold']) and kind not in ('ratio', 'multiple'):
-        return False
-    if unit == 'pp' or unit.startswith('percentage'):
-        if kind != 'pct' or field.get('scale') != 'percentage_points':
-            return False
-    if percent and kind not in ('pct', 'ratio'):
-        return False
-    # Exact rational arithmetic on decimal spellings, including float inputs.
-    # In a multi-group cardinal the last scale belongs only to the last group.
-    words = match['words']
-    if words and mag and any(w in _MAG for w in re.split('[ -]', words.lower())):
-        words += ' ' + mag
-        mag = ''
-    target = Fraction(str(field['value'])) / _MAG.get(mag, 1)
-    down, up = directions
-    if (down and up) or (down and target > 0) or (up and target < 0):
-        return False
-    if match['factor']:
-        return (not percent and not mag and not match['prefix'] and not match['account']
-                and target == _FACTORS[match['factor'].lower()])
-    if (kind == 'pct' and field['scale'] == 'fraction') or (kind == 'ratio' and percent):
-        target *= 100
-    if unit == 'bps' or unit.startswith('basis'):
-        target *= 100
-    digits = str(_cardinal(words)) if words else match['value'].replace(',', '')
-    if len(digits) > 1000:  # Reject pathological inputs before integer conversion.
-        return False
-    if not digits.isascii():
-        digits = ''.join('.' if c == '.' else str(unicodedata.decimal(c)) for c in digits)
-    value = Fraction(digits)
-    if match['fold']:
-        return not (percent or mag or match['prefix'] or match['account']) and value == target
-    sign = match['prefix'].strip('$')
-    if match['account'] and sign == '+':
-        return False
-    if match['account'] or (sign and sign != '+') or (not sign and down and target < 0):
-        value = -value
-    if value == target:
-        return True
-    significant = digits.replace('.', '').lstrip('0') if '.' in digits else digits.strip('0')
-    if len(significant) < 2:
-        return False
-    places = len(digits.partition('.')[2])
-    return abs(value - target) * 2 * 10**places <= 1
-
-
-def _mask_lists(text, original):
+def _mask_lists(text):
     if '\n' not in text:
         return _LIST.sub(_mask, text)
     lines = text.split('\n')
     previous = ''
     levels = {}
-    for i, raw in enumerate(original.split('\n')):
-        # Inspect markup before emphasis removal; mask at the normalized offsets.
-        marker = _LIST.match(lines[i])
+    for i, raw in enumerate(lines):
+        marker = _LIST.match(raw)
         if marker:
             indent = len(marker[1].expandtabs())
             number = marker[2]
@@ -390,74 +269,184 @@ def _mask_lists(text, original):
     return '\n'.join(lines)
 
 
-def _claims(text, tickers, fields, original=None):
-    clean = _mask_lists(text, text if original is None else original)
-    clean = _PATH.sub(lambda m: _mask(m) if m[0] in fields else m[0], clean)
-    symbols = [re.escape(t) for t in tickers if re.search(r'\d', t)]
+def _periods(paths, fields):
+    periods = set()
+    for path in paths:
+        field = fields[path]
+        for part in (*path.split('.'), field.get('as_of'), field.get('period'), field.get('period_end')):
+            date = str(part).partition('T')[0]
+            if _PERIOD.fullmatch(date):
+                periods.add(date)
+                periods.add(date[:4])
+    return periods
+
+
+def _date(match):
+    if match['month']:
+        month = _MONTHS.index(match['month'].title()) + 1
+        return f"{match['year']}-{month:02d}-{match['day'].zfill(2)}"
+    return match[0]
+
+
+def _claims(prose, tickers, periods, denominators):
+    # Keep the original offsets for diagnostics, including Markdown emphasis.
+    clean = _EMPHASIS.sub(lambda m: ' ' * len(m[1]) + m[2] + ' ' * len(m[1]), _mask_lists(prose))
+    symbols = sorted(re.escape(t) for t in tickers if re.search(r'\d', t))
     if symbols:
         clean = re.sub(r'(?<!\w)(?:' + '|'.join(symbols) + r')(?!\w)', _mask, clean, flags=re.I)
     clean = _LABEL.sub(_mask, clean)
     clean = _YEAR_JOIN.sub(lambda m: m[0][:-1] + ' ', clean)
-    return [m for m in _NUMBER.finditer(clean) if m[0].lower() != 'one']
+    for match in _NUMBER.finditer(clean):
+        start, end = match.span()
+        if end in denominators and match[0] == '100':
+            continue
+        if _date(match) in periods and (match['date'] or len(match[0]) == 4):
+            if not (re.match(r'\w', clean[start-1:start]) or re.match(r'\w', clean[end:end+1])
+                    or _adjacent(clean[max(0, start-64):start], clean[end:end+64], 'date')):
+                continue
+        yield start, end
+    # Decimal digits are covered by _NUMBER. Also catch ½, ² and other scripts.
+    for i, char in enumerate(clean):
+        if char.isnumeric() and not char.isdecimal():
+            yield i, i+1
 
 
-def _plain_text(text):
-    # Remove paired emphasis without separating signs/currencies from values.
-    # Leave citation paths unchanged and retain offsets for violation spans.
-    masked = _CITE.sub(_mask, text)
-    omitted = set()
-    for match in _EMPHASIS.finditer(masked):
-        omitted.update(range(match.start(), match.start(2)))
-        omitted.update(range(match.end(2), match.end()))
-    if not omitted:
-        return text, range(len(text))
-    offsets = [i for i in range(len(text)) if i not in omitted]
-    return ''.join(text[i] for i in offsets), offsets
+# ISO currency codes, plus common market aliases. Don't interpret arbitrary
+# three-letter prose (e.g. "was") as a currency.
+_CODES = frozenset('''
+BTC ETH XBT USDT USDC GBX RUR ZWL SLL CUC
+AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD
+CAD CDF CHE CHF CHW CLF CLP CNH CNY COP COU CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP
+GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF
+KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN
+NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RMB RON RSD RUB RWF SAR SBD SCR SDG SEK SGD
+SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS
+VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG
+'''.split())
+_CURRENCY = (r'dollars?|euros?|pounds?|sterling|yen|yuan|renminbi|francs?|rupees?|pesos?|reais|'
+             r'real(?!\s+estate)|rubles?|won|kroner|krona|rand|baht|dirhams?|cents?|rs')
+_QUALIFIER = re.compile(rf'(?:{_UNIT}|{_CURRENCY}|minus|plus)\b(?![-&])', re.I)
+_PREFIX = re.compile(rf'(?:\b(?:{_UNIT}|{_CURRENCY}|minus|plus)|&(?:minus|plus);)\Z', re.I)
+_WRAP = re.compile(r'[\s*`_()\[\]"“”‘’]+')
 
 
-def validate(text, fields, *, tickers=()):
-    """Count numeric claims; return only written values and paths for retry."""
-    original = text
+def _code(word):
+    return word.upper() in _CODES and (word.isupper() or word.lower() not in ('all', 'top', 'try', 'mad'))
+
+
+def _adjacent(before, after, kind):
+    # Only examine the gap to the next reference, never rescan a run of them.
+    left = before.rstrip('*_`')
+    right = after.lstrip('*_`')
+    if left[-1:].isalpha() or right[:1].isalpha():
+        return True
+    if kind == 'money' and left.rstrip().endswith('(') and right.lstrip().startswith(')'):
+        return True
+    left = _WRAP.sub(' ', left).rstrip(' :.').rstrip()
+    right = _WRAP.sub(' ', right).lstrip()
+    right = re.sub(r'^,?\s*in\s+', '', right, flags=re.I)
+    # An en/em dash after a word, amount or reference is punctuation.
+    if left.endswith(('–', '—')) and not re.search(r'[\w}%×)]([–—])$', before.rstrip('*_` ')):
+        return True
+    for char in (left[-1:], right[:1]):
+        if char and (char in '+-−－＋﹣‐‒―±%×' or unicodedata.category(char) == 'Sc'):
+            return True
+    if _PREFIX.search(left) or _QUALIFIER.match(right):
+        return True
+    if re.match(r'(?:(?:\w+\s+)(?:' + _CURRENCY + r')\b|[A-Z]{1,3}\$)', right, re.I):
+        return True
+    previous = re.search(r'\b[A-Za-z]{3,4}$', left)
+    following = re.match(r'[A-Za-z]{3,4}\b', right)
+    if previous and _code(previous[0]) and kind not in ('pct', 'ratio', 'multiple'):
+        return True
+    return bool(following and _code(following[0]))
+
+
+# Frozen by A-9. Metric names and other surrounding claims are not validated.
+_DOWN = set('''burn burned burning burns contracted contracting contraction decline declined declines
+declining decrease decreased decreases decreasing deficit deficits dip dipped dips down drop dropped
+dropping drops fall fallen falling falls fell lose loses losing loss losses lost lower negative outflow
+outflows plunge plunged plunges plunging reduced reduction sank shortfall shortfalls shrank shrink
+shrinking shrinks shrunk sink sinking sinks slid slide slides sliding slip slipped slipping slips slump
+slumped slumps sunk tumble tumbled tumbles tumbling weakened'''.split())
+_UP = set('''advanced climb climbed climbing climbs expanded expanding expansion gain gained gaining gains
+grew grow growing grown grows higher increase increased increases increasing jump jumped jumping jumps
+rise risen rises rising rose soar soared soaring soars surge surged surges surging up'''.split())
+_BREAK = re.compile(r'[,;:.!?\r\n]|(?<!\w)\d|(?<![\w-])(?:and|but|or)(?![\w-])', re.I)
+_WORD = re.compile(r'[^\W_]+(?:-[^\W_]+)*')
+
+
+def _contradiction(before, after, value, has_next):
+    left = _BREAK.split(before)[-1]
+    right = _BREAK.split(after, 1)[0]
+    previous = _WORD.findall(left.lower())
+    following = _WORD.findall(right.lower())
+    # Split comparisons at the connective. Otherwise the next placeholder
+    # owns its introductory window; don't count the same cue on both sides.
+    if left.startswith('}'):
+        previous = previous[_comparison_split(left, previous):]
+    limit = _comparison_split(right, following) if has_next and right == after else len(following)
+    cues = set()
+    for words, stop in ((previous[-3:], 3), (following, min(3, limit))):
+        for i, word in enumerate(words[:stop]):
+            parts = word.split('-')
+            if parts[-2:-1] == ['non']:
+                continue
+            cue = parts[-1]
+            if cue == 'sellers' and i and words[i-1] == 'net':
+                cue = 'outflow'
+            j = i + 1
+            if j < len(words) and words[j].endswith('ly'):
+                j += 1
+            if j == len(words) or words[j] not in ('to', 'from'):
+                cues.add(cue)
+    down, up = bool(cues & _DOWN), bool(cues & _UP)
+    return (down and up) or (down and value > 0) or (up and value < 0)
+
+
+def _comparison_split(gap, words):
+    # A parenthetical comparison introduces a separate figure. A noun
+    # preceding the opening bracket still describes the preceding figure.
+    if '(' in gap and ')' not in gap.rpartition('(')[2]:
+        return len(_WORD.findall(gap.rpartition('(')[0]))
+    for i, word in enumerate(words):
+        if word in ('versus', 'vs', 'followed', 'after', 'before'):
+            return i + 1
+    return max(0, len(words) - 3)
+
+
+def check(text, fields, *, tickers=()):
+    """Check model prose against only the fields supplied in this request."""
+    markers = list(_MARKER.finditer(text))
     normalized = text.translate(_TYPOGRAPHY)
-    text, offsets = _plain_text(normalized)
-    periods = _periods(text, fields)
-    years = {period[:4] for period in periods}
-    prose = _CITE.sub(_mask, text)
-    claims = _claims(prose, tickers, fields, normalized)
-    # Unknown attached paths already fail their claim. Reject standalone and
-    # malformed markers too, without copying bracket prose into retry data.
-    bad_markers = {m.start() for m in _CITE.finditer(text) if m[1] not in fields}
-    bad_markers.update(m.start() for m in re.finditer(r'\[f:', prose))
-    violations = []
-    denominator = None
-    numbers = 0
-    for i, claim in enumerate(claims):
-        if claim.end() == denominator and claim[0] == '100':
-            continue
-        numbers += 1
-        # Resolve a cited period before considering a following dash as a range.
-        year = (claim['value'] in years and claim[0] in (claim['value'], f"({claim['value']})")
-                and _BARE_YEAR.match(text, claim.start()) and not _currency(claim))
-        dated = claim['date'] and len(_date(claim)) == 10 and _date(claim) in periods
-        if (year or dated) and not _IMMEDIATE.match(text, claim.end()):
-            continue
-        endpoint = claim
-        if i + 1 < len(claims) and text[claim.end():claims[i+1].start()].strip(' \t') == '–':
-            endpoint = claims[i+1]
-        marker = _IMMEDIATE.match(text, endpoint.end())
-        path = marker['path'] if marker else None
-        if marker:
-            bad_markers.discard(marker.start('path') - 3)
-            if path not in fields and not re.fullmatch(r'[\w-]+(?:\.[\w-]+)*', path):
-                path = None
-            score = _DENOMINATOR.match(text, marker.end())
+    errors = []
+    paths = set()
+    denominators = set()
+    count = 0
+    for i, marker in enumerate(markers):
+        path = marker[1]
+        count += path is not None
+        reason = _reference_error(path, fields)
+        if not reason:
+            paths.add(path)
+            score = _DENOMINATOR.match(normalized, marker.end())
             if score:
-                denominator = score.end()
-        if (not marker or _misplaced_unit(text, marker.end())
-                or not _matches(claim, fields.get(path), endpoint,
-                                _directions(prose, claims, i), marker['currency'])):
-            written = original[offsets[claim.start()]:offsets[claim.end()-1]+1]
-            violations.append(dict(written=written, path=path))
-    traced = numbers - len(violations)
-    violations.extend(dict(written='', path=None) for _ in bad_markers)
-    return dict(numbers=numbers, traced=traced, untraceable=violations)
+                denominators.add(score.end())
+            field = fields[path]
+            start = markers[i-1].end() if i else 0
+            has_next = i+1 < len(markers)
+            end = markers[i+1].start() if has_next else len(text)
+            # Include the previous closing brace to distinguish ranges from signs.
+            before = normalized[max(0, start-1):marker.start()]
+            after = normalized[marker.end():end]
+            if _adjacent(before, after, field['kind']):
+                reason = 'adjacent sign or unit'
+            elif field['kind'] != 'date' and _contradiction(before, after, field['value'], has_next):
+                reason = 'direction'
+        if reason:
+            errors.append((marker.start(), dict(reason=reason, written=marker[0], path=path)))
+
+    prose = _MARKER.sub(_mask, normalized)
+    for start, end in _claims(prose, tickers, _periods(paths, fields), denominators):
+        errors.append((start, dict(reason='typed figure', written=text[start:end], path=None)))
+    return dict(placeholders=count, rejected=[entry for _, entry in sorted(errors, key=lambda pair: pair[0])])
