@@ -12,8 +12,8 @@ is run by Claude Code outside the sandbox at each phase review.
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
-| A1 Citation fields | APPROVED by the owner |
-| A2 Placeholder checker and renderer | Final amendment A-12 implemented; awaiting owner review and checks 1b and 5 |
+| A1 Citation fields and labels | APPROVED — reviewer cleared the label fixes in `9516ac9`; owner checks 1b and 5 passed at `595b393` (5: 26/26, ledger unchanged) |
+| A2 Placeholder checker and renderer | APPROVED — reviewer clear at `2b32a6e` after A-12; owner checks 1b and 5 passed |
 
 ## F1 — 2026-12-21
 
