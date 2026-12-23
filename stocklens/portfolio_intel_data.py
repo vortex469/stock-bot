@@ -93,6 +93,7 @@ class DefaultFetch:
 
     def __init__(self):
         self._quotes: dict = {}
+        self.fallbacks: dict = {}               # symbol -> why Schwab did not serve it
 
     def prefetch_quotes(self, syms):
         """All quotes of one snapshot at once (Schwab serves them in one request)."""
@@ -106,6 +107,8 @@ class DefaultFetch:
         q = self._quotes.pop(sym, None) or data.market_quote(sym)
         if isinstance(q, Exception):
             raise q
+        if (q or {}).get("fallback"):
+            self.fallbacks[sym] = q["fallback"]["reason"]
         if not q or q.get("error") or q.get("last_price") is None:
             return None
         return {"symbol": sym, "last_price": float(q["last_price"]),
@@ -239,6 +242,7 @@ def build_snapshot(db=None, as_of=None, fetch=None, sections=None, lookback="3y"
             price, src, ptime, err = _price(fetch, sym, as_of, live_default, histories)
             if err:
                 errors.append(err)
+        not_schwab = getattr(fetch, "fallbacks", {}).get(sym)
         pkg = packages.get(sym)
         qt = (pkg or {}).get("quote_type")
         holdings.append({
@@ -246,7 +250,8 @@ def build_snapshot(db=None, as_of=None, fetch=None, sections=None, lookback="3y"
             "avg_cost": r["avg_cost"], "first_date": r["first_date"], "price": price,
             "price_source": src, "price_time_utc": ptime,
             "market_value": r["shares"] * price if price is not None else None,
-            "quote_type": qt if qt in ("equity", "etf") else "unknown", "package": pkg})
+            "quote_type": qt if qt in ("equity", "etf") else "unknown", "package": pkg,
+            **({"price_fallback": not_schwab} if not_schwab else {})})
 
     raw_cfg, _ = load_thresholds()
     return {"as_of": as_of, "holdings": holdings,

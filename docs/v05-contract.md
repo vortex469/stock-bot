@@ -67,6 +67,8 @@ is amended **before** implementation lands.
   (`source`, `generated_at_utc`, `as_of`, per-period dates on every series).
 - **R5** Prevent look-ahead bias in historical analysis (§3.6).
 - **R6** No automatic trade execution. No order-placing code, no broker API.
+  *(Narrowed by `docs/v087-contract.md` §0.3, 2026-12-23: no broker account,
+  order or trading API; read-only Schwab market data is allowed.)*
 - **R7** Preserve all existing functionality (450 offline tests green at base).
 - **R8** Maintain security protections (session auth on every new route,
   strict symbol validation, CSP intact) and provider rate limits (documented

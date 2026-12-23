@@ -20,6 +20,7 @@ from .schwab import SchwabError
 # U7: 25 symbols in one request, the check's own three included
 SYMBOLS = ("AAPL", "SPY", "BRK.B", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "JPM", "V", "UNH", "XOM",
            "JNJ", "WMT", "PG", "MA", "HD", "CVX", "KO", "PEP", "COST", "MRK", "VTI", "SCHD")
+NEVER_CHECKED = ("U4", "U6")            # this check cannot settle them
 OK, WRONG, SKIP = "confirmed", "WRONG", "cannot be checked here"
 
 
@@ -105,7 +106,7 @@ def _yahoo_daily(symbol: str) -> dict:
 
 def _check() -> int:
     token = schwab.renew(used=schwab.ready()["access_token"])       # reads the scope; stops if it is wider
-    minutes = (token["access_expires_at"] - schwab._now()) / 60
+    minutes = token["expires_in"] / 60 if token.get("expires_in") else None
     replies, failed = {}, {}
 
     def ask(label, endpoint, params):
@@ -131,24 +132,31 @@ def _check() -> int:
     listed = [e.get("expirationDate") for e in replies.get("expirations", {}).get("expirationList") or []
               if isinstance(e, dict) and isinstance(e.get("expirationDate"), str)]
     later = sorted(d for d in listed if d > now.date().isoformat())
-    if later:
-        ask("chain", "chains", schwab_data.chain_params("AAPL", later[min(2, len(later) - 1)]))
-    results = _judge(replies, failed, minutes, now)
+    wanted = later[min(2, len(later) - 1)][:10] if later else None
+    if wanted:
+        ask("chain", "chains", schwab_data.chain_params("AAPL", wanted))
+    results = _judge(replies, failed, minutes, now, wanted)
     for item, (verdict, why) in results.items():
         print(f"{item:<4}{verdict}" + (f" - {why}" if why else ""))
     wrong = [i for i, (v, _why) in results.items() if v == WRONG]
-    print("\nNo item is wrong." if not wrong else
-          f"\n{len(wrong)} item(s) WRONG: {', '.join(wrong)}. The contract needs an amendment before the tag.")
-    return 1 if wrong else 0
+    unchecked = [i for i, (v, _why) in results.items() if v == SKIP]
+    todo = [i for i in unchecked if i not in NEVER_CHECKED]
+    print(f"\n{len(results) - len(wrong) - len(unchecked)} confirmed, {len(wrong)} wrong, "
+          f"{len(unchecked)} not checked ({', '.join(unchecked)}).")
+    if wrong:
+        print(f"WRONG: {', '.join(wrong)}. The contract needs an amendment before the tag.")
+    if todo:
+        print(f"NOT COMPLETE: run the check again for {', '.join(todo)}.")
+    return 1 if wrong or todo else 0
 
 
 # Failures that say the address or the request itself is not what we assumed.
 _REFUSED = {"refused", "unknown_symbol", "bad_reply"}
 
 
-def _judge(replies: dict, failed: dict, minutes: float, now: datetime) -> dict:
+def _judge(replies: dict, failed: dict, minutes: float | None, now: datetime, wanted: str | None) -> dict:
     """One verdict per unverified item of the contract."""
-    from .monitor import NY, in_regular_session
+    from .monitor import NY, in_regular_session, session_open
 
     out: dict = {}
 
@@ -172,7 +180,8 @@ def _judge(replies: dict, failed: dict, minutes: float, now: datetime) -> dict:
 
     item("U1", ("quotes", "5m", "expirations", "chain"), lambda: (True, "all five addresses answered"))
     out["U2"] = (OK, "the login matched our state")
-    out["U3"] = (OK if 20 <= minutes <= 35 else WRONG, f"{minutes:.0f} minutes")
+    out["U3"] = ((SKIP, "the reply does not say how long the token lasts") if minutes is None else
+                 (OK if 20 <= minutes <= 35 else WRONG, f"{minutes:.0f} minutes"))
     out["U4"] = (SKIP, "only time shows this")
     out["U5"] = (OK, "no wider scope in the reply")
     out["U6"] = (SKIP, "not tested by hitting the limit")
@@ -197,7 +206,8 @@ def _judge(replies: dict, failed: dict, minutes: float, now: datetime) -> dict:
     item("U8", ("daily",), adjusted)
 
     if failed.get("hourly") == "refused":
-        out["U9"] = (OK, "a request for hourly bars is refused")
+        out["U9"] = ((OK, "a request for hourly bars is refused") if "30m" in replies else
+                     (SKIP, "every request for bars is refused"))
     else:
         def hourly():
             t = _times(replies["hourly"])
@@ -210,16 +220,25 @@ def _judge(replies: dict, failed: dict, minutes: float, now: datetime) -> dict:
         f"quote realtime: {spy.get('realtime')}, chain isDelayed: {chain.get('isDelayed')}"))
 
     def fields():
-        q = schwab_data._parse_quote("SPY", "SPY", spy)
-        if q["previous_close"] is None:
+        try:
+            q = schwab_data._parse_quote("SPY", "SPY", spy)
+        except SchwabError:
+            return False, "the regular price or its time is missing"
+        got = q["previous_close"]
+        if got is None:
             return False, "no closePrice"
-        traded = datetime.fromisoformat(q["quote_time_utc"]).astimezone(NY).date()
-        if "daily" not in replies:
-            return None, "the names exist; without daily bars the previous close cannot be compared"
-        days = {t.date(): c["close"] for t, c in zip(_times(replies["daily"]), replies["daily"]["candles"])}
-        before = max(d for d in days if d < traded)
-        return (abs(q["previous_close"] / days[before] - 1) < 0.002,
-                f"SPY previous close {q['previous_close']:.2f}; close of {before}: {days[before]:.2f}")
+        traded = datetime.fromisoformat(q["quote_time_utc"]).astimezone(NY)
+        days = {t.date(): c["close"] for t, c in zip(_times(replies.get("daily", {})),
+                                                     replies.get("daily", {}).get("candles", []))}
+        earlier = [d for d in days if d < traded.date()]
+        if session_open(now) or traded.date() not in days or not earlier:
+            return None, "the names exist; run again after 16:00 New York time to test the previous close"
+        last, before = days[traded.date()], days[max(earlier)]
+        gap = abs(last - before)
+        if gap < 0.5:
+            return None, "the names exist; SPY's last two closes are too close to tell apart, run again another day"
+        return abs(got - before) < gap / 5, (f"SPY previous close {got:.2f}; last close {last:.2f}, "
+                                             f"the one before {before:.2f}")
     item("U12", ("quotes",), fields)
 
     def hours():
@@ -255,9 +274,16 @@ def _judge(replies: dict, failed: dict, minutes: float, now: datetime) -> dict:
         return sessions >= 5 and month, f"1m: {sessions} sessions; first bars: " + ", ".join(
             f"{tf} {d}" for tf, d in first.items())
     item("U16", ("1m", "5m", "15m", "30m"), reach)
-    item("U17", ("expirations",), lambda: (
-        any(isinstance(e, dict) and e.get("expirationDate") for e in replies["expirations"]["expirationList"]), ""))
-    item("U18", ("chain",), lambda: (
-        len({k.split(":")[0] for k in chain.get("callExpDateMap") or {}}) == 1
-        and schwab_data._positive(chain.get("underlyingPrice")) is not None, ""))
+
+    def dates():
+        entries = replies["expirations"]["expirationList"]
+        good = schwab_data._parse_expirations(replies["expirations"])
+        return len(good) == len({str(e.get("expirationDate")) for e in entries}), f"{len(good)} readable dates"
+    item("U17", ("expirations",), dates)
+
+    def one_date():
+        got = {k.split(":")[0] for side in ("callExpDateMap", "putExpDateMap") for k in chain.get(side) or {}}
+        spot = schwab_data._positive(chain.get("underlyingPrice"))
+        return got == {wanted} and spot is not None, f"asked {wanted}, got {', '.join(sorted(got)) or 'nothing'}"
+    item("U18", ("chain",), one_date)
     return out

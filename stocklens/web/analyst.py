@@ -170,6 +170,7 @@ def build_context(symbol: str | None = None) -> dict:
                 "fetched_at_utc": quote.get("fetched_at_utc"),
                 "quote_time_utc": quote.get("quote_time_utc"),
                 "delay": quote.get("delay"),
+                **({"fallback": quote["fallback"]} if quote.get("fallback") else {}),
                 "last_price": quote.get("last_price"),
                 "previous_close": quote.get("previous_close"),
                 "day_high": quote.get("day_high"),

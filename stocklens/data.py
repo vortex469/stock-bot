@@ -12,6 +12,7 @@ Rules:
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -208,11 +209,12 @@ def fetch_chart_history(symbol: str, timeframe: str = "1d", period: str | None =
         if reason and reason != "not_configured":
             hist["fallback"] = schwab_data.fallback_note(reason)
     intraday = tf in INTRADAY
-    crypto = symbol.upper().endswith(("-USD", "-EUR", "-USDT", "-BTC"))     # trades around the clock
+    # currency pairs, crypto and futures trade (almost) around the clock
+    around_the_clock = bool(re.search(r"(-[A-Z]{3,4}|=[A-Z])\Z", symbol.upper()))
     hist.setdefault("meta", {}).update({
         "source": hist["source"], "source_label": SOURCE_NAMES.get(hist["source"], hist["source"]),
         "adjustment": "splits" if intraday else "splits and dividends",
-        "session": "regular" if intraday and not crypto else None})
+        "session": "regular" if intraday and not around_the_clock else None})
     return hist
 
 

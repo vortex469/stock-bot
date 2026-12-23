@@ -1348,6 +1348,8 @@ def standard_payoffs(symbol: str, fetch=None, expiry: str | None = None) -> list
     entries = _payoffs_from_chain(chain)
     for e in entries:                       # the payoff names the chain it was built from
         e.update(source=source, data_class=data_class, chain_as_of_utc=chain.get("fetched_at_utc"))
+        if chain.get("fallback"):
+            e["fallback"] = chain["fallback"]
     return entries
 
 

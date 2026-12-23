@@ -85,7 +85,7 @@ def test_h6_without_schwab_every_surface_equals_v086(app_client, monkeypatch, tm
 # -- H5: every value carries the source it really came from ----------------------- #
 @pytest.mark.parametrize("case, source, reason", [
     ("up", "schwab", None), ("down", "yahoo", "server_error"), ("expired", "yahoo", "expired")])
-def test_h5_each_price_matches_its_source(app_client, fake, monkeypatch, tmp_path, case, source, reason):
+def test_h5_each_price_matches_its_source(app_client, fake, monkeypatch, tmp_path, capsys, case, source, reason):
     V.patch(monkeypatch.setattr)
     monkeypatch.setattr(monitor, "datetime", datetime)              # Schwab's times are real ones here
     schwab_price, yahoo_price = F.PRICES["AAPL"], V.PRICE["AAPL"]
@@ -140,7 +140,23 @@ def test_h5_each_price_matches_its_source(app_client, fake, monkeypatch, tmp_pat
     assert (st["cache"]["AAPL"]["price"], st["cache"]["AAPL"]["source"]) == (price, source)
     intel = app_client.get("/api/portfolio/intelligence?sections=performance,risk&lookback=1y").json()
     want = "ledger × schwab:quote + yahoo:quote" if source == "schwab" else "ledger × yahoo:quote"
-    assert intel["risk"]["sources"]["weights"] == want
+    assert intel["risk"]["sources"]["weights"].startswith(want)
+    assert ("not from Schwab" in intel["risk"]["sources"]["weights"])            # SCHD, or everything
+    assert note(po) and note(ctx) and note(st["cache"]["AAPL"])
+    dv = app_client.get("/api/dividends").json()["price_sources"]
+    assert dv["AAPL"]["source"] == source and dv["SCHD"]["source"] == "yahoo" and note(dv["AAPL"])
+    table_row = next(line for line in text.splitlines() if line.startswith("| AAPL"))
+    assert f"| {source}, " in table_row
+    from stocklens import cli
+    capsys.readouterr()
+    assert cli.main(["portfolio", "positions", "--prices", "AAPL,SCHD"]) == 0
+    assert json.loads(capsys.readouterr().out)["price_sources"]["AAPL"].startswith(source + ", ")
+    assert cli.main(["quote", "AAPL"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert (got["schwab"] or {}).get("last_price") == (price if source == "schwab" else None)
+    assert cli.main(["options", "payoff", "AAPL", "--strategy", "long_call"]) == 0
+    out = capsys.readouterr().out
+    assert f"chain: {source} (" in out and ("not from Schwab" in out) == (source != "schwab")
     assert intel["risk"]["sources"]["returns"].startswith("yahoo:history")
     assert "text from Schwab" not in json.dumps([row, q, pf, op, ch, ctx, intel])
 
@@ -216,7 +232,8 @@ HALF_DAY = datetime(2026, 12, 24, 19, 0, tzinfo=timezone.utc)               # 14
 @pytest.mark.parametrize("now, age, delay, want", [
     (OPEN, 60, "realtime", "realtime"), (OPEN, 121, "realtime", "delayed"), (OPEN, 60, "delayed", "delayed"),
     (OPEN, 60, "unknown", "delayed"), (OPEN, 5 * 86400, "realtime", "stale"),
-    (CLOSED, 7200, "realtime", "delayed"), (HALF_DAY, 3600, "realtime", "delayed")])
+    (CLOSED, 7200, "realtime", "delayed"), (HALF_DAY, 3600, "realtime", "delayed"),
+    (HALF_DAY, 60, "realtime", "delayed"), (HALF_DAY, 5 * 86400, "realtime", "delayed")])
 def test_staleness_of_a_schwab_quote(now, age, delay, want):
     q = {"source": "schwab", "delay": delay, "fetched_at_utc": now.isoformat(),
          "quote_time_utc": (now - timedelta(seconds=age)).isoformat()}
@@ -411,6 +428,78 @@ def test_an_unusable_chain_is_a_failure(fake, reply, code):
     with pytest.raises(schwab.SchwabError) as e:
         schwab_data.chain("AAPL", fake.expiries[0])
     assert e.value.code == code
+
+
+def test_early_closes_end_the_session():
+    assert monitor.session_open(HALF_DAY - timedelta(hours=1, minutes=1)) and not monitor.session_open(HALF_DAY)
+    assert monitor.is_market_open(HALF_DAY)                        # the v0.2 rule is unchanged
+
+
+def test_a_new_login_does_not_see_old_bars_or_chains(fake):
+    for _ in range(2):
+        schwab_data.bars("AAPL", "5m", "1d")
+        schwab_data.chain("AAPL", fake.expiries[0])
+    F.write_token(login_id="login2")
+    schwab_data.bars("AAPL", "5m", "1d")
+    schwab_data.chain("AAPL", fake.expiries[0])
+    assert fake.count("pricehistory") == fake.count("chains") == 2
+
+
+def test_cached_quotes_do_not_wait_for_a_slow_request(fake):
+    schwab_data.quotes(["AAPL"])
+    started = threading.Event()
+    fake.script["quotes"] = lambda p, d: started.set() or time.sleep(1.0) or F.quote_reply(["SPY"])
+    t = threading.Thread(target=schwab_data.quotes, args=(["SPY"],))
+    t.start()
+    started.wait(5)
+    t0 = time.monotonic()
+    assert "AAPL" in schwab_data.quotes(["AAPL"])[0] and time.monotonic() - t0 < 0.5
+    t.join()
+
+
+def test_an_outage_is_paid_for_once(fake):
+    def slow(params, data):
+        time.sleep(0.4)
+        raise TimeoutError
+    fake.script["quotes"] = slow
+    names = [a + b for a in "ABCDEFGH" for b in "KLMNOPQRST"]
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(schwab_data.quotes(names)[1])) for _ in range(5)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert fake.count("quotes") == 1 and all(set(r.values()) == {"timeout"} and len(r) == 80 for r in out)
+
+
+@pytest.mark.parametrize("name", ["quotes", "pricehistory", "expirationchain", "chains"])
+@pytest.mark.parametrize("junk", [[], 1, "x", {"a": []}, [[]], None])
+def test_replies_of_any_shape_never_crash(fake, name, junk):
+    base = {"quotes": lambda j: {"AAPL": {"symbol": "AAPL", "quote": j, "regular": j, "reference": j}},
+            "pricehistory": lambda j: {"symbol": "AAPL", "candles": [{"datetime": j, "close": j}]},
+            "expirationchain": lambda j: {"expirationList": [{"expirationDate": j}]},
+            "chains": lambda j: {"symbol": "AAPL", "underlyingPrice": 1, "callExpDateMap": {fake.expiries[0]: {"1": j}},
+                                 "putExpDateMap": j}}[name]
+    fake.script[name] = lambda p, d: base(junk)
+    if name == "quotes":
+        assert schwab_data.quotes(["AAPL"])[0] == {}
+        return
+    with pytest.raises(schwab.SchwabError):
+        {"pricehistory": lambda: schwab_data.bars("AAPL", "5m", "1d"), "expirationchain": lambda: schwab_data.expirations("AAPL"),
+         "chains": lambda: schwab_data.chain("AAPL", fake.expiries[0])}[name]()
+
+
+def test_a_missing_volume_is_missing(fake, monkeypatch):
+    rows = F.candles([date(2026, 12, 21)], start=(9, 30), end=(11, 0))
+    del rows[1]["volume"]
+    _bars_of(monkeypatch, fake, rows)
+    v = schwab_data.bars("AAPL", "30m", "1d")["df"]["volume"]
+    assert v.isna().tolist() == [False, True, False]
+
+
+@pytest.mark.parametrize("symbol, session", [("AAPL", "regular"), ("BRK-B", "regular"), ("BAC-PL", "regular"),
+                                             ("RY.TO", "regular"), ("BTC-USD", None), ("ES=F", None), ("EURUSD=X", None)])
+def test_regular_hours_are_only_claimed_where_they_exist(monkeypatch, symbol, session):
+    V.patch(monkeypatch.setattr)
+    assert data.fetch_chart_history(symbol, "5m", "1d")["meta"]["session"] == session
 
 
 # -- cache ------------------------------------------------------------------------------------------------ #

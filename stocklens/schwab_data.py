@@ -36,6 +36,8 @@ _cache: OrderedDict = OrderedDict()
 _flights: dict = {}
 _cache_lock = threading.Lock()
 _quote_lock = threading.Lock()
+_outage: dict = {"at": float("-inf"), "code": None}         # last failed quote request of this process
+_SLOW = {"timeout", "connection", "server_error", "paused", "rate_limited", "unauthorized", "busy", "state_error"}
 
 
 # --------------------------------------------------------------------------- #
@@ -102,6 +104,7 @@ def _market_open() -> bool:
 
 
 def clear_cache() -> None:
+    _outage.update(at=float("-inf"), code=None)
     with _cache_lock:
         _cache.clear()
 
@@ -129,6 +132,17 @@ def _store(key, value) -> None:
             _cache.popitem(last=False)
 
 
+def _guarded(work, *args):
+    """``work(*args)``; a reply of an unforeseen shape is a failure, not a crash."""
+    try:
+        return work(*args)
+    except SchwabError:
+        raise
+    except Exception:  # noqa: BLE001
+        pass
+    raise SchwabError("bad_reply")
+
+
 def _cached(key, load):
     """The cached value, or one shared call to ``load``. Failures are not kept."""
     with _cache_lock:
@@ -142,7 +156,7 @@ def _cached(key, load):
     if not mine:
         return copy.deepcopy(flight.result())
     try:
-        value = load()
+        value = _guarded(load)
         _store(key, value)
         flight.set_result(value)
         return copy.deepcopy(value)
@@ -198,25 +212,40 @@ def quotes(symbols) -> tuple[dict, dict]:
         login = _login()
     except SchwabError as exc:
         return found, {} if exc.code == "not_configured" else {s: exc.code for s in wanted}
-    with _quote_lock:                       # a second caller finds the first one's answer
+
+    def from_cache(names):
         missing = []
         with _cache_lock:
-            for s in wanted:
+            for s in names:
                 hit = _lookup(("quote", login, s))
                 if hit is None:
                     missing.append(s)
                 else:
                     found[s] = hit
+        return missing
+
+    missing = from_cache(wanted)            # cached quotes never wait for the network
+    if not missing:
+        return found, reasons
+    asked = time.monotonic()
+    with _quote_lock:                       # a second caller finds the first one's answer ...
+        missing = from_cache(missing)
+        if missing and _outage["at"] > asked:           # ... or its failure
+            return found, {s: _outage["code"] for s in missing}
         for i in range(0, len(missing), BATCH):
             batch = missing[i:i + BATCH]
             try:
                 reply = schwab.get("quotes", quote_params([wanted[s] for s in batch]))
             except SchwabError as exc:
+                if exc.code in _SLOW:       # Schwab is not answering: do not try the other batches
+                    _outage.update(at=time.monotonic(), code=exc.code)
+                    reasons.update({s: exc.code for s in missing[i:]})
+                    break
                 reasons.update({s: exc.code for s in batch})
                 continue
             for s in batch:
                 try:
-                    found[s] = _parse_quote(s, wanted[s], reply.get(wanted[s]))
+                    found[s] = _guarded(_parse_quote, s, wanted[s], reply.get(wanted[s]))
                     _store(("quote", login, s), found[s])
                 except SchwabError as exc:
                     reasons[s] = exc.code
@@ -249,7 +278,8 @@ def _parse_bars(sent: str, reply: dict, period: str):
         if not monitor.in_regular_session(at):
             continue
         ohl = [_positive(c.get(k)) for k in ("open", "high", "low")]
-        rows[at] = [float("nan") if v is None else v for v in ohl] + [close, _count(c.get("volume")) or 0]
+        rows[at] = [float("nan") if v is None else v for v in ohl] + [
+            close, float("nan") if (n := _count(c.get("volume"))) is None else n]
     if not rows:
         raise SchwabError("no_data")
     times = sorted(rows)
@@ -282,18 +312,22 @@ def bars(symbol: str, timeframe: str, period: str) -> dict:
 # --------------------------------------------------------------------------- #
 # options
 # --------------------------------------------------------------------------- #
+def _parse_expirations(reply: dict) -> list[str]:
+    entries = reply.get("expirationList")
+    if not isinstance(entries, list):
+        raise SchwabError("bad_reply")
+    dates = [e.get("expirationDate") for e in entries if isinstance(e, dict)]
+    out = sorted({d for d in dates if isinstance(d, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", d)})
+    if not out:
+        raise SchwabError("no_data")
+    return out
+
+
 def expirations(symbol: str) -> list[str]:
     sent = schwab_symbol(symbol)
 
     def load():
-        entries = schwab.get("expirationchain", {"symbol": sent}).get("expirationList")
-        if not isinstance(entries, list):
-            raise SchwabError("bad_reply")
-        dates = {e.get("expirationDate") for e in entries if isinstance(e, dict)}
-        out = sorted(d for d in dates if isinstance(d, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", d))
-        if not out:
-            raise SchwabError("no_data")
-        return out
+        return _parse_expirations(schwab.get("expirationchain", {"symbol": sent}))
 
     return _cached(("expirations", _login(), sent), load)
 

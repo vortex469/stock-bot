@@ -443,7 +443,7 @@ function paintSchwab() {
     line.textContent = 'Schwab: ' + t.line;
   }
   let box = $('#schwab-warning');
-  const key = t && t.warning ? schwabState.state + ' ' + todayISO() : null;
+  const key = t && t.warning ? schwabState.state + ' ' + new Date().toDateString() : null; // local day
   if (box) box.remove();
   if (!key || localStorage.getItem('stocklens.schwabWarningClosed') === key) return;
   box = el('div', { id: 'schwab-warning', role: 'status', class: (t.level === 'bad' ? 'error-banner' : 'warn-banner') + ' schwab-warning' },
@@ -3601,7 +3601,7 @@ function opRenderPayoffs(host, p, ctx) {
       return;
     }
     if (r.source) {
-      body.appendChild(sourceLabel({ source: r.source + ' (' + (r.data_class || 'delayed') + ')', fetched_at_utc: r.chain_as_of_utc }));
+      body.appendChild(sourceLabel({ source: r.source + ' (' + (r.data_class || 'delayed') + ')', fetched_at_utc: r.chain_as_of_utc, fallback: r.fallback }));
     }
     if (po.premium_missing) {
       body.appendChild(el('div', { class: 'warn-banner' },

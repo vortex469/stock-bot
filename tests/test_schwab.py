@@ -62,18 +62,25 @@ def test_h1_no_trading_address_or_schwab_library_in_the_code():
     hosts, senders = [], []
     for p in files:
         text = p.read_text()
-        assert not re.search(r"/trader/|accountNumbers|/orders\b|placeOrder|place_order|schwabdev|schwab[-_]py", text), p
+        assert not re.search(r"/trader/|/accounts\b|accountNumbers|userPreference|/orders\b|placeOrder|place_order|schwabdev|schwab[-_]py", text), p
         if "schwabapi" in text:
             hosts.append(p.name)
         if p.suffix == ".py":
             for node in ast.walk(ast.parse(text)):
                 if isinstance(node, (ast.Import, ast.ImportFrom)):
                     names = [getattr(node, "module", "") or "", *(a.name for a in node.names)]
-                    assert not {"schwabdev"} & set(names), p
+                    if isinstance(node, ast.Import) or node.level == 0:      # schwab-py is imported as "schwab"
+                        assert not {"schwabdev", "schwab"} & {n.split(".")[0] for n in names[:1] + names[1:] * isinstance(node, ast.Import)}, p
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "transport":
                     senders.append(p.name)
     assert hosts == ["schwab.py"]              # one file knows the address ...
     assert senders == ["schwab.py"]            # ... and one call sends
+
+
+def test_h1_no_schwab_library_is_installed():
+    import importlib.metadata
+    names = {(d.metadata["Name"] or "").lower().replace("_", "-") for d in importlib.metadata.distributions()}
+    assert not {n for n in names if "schwab" in n}
 
 
 def test_h1_symbols_travel_only_as_query_values(fake):
@@ -291,12 +298,67 @@ def test_early_rejection_is_expired_everywhere(fake):
     assert fake.calls == []                                     # not asked again
 
 
-@pytest.mark.parametrize("status", [429, 500, 503])
-def test_a_token_server_error_does_not_end_the_login(fake, status):
+@pytest.mark.parametrize("status, code", [(429, "rate_limited"), (500, "server_error"), (503, "server_error"),
+                                          (403, "refused")])
+def test_a_token_server_error_does_not_end_the_login(fake, status, code):
     F.write_token(access_left=0)
     fake.script["token"] = status
-    assert schwab_data.quotes(["AAPL"])[1] == {"AAPL": "server_error"}
+    assert schwab_data.quotes(["AAPL"])[1] == {"AAPL": code}
     assert schwab.status()["state"] == "unavailable"
+
+
+def test_a_token_429_honours_the_stated_time(fake):
+    F.write_token(access_left=0)
+    fake.script["token"] = (429, {"retry-after": "300"}, b"")
+    schwab_data.quotes(["AAPL"])
+    assert state()["paused_until"] == pytest.approx(time.time() + 300, abs=5)
+    schwab_data.quotes(["AAPL"])
+    assert fake.count("token") == 1
+
+
+def test_repeated_401_pauses(fake):
+    fake.script["quotes"] = 401
+    assert [schwab_data.quotes(["AAPL"])[1]["AAPL"] for _ in range(3)] == ["unauthorized", "paused", "paused"]
+    assert fake.count("quotes") == 2 and fake.count("token") == 1
+
+
+def test_a_full_disk_uses_the_fallback_and_sends_nothing(fake, monkeypatch):
+    F.write_token(access_left=0)
+    monkeypatch.setattr(schwab, "_swap_in", lambda name, data: (_ for _ in ()).throw(OSError(28, "full", "/secret/path")))
+    assert schwab_data.quotes(["AAPL"]) == ({}, {"AAPL": "state_error"})
+    for call in (lambda: schwab_data.bars("AAPL", "5m", "1d"), lambda: schwab_data.expirations("AAPL"), login):
+        with pytest.raises(schwab.SchwabError) as e:
+            call()
+        assert e.value.code == "state_error" and "/secret" not in str(e.value)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("during", ["login", "renewal"])
+def test_a_wide_scope_that_cannot_be_recorded_still_stops_the_token(fake, monkeypatch, during):
+    F.write_token(access_left=0)
+    fake.token["scope"] = "api trading"
+    real = schwab._update_state
+
+    def busy(change, reset=False):
+        if fake.count("token"):
+            raise schwab.SchwabError("busy")
+        return real(change, reset=reset)
+    monkeypatch.setattr(schwab, "_update_state", busy)
+    with pytest.raises(schwab.SchwabError) as e:
+        login() if during == "login" else schwab.renew()
+    assert e.value.code == "scope_blocked" and schwab.status()["state"] == "login_needed"
+
+
+def test_a_pause_from_a_wrong_clock_is_ignored(fake):
+    schwab._update_state(lambda s: s.update(paused_until=time.time() + 30 * 86400))
+    assert "AAPL" in schwab_data.quotes(["AAPL"])[0] and schwab.status()["paused_until_utc"] is None
+
+
+def test_every_request_respects_the_pause_itself(fake):
+    schwab._update_state(lambda s: s.update(paused_until=time.time() + 50))
+    with pytest.raises(schwab.SchwabError) as e:
+        schwab._take_slot()
+    assert e.value.code == "paused"
 
 
 def test_threads_renew_once(fake):
@@ -327,7 +389,7 @@ def test_two_processes_renew_once_and_share_the_limit(fake, tmp_path):
     out = [p.communicate(timeout=60) for p in ps]
     got = [json.loads(o) for o, _e in out if o] or pytest.fail(str(out))
     assert len(got) == 2, out
-    assert sum(g[0] for g in got) == 60 and sum(g[1] for g in got) == 1
+    assert sum(g[0] for g in got) == 59 and sum(g[1] for g in got) == 1        # the renewal counts too
 
 
 @pytest.mark.parametrize("change", ["login", "logout"])
@@ -397,6 +459,9 @@ def test_three_failures_in_a_row_pause_for_a_minute(fake):
     codes = [schwab_data.quotes(["AAPL"])[1]["AAPL"] for _ in range(4)]
     assert codes == ["timeout"] * 3 + ["paused"] and fake.count("quotes") == 3
     schwab._update_state(lambda s: s.update(paused_until=0))
+    assert schwab_data.quotes(["AAPL"])[1] == {"AAPL": "timeout"}
+    assert schwab_data.quotes(["AAPL"])[1] == {"AAPL": "paused"}        # still in a row: one more is enough
+    schwab._update_state(lambda s: s.update(paused_until=0))
     fake.script.clear()
     assert "AAPL" in schwab_data.quotes(["AAPL"])[0]
     assert schwab.status()["state"] == "connected"              # a success ends "unavailable"
@@ -419,7 +484,8 @@ def test_secrets_appear_nowhere_but_in_their_files(fake, caplog, capsys):
     caplog.set_level(logging.DEBUG)
     F.write_token(access_left=0)
     texts = []
-    for answer in (requests.ConnectionError(f"{F.SECRET} {F.ACCESS}"), 401, 400, None):
+    for answer in (requests.ConnectionError(f"{F.SECRET} {F.ACCESS}"), (200, {}, f"<{F.ACCESS}".encode()), 401, 400,
+                   None):
         fake.script["token"] = answer
         for call in (lambda: schwab.renew(), lambda: login(), lambda: schwab.get("quotes", {"symbols": "AAPL"})):
             try:
@@ -427,6 +493,10 @@ def test_secrets_appear_nowhere_but_in_their_files(fake, caplog, capsys):
             except schwab.SchwabError as exc:
                 import traceback
                 texts.append("".join(traceback.format_exception(exc)) + repr(exc))
+                seen = exc
+                while seen is not None:                         # nor in the hidden original errors
+                    texts.append(repr(seen) + repr(vars(seen)) + repr(getattr(seen, "doc", "")))
+                    seen = seen.__context__
         schwab._update_state(lambda s: s.update(paused_until=0, rejected_login=None))
     texts += [json.dumps(schwab.status()), repr(schwab.credentials()), caplog.text, *capsys.readouterr(), F.tree_text()]
     assert schwab_cli.run("status") == 0
@@ -483,14 +553,16 @@ def check(fake, monkeypatch, capsys):
     days = F.weekdays_back(240)
     daily = [{"open": 1, "high": 1, "low": 1, "close": 600.0, "volume": 1,
               "datetime": F.ms(datetime(d.year, d.month, d.day, 1, tzinfo=F.NY))} for d in days]
-    daily[-1]["close"] = 555.0
+    daily[-1]["close"] = fake.last_close = 605.0
+    fake.previous_close, fake.daily = 600.0, daily
+    monkeypatch.setattr("stocklens.monitor.session_open", lambda *a: False)
     monkeypatch.setattr(schwab_cli, "_yahoo_daily", lambda s: {d: (600.0, 590.0) for d in days})
     fake.quoted = {s: 100.0 for s in map(schwab_data.schwab_symbol, schwab_cli.SYMBOLS)}
     at = datetime.combine(days[-1], datetime.min.time(), F.NY).replace(hour=15)
 
     def quotes(params, data):
         r = F.quote_reply(params["symbols"].split(","), at=at.astimezone(timezone.utc), prices=fake.quoted)
-        r["SPY"]["quote"]["closePrice"] = 600.0
+        r["SPY"]["quote"]["closePrice"] = fake.previous_close
         return r
 
     def history(params, data):
@@ -529,6 +601,35 @@ def test_check_reports_wrong_assumptions(fake, check):
     code, verdicts, out = check()
     wrong = {k for k, v in verdicts.items() if v == "WRONG"}
     assert code == 1 and wrong == {"U3", "U7", "U10", "U11", "U14"}, out
+
+
+SKIP = "cannot be checked here"
+
+
+def _date(p, d, text):
+    return {"expirationList": [{"expirationDate": e + text} for e in F.expiries()]}
+
+
+@pytest.mark.parametrize("item, want, change", [
+    ("U12", "WRONG", lambda f, m: setattr(f, "previous_close", 605.0)),              # today's close
+    ("U12", SKIP, lambda f, m: f.daily[-1].update(close=600.3)),                     # too close to tell apart
+    ("U12", SKIP, lambda f, m: m.setattr("stocklens.monitor.session_open", lambda *a: True)),
+    ("U3", SKIP, lambda f, m: f.token.pop("expires_in")),
+    ("U17", "WRONG", lambda f, m: f.script.update(expirationchain=lambda p, d: _date(p, d, "T00:00:00Z"))),
+    ("U18", "WRONG", lambda f, m: f.script.update(chains=lambda p, d: F.chain_reply("AAPL", "2028-01-21"))),
+    ("U9", SKIP, lambda f, m: f.script.update(pricehistory=400)),
+])
+def test_check_never_confirms_what_it_did_not_see(fake, check, monkeypatch, item, want, change):
+    change(fake, monkeypatch)
+    code, verdicts, out = check()
+    assert verdicts[item] == want and code == 1, out
+    assert ("NOT COMPLETE" if want == SKIP else "needs an amendment") in out
+
+
+def test_check_with_schwab_down_is_not_complete(fake, check):
+    fake.script.update(quotes=503, pricehistory=503, expirationchain=503, chains=503)
+    code, verdicts, out = check()
+    assert code == 1 and "NOT COMPLETE" in out and verdicts["U1"] == SKIP and "0 wrong" in out
 
 
 # -- isolation of scripts and gates ----------------------------------------------------------- #

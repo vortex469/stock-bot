@@ -949,6 +949,7 @@ def create_app() -> FastAPI:
         return _json({"payoff": payoff_block, "html_path": html_path,
                       "source": entry.get("source"), "data_class": entry.get("data_class"),
                       "chain_as_of_utc": entry.get("chain_as_of_utc"),
+                      **({"fallback": entry["fallback"]} if entry.get("fallback") else {}),
                       "symbol": sym, "generated_at_utc": _now_utc()})
 
     # ----------------------------- fundamentals --------------------------- #

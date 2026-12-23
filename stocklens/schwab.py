@@ -71,7 +71,7 @@ MESSAGES = {
     "unknown_symbol": "Schwab does not know this symbol",
     "no_data": "Schwab returned no data",
     "busy": "another StockLens process is using the Schwab login",
-    "state_error": "the Schwab state file cannot be used",
+    "state_error": "the Schwab login or state file cannot be read or written",
     "forbidden": "this request is not on the list of allowed Schwab requests",
     "login_failed": "Schwab did not accept the login",
 }
@@ -123,14 +123,23 @@ def _read_private(name: str) -> str | None:
         st = os.fstat(f.fileno())
         if st.st_mode & 0o077 or st.st_uid != os.getuid():
             raise SchwabError("config_error", f"{name} can be read by others; run: chmod 600 on it")
-        try:
-            return f.read(65536).decode("utf-8")
-        except (OSError, UnicodeDecodeError):
-            raise SchwabError("config_error", f"{name} cannot be read") from None
+        text = None
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            text = f.read(65536).decode("utf-8")
+    if text is None:                    # raised here, so the error does not hold the file's bytes
+        raise SchwabError("config_error", f"{name} cannot be read")
+    return text
 
 
 def _write_private(name: str, data: dict) -> None:
-    """Mode 600 from creation, swapped in whole."""
+    """Mode 600 from creation, swapped in whole. SchwabError when impossible."""
+    try:
+        _swap_in(name, data)
+    except OSError:
+        raise SchwabError("state_error") from None
+
+
+def _swap_in(name: str, data: dict) -> None:
     target = folder() / name
     fd, tmp = tempfile.mkstemp(prefix=name + ".", suffix=".tmp", dir=folder())    # mkstemp: 0600
     try:
@@ -234,10 +243,7 @@ def _update_state(change, *, reset: bool = False) -> dict:
     with _lock(STATE_LOCK):
         state = {} if reset else _state()
         change(state)
-        try:
-            _write_private(STATE_FILE, state)
-        except OSError:
-            raise SchwabError("state_error") from None
+        _write_private(STATE_FILE, state)
         return state
 
 
@@ -278,16 +284,16 @@ def _send(name: str, headers: dict, params: dict | None = None, data: dict | Non
     except SchwabError:
         raise
     except (requests.Timeout, TimeoutError):
-        raise SchwabError("timeout") from None
-    except Exception:  # noqa: BLE001 — the original may hold the request, so it is not chained
-        raise SchwabError("connection") from None
+        code = "timeout"
+    except Exception:  # noqa: BLE001
+        code = "connection"
+    raise SchwabError(code)             # raised here: the original error may hold the request
 
 
 def _object(body: bytes) -> dict:
-    try:
+    reply = None
+    with contextlib.suppress(ValueError, RecursionError):       # the original error holds the body
         reply = json.loads(body)
-    except (ValueError, RecursionError):
-        raise SchwabError("bad_reply") from None
     if not isinstance(reply, dict):
         raise SchwabError("bad_reply")
     return reply
@@ -304,17 +310,29 @@ def _wide_scope(reply: dict) -> str | None:
     return None if text.lower() in ("", "api") else re.sub(r"[^\w .:/-]", "?", text)[:120]
 
 
-def _block(scope: str):
-    _update_state(lambda s: s.update(scope_blocked=scope))
+def _block(scope: str, reset: bool = False):
+    """Stop every process (call with the token lock held). If that cannot be
+    recorded, the stored token is deleted, so it is not used either."""
+    try:
+        _update_state(lambda s: s.update(scope_blocked=scope), reset=reset)
+    except SchwabError:
+        with contextlib.suppress(OSError):
+            (folder() / TOKEN_FILE).unlink()
     raise SchwabError("scope_blocked", scope)
 
 
 def _ask_token(creds: Credentials, form: dict) -> dict:
     basic = base64.b64encode(f"{creds.key}:{creds.secret}".encode()).decode()
-    status, _headers, body = _send("token", {"Authorization": "Basic " + basic}, data=form)
-    if status in (400, 401, 403):
+    status, headers, body = _send("token", {"Authorization": "Basic " + basic}, data=form)
+    if status in (400, 401):
         raise SchwabError("login_failed")
-    if status >= 500 or status == 429:
+    if status == 429:
+        _record_failure("rate_limited", _retry_after(headers))
+        raise SchwabError("rate_limited")
+    if status == 403:                               # a firewall, not a verdict on the login
+        _record_failure("refused", OUTAGE_PAUSE)
+        raise SchwabError("refused")
+    if status >= 500:
         raise SchwabError("server_error")
     if status != 200:
         raise SchwabError("bad_reply")
@@ -324,12 +342,17 @@ def _ask_token(creds: Credentials, form: dict) -> dict:
     return reply
 
 
-def _expires_at(reply: dict) -> float:
+def _seconds(reply: dict) -> float | None:
+    """``expires_in`` of a token reply; None when it does not say."""
     try:
         seconds = float(reply.get("expires_in"))
     except (TypeError, ValueError):
-        seconds = 0
-    return _now() + (min(seconds, 86400) if seconds > 0 else 1800)
+        return None
+    return min(seconds, 86400.0) if seconds > 0 else None
+
+
+def _expires_at(reply: dict) -> float:
+    return _now() + (_seconds(reply) or 1800)
 
 
 def _login_problem(token: dict | None, state: dict) -> str | None:
@@ -363,6 +386,8 @@ def renew(used: str | None = None) -> dict:
         if token["access_token"] != used and token["access_expires_at"] - _now() > RENEW_MARGIN:
             return token
         _remove_leftovers()
+        _write_private(TOKEN_FILE, token)           # can we store a renewal? if not, do not ask for one
+        _take_slot()
         try:
             reply = _ask_token(creds, {"grant_type": "refresh_token", "refresh_token": token["refresh_token"]})
         except SchwabError as exc:
@@ -376,7 +401,8 @@ def renew(used: str | None = None) -> dict:
         current = _token()                          # deleted or replaced meanwhile: discard ours
         if current is None or current["login_id"] != token["login_id"]:
             raise SchwabError("login_needed")
-        fresh = dict(token, access_token=reply["access_token"], access_expires_at=_expires_at(reply))
+        fresh = dict(token, access_token=reply["access_token"], access_expires_at=_expires_at(reply),
+                     expires_in=_seconds(reply))
         if isinstance(reply.get("refresh_token"), str) and reply["refresh_token"]:
             fresh["refresh_token"] = reply["refresh_token"]
         _write_private(TOKEN_FILE, fresh)
@@ -391,11 +417,12 @@ def authorize_url(creds: Credentials, state: str) -> str:
 def finish_login(creds: Credentials, state: str, pasted: str) -> float:
     """Check the pasted redirect address, exchange its code, store the token.
     Returns the time the login expires. Errors never repeat the address."""
-    try:
-        got, want = urlsplit(pasted.strip()), urlsplit(creds.callback)
+    got, want = None, urlsplit(creds.callback)
+    with contextlib.suppress(ValueError):           # the original error may hold the address
+        got = urlsplit(pasted.strip())
         query = parse_qs(got.query, keep_blank_values=True)
-    except ValueError:
-        raise SchwabError("login_failed", "that is not a web address") from None
+    if got is None:
+        raise SchwabError("login_failed", "that is not a web address")
     if (got.scheme, got.netloc, got.path or "/") != (want.scheme, want.netloc, want.path or "/"):
         raise SchwabError("login_failed", "the address does not start with your callback URL")
     if query.get("error"):
@@ -407,12 +434,12 @@ def finish_login(creds: Credentials, state: str, pasted: str) -> float:
         raise SchwabError("login_failed", "the address contains no login code")
     with _lock(TOKEN_LOCK):
         _remove_leftovers()
+        _update_state(lambda s: None)               # the code works once: find a full disk first
         reply = _ask_token(creds, {"grant_type": "authorization_code", "code": codes[0],
                                    "redirect_uri": creds.callback})
         wide = _wide_scope(reply)
         if wide:
-            _update_state(lambda s: s.update(scope_blocked=wide), reset=True)
-            raise SchwabError("scope_blocked", wide)
+            _block(wide, reset=True)
         if not isinstance(reply.get("refresh_token"), str) or not reply["refresh_token"]:
             raise SchwabError("bad_reply")
         now = _now()
@@ -439,11 +466,16 @@ def logout() -> bool:
 # --------------------------------------------------------------------------- #
 # market-data requests
 # --------------------------------------------------------------------------- #
+def _paused(state: dict) -> bool:
+    """A pause further ahead than we ever set one comes from a changed clock."""
+    return 0 < state.get("paused_until", 0) - _now() <= MAX_PAUSE
+
+
 def _take_slot() -> None:
     """Count this request against 60 per minute, shared by all processes."""
     def take(state):
         now = _now()
-        if state.get("paused_until", 0) > now:
+        if _paused(state):
             raise SchwabError("paused")
         calls = [t for t in state.get("calls", []) if now - 60 < t <= now]
         if len(calls) >= CALLS_PER_MINUTE:
@@ -457,8 +489,8 @@ def _record_failure(code: str, pause: float | None = None) -> None:
         state["last_failure"] = {"code": code, "at": _now()}
         state["failures"] = state.get("failures", 0) + 1 if code in _OUTAGE else 0
         wait = pause if pause is not None else OUTAGE_PAUSE if state["failures"] >= OUTAGE_FAILURES else None
-        if wait is not None:
-            state.update(paused_until=_now() + wait, failures=0)
+        if wait is not None:            # the count stays: one more failure after the pause pauses again
+            state["paused_until"] = _now() + wait
     _update_state(note)
 
 
@@ -482,7 +514,7 @@ def get(name: str, params: dict) -> dict:
     if not isinstance(name, str) or ENDPOINTS.get(name, ("",))[0] != "GET":
         raise SchwabError("forbidden")
     token = ready()
-    if _state().get("paused_until", 0) > _now():
+    if _paused(_state()):
         raise SchwabError("paused")
     try:
         if token["access_expires_at"] - _now() <= RENEW_MARGIN:
@@ -494,6 +526,7 @@ def get(name: str, params: dict) -> dict:
                 break
             token = renew(used=token["access_token"])
         if status == 401:
+            _record_failure("unauthorized", OUTAGE_PAUSE)
             raise SchwabError("unauthorized")
         if status == 429:
             _record_failure("rate_limited", _retry_after(headers))
@@ -508,7 +541,7 @@ def get(name: str, params: dict) -> dict:
             raise SchwabError("bad_reply")
         reply = _object(body)
     except SchwabError as exc:
-        if exc.code in _HEALTH and exc.code != "rate_limited":
+        if exc.code in _HEALTH - {"rate_limited", "unauthorized"}:      # those two are recorded above
             _record_failure(exc.code)
         raise
     _record_success()
@@ -531,7 +564,7 @@ def status() -> dict:
     except SchwabError as exc:
         state, out["reason"] = {}, str(exc)
     failure = state.get("last_failure")
-    paused = state.get("paused_until", 0) > _now()
+    paused = _paused(state)
     out["last_success_utc"] = _iso(state.get("last_success"))
     out["last_failure"] = failure and {"code": failure["code"], "at_utc": _iso(failure["at"])}
     out["paused_until_utc"] = _iso(state["paused_until"]) if paused else None

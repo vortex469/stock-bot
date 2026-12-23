@@ -701,6 +701,7 @@ def cmd_options(args) -> int:
     if as_json:
         _out({"payoff": payoff_block, "html_path": html_path,
               "symbol": symbol, "source": entry.get("source"),
+              **({"fallback": entry["fallback"]} if entry.get("fallback") else {}),
               "generated_at_utc": payload_now()})
         return 0
     print(f"{symbol} — {entry.get('strategy', strategy)} payoff "
@@ -714,6 +715,11 @@ def cmd_options(args) -> int:
               "(see note)")
     if payoff_block.get("note"):
         print(f"note: {payoff_block['note']}")
+    if entry.get("source"):
+        from .data import fallback_text
+
+        print(f"chain: {entry['source']} ({entry.get('data_class')}), {entry.get('chain_as_of_utc')}"
+              f"{fallback_text(entry)}")
     if html_path:
         print(f"chart: {html_path}")
     return 0

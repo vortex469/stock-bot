@@ -458,7 +458,13 @@ def _ledger_quotes(holdings) -> str:
     """"ledger × yahoo:quote", naming every source the prices came from."""
     used = sorted({h.get("price_source") for h in holdings or []
                    if str(h.get("price_source")).endswith(":quote")})
-    return "ledger × " + (" + ".join(used) or "yahoo:quote")
+    text = "ledger × " + (" + ".join(used) or "yahoo:quote")
+    why = sorted({h["price_fallback"] for h in holdings or [] if h.get("price_fallback")})
+    if why:
+        from .schwab import MESSAGES
+
+        text += " (not from Schwab: " + "; ".join(MESSAGES.get(c, c) for c in why) + ")"
+    return text
 
 
 # --------------------------------------------------------------------------- #

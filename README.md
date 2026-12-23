@@ -7,8 +7,9 @@ Strata/Qwen4 backend) drives it conversationally.
 
 ## Guarantees
 
-- **Read-only market access.** No brokerage integration, no order placement,
-  ever. Data sources are public quote/filings APIs only.
+- **Read-only market access.** No brokerage account, order or trading API,
+  ever. Data sources are public quote/filings APIs and, optionally, Schwab's
+  read-only market data.
 - **No fabricated data.** Missing values are returned as `None`/`NaN` and
   labeled `n/a` or "unavailable". Every payload carries a source label and a
   UTC fetch timestamp. Delayed-quote caveats are printed in reports.
