@@ -21,6 +21,7 @@ from .schwab import SchwabError
 SYMBOLS = ("AAPL", "SPY", "BRK.B", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "JPM", "V", "UNH", "XOM",
            "JNJ", "WMT", "PG", "MA", "HD", "CVX", "KO", "PEP", "COST", "MRK", "VTI", "SCHD")
 NEVER_CHECKED = ("U4", "U6")            # this check cannot settle them
+ALL_PRESENT = "every contract had a value"      # U15: a valid answer, another run is not needed
 OK, WRONG, SKIP = "confirmed", "WRONG", "cannot be checked here"
 
 
@@ -140,7 +141,7 @@ def _check() -> int:
         print(f"{item:<4}{verdict}" + (f" - {why}" if why else ""))
     wrong = [i for i, (v, _why) in results.items() if v == WRONG]
     unchecked = [i for i, (v, _why) in results.items() if v == SKIP]
-    todo = [i for i in unchecked if i not in NEVER_CHECKED]
+    todo = [i for i in unchecked if i not in NEVER_CHECKED and results[i][1] != ALL_PRESENT]
     print(f"\n{len(results) - len(wrong) - len(unchecked)} confirmed, {len(wrong)} wrong, "
           f"{len(unchecked)} not checked ({', '.join(unchecked)}).")
     if wrong:
@@ -205,7 +206,7 @@ def _judge(replies: dict, failed: dict, minutes: float | None, now: datetime, wa
         return abs(got / split - 1) < 0.002, f"SPY {shared[0]}: {got:.2f}; splits only {split:.2f}, both {both:.2f}"
     item("U8", ("daily",), adjusted)
 
-    if failed.get("hourly") == "refused":
+    if failed.get("hourly") in ("refused", "unknown_symbol"):
         out["U9"] = ((OK, "a request for hourly bars is refused") if "30m" in replies else
                      (SKIP, "every request for bars is refused"))
     else:
@@ -237,8 +238,10 @@ def _judge(replies: dict, failed: dict, minutes: float | None, now: datetime, wa
         gap = abs(last - before)
         if gap < 0.5:
             return None, "the names exist; SPY's last two closes are too close to tell apart, run again another day"
-        return abs(got - before) < gap / 5, (f"SPY previous close {got:.2f}; last close {last:.2f}, "
-                                             f"the one before {before:.2f}")
+        near, far = abs(got - before), abs(got - last)
+        good = True if near < far / 2 and near < gap else False if far < near / 2 and far < gap else None
+        return good, (f"SPY previous close {got:.2f}; last close {last:.2f}, the one before {before:.2f}"
+                      + (": near neither, run again another day" if good is None else ""))
     item("U12", ("quotes",), fields)
 
     def hours():
@@ -264,7 +267,7 @@ def _judge(replies: dict, failed: dict, minutes: float | None, now: datetime, wa
                    and schwab_data._number(v) < 0]
         if strange:
             return False, "other negative values occur"
-        return (True, f"{len(marks)} seen") if marks else (None, "every contract had a value")
+        return (True, f"{len(marks)} seen") if marks else (None, ALL_PRESENT)
     item("U15", ("chain",), placeholders)
 
     def reach():
@@ -283,7 +286,7 @@ def _judge(replies: dict, failed: dict, minutes: float | None, now: datetime, wa
 
     def one_date():
         got = {k.split(":")[0] for side in ("callExpDateMap", "putExpDateMap") for k in chain.get(side) or {}}
-        spot = schwab_data._positive(chain.get("underlyingPrice"))
+        spot = schwab_data._parse_spot(chain)
         return got == {wanted} and spot is not None, f"asked {wanted}, got {', '.join(sorted(got)) or 'nothing'}"
     item("U18", ("chain",), one_date)
     return out

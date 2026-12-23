@@ -316,10 +316,49 @@ def test_a_token_429_honours_the_stated_time(fake):
     assert fake.count("token") == 1
 
 
-def test_repeated_401_pauses(fake):
-    fake.script["quotes"] = 401
-    assert [schwab_data.quotes(["AAPL"])[1]["AAPL"] for _ in range(3)] == ["unauthorized", "paused", "paused"]
-    assert fake.count("quotes") == 2 and fake.count("token") == 1
+def test_only_the_contracts_reasons_pause(fake):
+    """§4.1, §4.3: a 429, or three outage failures in a row. A 401 on one endpoint does not stop the others."""
+    fake.script["chains"] = 401
+    for _ in range(4):
+        with pytest.raises(schwab.SchwabError) as e:
+            schwab_data.chain("AAPL", fake.expiries[0])
+        assert e.value.code == "unauthorized"
+    assert "AAPL" in schwab_data.quotes(["AAPL"])[0]
+    schwab_data.clear_cache()
+    answers = iter([500, 404, 500, 404, 500, 500, 500])
+    fake.script["quotes"] = lambda p, d: next(answers)
+    codes = [schwab_data.quotes(["AAPL"])[1]["AAPL"] for _ in range(8)]
+    assert codes[-1] == "paused" and "paused" not in codes[:-1]
+
+
+@pytest.mark.parametrize("text, bits", [("{", 0o600), ("[]", 0o600), ("{}", 0o644)])
+def test_a_login_repairs_a_damaged_state_file(fake, text, bits):
+    p = schwab.folder() / schwab.STATE_FILE
+    p.write_text(text)
+    p.chmod(bits)
+    login()
+    assert schwab.status()["state"] == "connected" and mode(schwab.STATE_FILE) == 0o600
+    assert not (schwab.folder() / schwab.PROBE_FILE).exists()
+
+
+def test_a_failed_login_keeps_a_scope_block(fake):
+    schwab._update_state(lambda s: s.update(scope_blocked="wide"))
+    fake.script["token"] = 400
+    with pytest.raises(schwab.SchwabError):
+        login()
+    assert schwab.status()["state"] == "scope_blocked"
+
+
+def test_a_token_file_that_cannot_be_written_is_found_before_asking(fake, monkeypatch):
+    F.write_token(access_left=0)
+    real = schwab._swap_in
+
+    def swap(name, data):
+        if name == schwab.TOKEN_FILE:
+            raise OSError(28, "full")
+        real(name, data)
+    monkeypatch.setattr(schwab, "_swap_in", swap)
+    assert schwab_data.quotes(["AAPL"])[1] == {"AAPL": "state_error"} and fake.calls == []
 
 
 def test_a_full_disk_uses_the_fallback_and_sends_nothing(fake, monkeypatch):
@@ -346,7 +385,14 @@ def test_a_wide_scope_that_cannot_be_recorded_still_stops_the_token(fake, monkey
     monkeypatch.setattr(schwab, "_update_state", busy)
     with pytest.raises(schwab.SchwabError) as e:
         login() if during == "login" else schwab.renew()
-    assert e.value.code == "scope_blocked" and schwab.status()["state"] == "login_needed"
+    assert e.value.code == "scope_blocked"
+    monkeypatch.setattr(schwab, "_update_state", real)
+    assert (schwab.status()["state"], schwab.status()["reason"]) == ("scope_blocked", "api trading")
+    fake.calls.clear()
+    assert schwab_data.quotes(["AAPL"])[1] == {"AAPL": "scope_blocked"} and fake.calls == []
+    fake.token["scope"] = "api"
+    login()
+    assert schwab.status()["state"] == "connected"
 
 
 def test_a_pause_from_a_wrong_clock_is_ignored(fake):
@@ -618,12 +664,32 @@ def _date(p, d, text):
     ("U17", "WRONG", lambda f, m: f.script.update(expirationchain=lambda p, d: _date(p, d, "T00:00:00Z"))),
     ("U18", "WRONG", lambda f, m: f.script.update(chains=lambda p, d: F.chain_reply("AAPL", "2028-01-21"))),
     ("U9", SKIP, lambda f, m: f.script.update(pricehistory=400)),
+    ("U12", SKIP, lambda f, m: setattr(f, "previous_close", 602.4)),
 ])
 def test_check_never_confirms_what_it_did_not_see(fake, check, monkeypatch, item, want, change):
     change(fake, monkeypatch)
     code, verdicts, out = check()
     assert verdicts[item] == want and code == 1, out
     assert ("NOT COMPLETE" if want == SKIP else "needs an amendment") in out
+
+
+def _chain(p, **kw):
+    r = {**F.chain_reply("AAPL", p["fromDate"]), **kw}
+    for side in ("callExpDateMap", "putExpDateMap"):
+        for strikes in r[side].values():
+            strikes.pop("230.0")                                 # the contract without a volatility
+    return r
+
+
+@pytest.mark.parametrize("change", [
+    lambda f: (f.daily[-1].update(close=600.6), setattr(f, "previous_close", 600.15)),
+    lambda f: f.script.update(pricehistory=lambda p, d, old=f.script["pricehistory"]: 404 if p["frequency"] == 60 else old(p, d)),
+    lambda f: f.script.update(chains=lambda p, d: _chain(p, underlyingPrice=None)),
+])
+def test_check_does_not_reject_what_the_app_accepts(fake, check, change):
+    change(fake)
+    code, verdicts, out = check()
+    assert code == 0 and "WRONG" not in out and "NOT COMPLETE" not in out, out
 
 
 def test_check_with_schwab_down_is_not_complete(fake, check):

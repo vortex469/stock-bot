@@ -363,6 +363,10 @@ def chain_params(sent: str, expiry: str) -> dict:
             "fromDate": expiry, "toDate": expiry}
 
 
+def _parse_spot(reply: dict) -> float | None:
+    return _positive(reply.get("underlyingPrice")) or _positive(_section(reply, "underlying").get("last"))
+
+
 def chain(symbol: str, expiry: str) -> dict:
     """One expiration: {"spot", "calls", "puts", "delay", "left_out", "fetched_at_utc"}."""
     sent = schwab_symbol(symbol)
@@ -371,7 +375,7 @@ def chain(symbol: str, expiry: str) -> dict:
         reply = schwab.get("chains", chain_params(sent, expiry))
         if reply.get("symbol") != sent:
             raise SchwabError("unknown_symbol")
-        spot = _positive(reply.get("underlyingPrice")) or _positive(_section(reply, "underlying").get("last"))
+        spot = _parse_spot(reply)
         calls, a = _rows(_section(reply, "callExpDateMap"), expiry)
         puts, b = _rows(_section(reply, "putExpDateMap"), expiry)
         if spot is None or not (calls or puts):
