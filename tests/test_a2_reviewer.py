@@ -9,7 +9,7 @@ import pytest
 @pytest.mark.parametrize('script', [
     'placeholder.py', 'a9/heldout.py', 'a9/fresh.py', 'a9/edge.py',
     'a9/timing.py', 'a9/fuzz.py', 'a9/oracle.py',
-    'a11.py', 'values.py',
+    'a11.py', 'values.py', 'a12.py',
 ])
 def test_a2_reviewer(script):
     # Isolate argv, the timing alarm and the fuzz script's hash-seed child.

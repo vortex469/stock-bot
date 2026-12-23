@@ -103,10 +103,31 @@ def test_a11_package_years_and_character_boundaries():
     assert not citations.check('{f:東京}', {'東京': FIELDS['count']})['rejected']
 
 
-@pytest.mark.parametrize('unit', 'tn trn mm mil bil pct pts points'.split())
+@pytest.mark.parametrize('unit', 'tn trn mm mil bil pct pts'.split())
 def test_a11_units(unit):
     for text in (f'{unit} {{f:cost}}', f'{{f:count}}\n**{unit}**', f'one-{unit}'):
         assert citations.check(text, FIELDS)['rejected']
+
+
+@pytest.mark.parametrize('word', 'points shares real won k m b t x'.split())
+def test_a12_ambiguous_units(word):
+    for text in (f'{word} {{f:cost}}', f'one-{word}', f'Q1 {word}', f'2025 {word}: {{f:cost}}'):
+        assert not citations.check(text, FIELDS)['rejected']
+    assert citations.check(f'{{f:count}}\n**{word}**', FIELDS)['rejected']
+
+
+def test_a12_ticker_identity_precedes_accent_folding():
+    assert not citations.check('Ø12', FIELDS, tickers=['Ø12'])['rejected']
+    assert citations.check('Ø12', FIELDS, tickers=['O12'])['rejected']
+
+
+def test_a12_original_spelling_and_boundaries():
+    assert citations.check('Łódź: fíve', FIELDS)['rejected'] == [
+        dict(reason='typed figure', written='fíve', path=None)]
+    assert citations.check('a [much-better-than-expected-final] fifth.', FIELDS)['rejected']
+    assert not citations.check('a much-better-than-expected-final-full fifth.', FIELDS)['rejected']
+    assert citations.check('1. Item\n\nProse\n2. Item', FIELDS)['rejected']
+    assert citations.check('$AB12', FIELDS, tickers=['AB12'])['rejected']
 
 
 def test_bullet_requires_a_word_on_its_own_line():

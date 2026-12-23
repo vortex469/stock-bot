@@ -253,11 +253,13 @@ _EMPHASIS = re.compile(r'(?<!\w)(\*{1,3}|_{1,3})([^*_\n]+?)\1(?!\w)')
 _YEAR_JOIN = re.compile(r'\b(?:early|mid|late|end|post|pre|\d{4})-(?=\d{4}\b)', re.I)
 _LIST = re.compile(r'^([ \t]*)([1-9]\d*)[.)](?=[ \t]+\S)')
 _HEADING = re.compile(r'^(?:#{1,6}[ \t]+\S|(\*\*|__).+\1$)')
-_BULLET = re.compile(r'[ \t*_`\])]*[\r\n][ \t\r\n]*-[ \t]+[*_]*[^\W\d_]')
-_UNIT = (r'percent|per[ \t]+cent|(?:basis|percentage)[\s-]+points?|bps?|pp|times|x|shares|'
-         r'k|m|mn|b|bn|t|thousand|million|billion|trillion|tn|trn|mm|mil|bil|pct|pts|points')
+_BULLET = re.compile(r'''[ \t*_`\])'"”’~/\\]*[\r\n][ \t\r\n]*-[ \t]+[*_]*(?=[^\W\d_])''')
+_PERCENT = r'percent|per[\s-]+cent'
+_UNIT = (rf'{_PERCENT}|(?:basis|percentage)[\s-]+points?|bps?|pp|times|'
+         r'mn|bn|thousand|million|billion|trillion|tn|trn|mm|mil|bil|pct|pts')
+_AMBIGUOUS = r'real(?!\s+estate\b)|won|points|shares|[kmbtx]'
 _LABEL = re.compile(
-    r'\b(?:(?:10[-–][KQ]|8[-–]K|Form +4)s?|Q[1-4]|[FC]Y *(?P<year>\d{4})|S&P +500|top +(?:100|[1-9]\d?)|'
+    r'(?<!\$)\b(?:(?:10[-–][KQ]|8[-–]K|Form +4)s?|Q[1-4]|[FC]Y *(?P<year>\d{4})|S&P +500|top +(?:100|[1-9]\d?)|'
     r'(?:company|etf)-v\d+|(?:first|second) +half|H[12])\b'
     rf'(?![.,]\d|[ \t]*(?:%|×|(?:{_UNIT})\b))', re.I)
 _FRACTION = (r'third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|'
@@ -270,8 +272,10 @@ _NUMBER = re.compile(
     rf'(?:[ \t]*(?:%|×|(?:{_UNIT})\b(?!-)))?|'
     r'\b(?:zero|twice|thrice|dozens?|half|(?:doubl|tripl|trebl|quadrupl|quintupl|sextupl|septupl|octupl|nonupl|decupl|halv)(?:e[sd]?|ing)|'
     rf'(?:single|double|triple)[- ]digits?|(?:a|an|one)[\s-]+(?:quarter|{_FRACTION})|'
-    r'(?:a|an|one)[\s-]+[^\W_]+[\s-]+(?:quarter(?=\s+of\b)|'
-    rf'''(?:{_FRACTION})(?=[)\]"'”’ \t]*(?:of\b|and\b|but\b|or\b|[,;:.!?\r\n…]|$)))|'''
+    r'(?:low|mid|high)[\s-]+teens|a[\s-]+pair[\s-]+of|nil|orders?[\s-]+of[\s-]+magnitude|'
+    r'''(?:(?:a|an|one)[\s-]+[('"“‘\[]*[^\W_]+(?:-[^\W_]+){0,4}[)"'”’\]]*[\s-]+'''
+    rf'(?:quarter(?=\s+of\b)|{_FRACTION})|another[\s-]+(?:{_FRACTION}))'
+    r'''(?=[)\]"'”’ \t]*(?:of\b|and\b|but\b|or\b|[,;:.!?\r\n…]|$))|'''
     r'(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|'
     r'twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|trillions?)(?:-?fold)?)\b', re.I)
 
@@ -282,19 +286,19 @@ def _mask(match):
 
 
 def _mask_lists(text):
-    if '\n' not in text:
-        return _LIST.sub(_mask, text)
     lines = text.split('\n')
     previous = ''
+    in_item = False
     levels = {}
     for i, raw in enumerate(lines):
         marker = _LIST.match(raw)
         if marker:
             indent = len(marker[1].expandtabs())
             number = marker[2]
-            boundary = not previous or previous.endswith(('.', ';', '!', '?'))
+            boundary = not previous or previous.endswith(('.', ';', '!', '?', ':'))
             sequential = number == '1' or number == levels.get(indent)
-            if boundary or (sequential and (levels or previous.endswith(':') or _HEADING.match(previous))):
+            if sequential and (boundary or in_item or _HEADING.match(previous)):
+                in_item = True
                 lines[i] = _mask(marker) + lines[i][marker.end():]
                 while levels and next(reversed(levels)) > indent:
                     levels.popitem()
@@ -303,8 +307,8 @@ def _mask_lists(text):
                 carry = prefix[:-1] + str(int(prefix[-1]) + 1) if prefix else '1'
                 levels[indent] = carry + '0' * (len(number) - len(prefix))
         previous = raw.strip()
-        if not previous or _HEADING.match(previous):
-            levels.clear()
+        if not previous:
+            in_item = False
     return '\n'.join(lines)
 
 
@@ -339,7 +343,9 @@ def _claims(prose, tickers, periods, denominators, fields):
     clean = _EMPHASIS.sub(lambda m: ' ' * len(m[1]) + m[2] + ' ' * len(m[1]), _mask_lists(prose))
     symbols = sorted(re.escape(t) for t in tickers if re.search(r'\d', t))
     if symbols:
-        clean = re.sub(r'(?<!\w)(?:' + '|'.join(symbols) + r')(?!\w)', _mask, clean, flags=re.I)
+        clean = re.sub(r'(?<![\w$])(?:' + '|'.join(symbols) + r')(?!\w)', _mask, clean, flags=re.I)
+    # Tickers are identifiers, not accent-insensitive prose.
+    clean = re.sub(r'[À-ÖØ-öø-ɏ]', _base_letter, clean)
     years = None
 
     def label(match):
@@ -352,8 +358,9 @@ def _claims(prose, tickers, periods, denominators, fields):
         return _mask(match)
 
     clean = _LABEL.sub(label, clean)
-    for match in _ONE_UNIT.finditer(clean):
-        yield match.span()
+    for match in _ARTICLE_UNIT.finditer(clean):
+        if not match['exception']:
+            yield match.span()
     clean = _YEAR_JOIN.sub(lambda m: m[0][:-1] + ' ', clean)
     for match in _NUMBER.finditer(clean):
         start, end = match.span()
@@ -361,7 +368,7 @@ def _claims(prose, tickers, periods, denominators, fields):
             continue
         if _date(match) in periods and (match['date'] or len(match[0]) == 4):
             if not (re.match(r'\w', clean[start-1:start]) or re.match(r'\w', clean[end:end+1])
-                    or _adjacent(clean[max(0, start-64):start], clean[end:end+64], 'date')):
+                    or _adjacent(clean[max(0, start-64):start], clean[end:end+64], 'date', placeholder=False)):
                 continue
         yield start, end
 
@@ -379,28 +386,43 @@ SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX 
 VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG
 '''.split())
 _CURRENCY = (r'dollars?|euros?|pounds?|sterling|yen|yuan|renminbi|francs?|rupees?|pesos?|reais|'
-             r'real(?!\s+estate)|rubles?|won|kroner|krona|rand|baht|dirhams?|cents?|rs')
-_ONE_UNIT = re.compile(rf'\bone[\s-]+(?:{_UNIT}|{_CURRENCY})\b', re.I)
-_QUALIFIER = re.compile(rf'(?:{_UNIT}|{_CURRENCY}|minus|plus)\b(?![-&])', re.I)
-_PREFIX = re.compile(rf'(?:\b(?:{_UNIT}|{_CURRENCY}|minus|plus)|&(?:minus|plus);)\Z', re.I)
-_WRAP = re.compile(r'[\s*`_()\[\]"“”‘’]+')
+             r'rubles?|kroner|krona|rand|baht|dirhams?|cents?|rs')
+_ARTICLE_UNIT = re.compile(
+    rf'\b(?:(?P<exception>no[\s-]+one|(?:as|on)[\s-]+a)|one[\s-]+(?:{_UNIT}|{_CURRENCY})|a[\s-]+(?:{_PERCENT}))\b', re.I)
+_MODIFIER = rf'{_UNIT}|{_CURRENCY}|minus|plus'
+_QUALIFIER = re.compile(rf'(?:{_MODIFIER})\b(?![-&])', re.I)
+_SUFFIX = re.compile(rf'(?:{_AMBIGUOUS})\b(?![-&])', re.I)
+_PREFIX = re.compile(rf'(?:\b(?:{_MODIFIER})|&(?:minus|plus);)\Z', re.I)
+_MARKS = '''*`_"'“”‘’~/\\[]'''
+_WRAP = re.compile(r'[\s()' + re.escape(_MARKS) + r']+')
 
 
 def _code(word):
     return word.upper() in _CODES and (word.isupper() or word.lower() not in ('all', 'top', 'try', 'mad'))
 
 
-def _adjacent(before, after, kind):
+def _bullet(after):
+    match = _BULLET.match(after)
+    if not match:
+        return False
+    line = re.split(r'[\r\n]', after[match.end():], 1)[0].rstrip(_MARKS + ' \t.:,;!?')
+    return not (_QUALIFIER.fullmatch(line) or _code(line))
+
+
+def _adjacent(before, after, kind, *, placeholder=True):
     # Only examine the gap to the next reference, never rescan a run of them.
     left = before.rstrip('*_`')
     right = after.lstrip('*_`')
     if left[-1:].isalpha() or right[:1].isalpha():
         return True
-    if kind == 'money' and left.rstrip().endswith('(') and right.lstrip().startswith(')'):
+    padding = _MARKS + ' \t\r\n'
+    if kind == 'money' and left.rstrip(padding).endswith('(') and right.lstrip(padding).startswith(')'):
         return True
     left = _WRAP.sub(' ', left).rstrip(' :.').rstrip()
     # A word-led bullet starts a new item; a bare dash still qualifies the figure.
-    right = '' if _BULLET.match(after) else _WRAP.sub(' ', right).lstrip()
+    right = '' if _bullet(after) else _WRAP.sub(' ', right).lstrip()
+    if placeholder and _SUFFIX.match(right):
+        return True
     right = re.sub(r'^,?\s*in\s+', '', right, flags=re.I)
     # An en/em dash after a word, amount or reference is punctuation.
     if left.endswith(('–', '—')) and not re.search(r'[\w}%×)]([–—])$', before.rstrip('*_` ')):
@@ -472,10 +494,21 @@ def _comparison_split(gap, words):
     return max(0, len(words) - 3)
 
 
+def _base_letter(match):
+    # Unicode names also cover non-decomposing letters like ø, ı and ƒ.
+    letter = match[0]
+    name = unicodedata.name(letter, '').partition(' WITH ')[0]
+    base = name.split()[-1]
+    if len(base) != 1:
+        return letter
+    return base if letter.isupper() else base.lower()
+
+
 def check(text, fields, *, tickers=()):
     """Check model prose against only the fields supplied in this request."""
     markers = list(_MARKER.finditer(text))
     normalized = text.translate(_TYPOGRAPHY)
+    folded = re.sub(r'[À-ÖØ-öø-ɏ]', _base_letter, normalized)
     errors = []
     paths = set()
     denominators = set()
@@ -494,9 +527,11 @@ def check(text, fields, *, tickers=()):
             has_next = i+1 < len(markers)
             end = markers[i+1].start() if has_next else len(text)
             # Include the previous closing brace to distinguish ranges from signs.
-            before = normalized[max(0, start-1):marker.start()]
-            after = normalized[marker.end():end]
-            if _adjacent(before, after, field['kind']):
+            before = folded[max(0, start-1):marker.start()]
+            after = folded[marker.end():end]
+            if has_next and not after.strip('*_`~'):
+                reason = 'touching placeholders'
+            elif _adjacent(before, after, field['kind']):
                 reason = 'adjacent sign or unit'
             elif field['kind'] != 'date' and _contradiction(before, after, field['value'], has_next):
                 reason = 'direction'

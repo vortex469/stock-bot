@@ -12,8 +12,8 @@ is run by Claude Code outside the sandbox at each phase review.
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
-| A1 Citation fields | Date labels corrected; awaiting owner re-review |
-| A2 Placeholder checker and renderer | A-11 implemented for A2; awaiting owner re-review and checks 1b and 5 |
+| A1 Citation fields | APPROVED by the owner |
+| A2 Placeholder checker and renderer | Final amendment A-12 implemented; awaiting owner review and checks 1b and 5 |
 
 ## F1 — 2026-12-21
 
@@ -486,6 +486,31 @@ and `values.py`. A-11 went from 202 mismatches to zero (425 wrong, 63 correct,
 Pre-commit review added two regressions for closing quotes and parentheses
 at clause ends after modified fractions. Final `scripts/run-gates.sh`:
 1412 offline, 52 network, smoke 25/25, fixture + D4 31/31.
+
+```text
+== summary
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## A2 final amendment — 2026-12-23 (A-2026-12-22-12)
+
+From `165b6c0`: applied the frozen number words, accent-insensitive checks,
+fraction and list rules, dollar-label and touching-figure checks, and the new
+sign, unit and bullet boundaries. Preserved original spelling in diagnostics.
+The visual and citation-link rules remain due in A6.
+
+All ten unchanged reviewer programs now run in gate 1. A12 went from 101
+mismatches to `107 wrong, 77 correct; 0 mismatches`. Initial focused suite:
+133 passed. Review caught a ticker regression: match supplied symbols before
+folding accents so Ø12 and O12 stay distinct. Added a regression test;
+124 placeholder tests passed. Re-ran `scripts/run-gates.sh` after the fix:
 
 ```text
 == summary
