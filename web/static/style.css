@@ -375,6 +375,16 @@ table.data tbody tr:last-child td { border-bottom: none; }
 table.data td.num, table.data th.num { text-align: right; font-family: var(--mono); }
 table.data td.sym { font-weight: 700; color: var(--text); }
 
+/* where each price came from: a column, or on phones a list below the table */
+table.data td.col-price-source { min-width: 210px; }
+table.data td.col-basis { min-width: 460px; }        /* else squeezed to one word per line */
+.price-origin-list { display: none; margin-top: 8px; font-size: 12px; line-height: 1.5; }
+.price-origin-list .sym { font-weight: 700; }
+@media (max-width: 560px) {
+  table.data .col-price-source { display: none; }
+  .price-origin-list { display: block; }
+}
+
 /* statement tables: sticky, opaque label column (cells scroll beneath it) */
 .co-sticky-first table.data th:first-child,
 .co-sticky-first table.data td:first-child {

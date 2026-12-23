@@ -169,3 +169,71 @@ def test_pages_in_a_browser(site, width):
         fits()
         b.close()
     assert errors == []
+
+
+@pytest.mark.parametrize("width", [390, 412, 1280])
+def test_price_sources_fit_and_edit_and_delete_work(site, width, request):
+    """Amendment A-1: the sources need no sideways scrolling on a phone, and
+    the row actions of Portfolio stay usable. Dividends has no row actions."""
+    import os
+
+    from playwright.sync_api import sync_playwright
+
+    from stocklens.portfolio import PortfolioDB
+    db = PortfolioDB()
+    db.add_transaction("SCHD", "BUY", quantity=1250.5, price=27.31, date="2026-02-05")
+    db.add_transaction("SCHD", "BUY", quantity=1, price=27.0, date="2026-02-06", note="to delete")
+    db.add_distribution("SCHD", "2026-03-25", 0.2569)
+    db.add_distribution("AAPL", "2026-05-11", 0.26)
+    shots = os.environ.get("STOCKLENS_TEST_SHOTS")
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        ctx = b.new_context(viewport={"width": width, "height": 850}, has_touch=width < 600, is_mobile=width < 600,
+                            device_scale_factor=2)
+        page = ctx.new_page()
+        page.goto(site[0])
+        page.fill("#login-password", "testpass123")
+        page.click("#login-btn")
+        page.wait_for_selector(".watch-card")
+        page.click("#schwab-warning button")
+        for name in ("portfolio", "dividends"):
+            page.evaluate("h => { location.hash = h }", "#/" + name)
+            page.wait_for_selector(".price-origin-list", state="attached")
+            shown = page.locator(".price-origin-list" if width < 600 else "td.col-price-source")
+            hidden = page.locator("td.col-price-source" if width < 600 else ".price-origin-list")
+            assert shown.first.is_visible() and not hidden.first.is_visible(), name
+            text = " ".join(shown.all_inner_texts())
+            assert "schwab · price" in text and "real-time" in text, (name, text)
+            assert "yahoo · price" in text and "Schwab: symbol unknown" in text, (name, text)      # SCHD's fallback
+            for box in (e.bounding_box() for e in shown.all()):
+                assert box["x"] >= 0 and (width > 600 or box["x"] + box["width"] <= width), (name, box)
+            rows = page.locator("table.data").filter(has=page.locator(".col-price-source")).locator("tbody tr")
+            assert max(r.bounding_box()["height"] for r in rows.all()) <= 75, name
+            assert page.evaluate("document.documentElement.scrollWidth") <= width, name
+            if shots:
+                page.wait_for_timeout(5000)                     # the sign-in message has gone
+                page.locator(".price-origin-list, table.data").last.evaluate("e => e.scrollIntoView({block: 'center'})")
+                rows.first.evaluate("e => e.scrollIntoView({block: 'center'})")
+                page.screenshot(path=f"{shots}/{name}-{width}.png")
+        page.evaluate("location.hash = '#/portfolio'")
+        row = page.locator("tr", has_text="to delete")
+        for label in ("Edit", "Delete"):
+            button = row.get_by_role("button", name=label)
+            button.evaluate("b => b.scrollIntoView({block: 'center', inline: 'end'})")
+            box = button.bounding_box()
+            assert button.evaluate("""b => { const r = b.getBoundingClientRect();
+                return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b; }"""), label    # not covered
+            assert box["x"] >= 0 and box["x"] + box["width"] <= width, (label, box)
+            assert width > 600 or box["height"] >= 44, (label, box)
+        if shots:
+            page.screenshot(path=f"{shots}/buttons-{width}.png")
+        row.get_by_role("button", name="Edit").click()
+        page.locator("table.data input[type=date]").wait_for()
+        page.evaluate("location.hash = '#/market'")
+        page.wait_for_selector(".watch-card")
+        page.evaluate("location.hash = '#/portfolio'")
+        page.on("dialog", lambda d: d.accept())
+        page.locator("tr", has_text="to delete").get_by_role("button", name="Delete").click()
+        page.locator("tr", has_text="to delete").wait_for(state="detached")
+        b.close()
+    assert len(db.list_transactions()) == 2

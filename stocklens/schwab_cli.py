@@ -23,6 +23,8 @@ SYMBOLS = ("AAPL", "SPY", "BRK.B", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSL
 NEVER_CHECKED = ("U4", "U6")            # this check cannot settle them
 ALL_PRESENT = "every contract had a value"      # U15: a valid answer, another run is not needed
 OK, WRONG, SKIP = "confirmed", "WRONG", "cannot be checked here"
+UNCLEAR = "INCONCLUSIVE"                # U12 on a quiet day: not a failure, but not confirmed either
+CLOSE_TOLERANCE = 0.002                 # U12: how far two sources may differ on the same close
 
 
 def _interactive() -> bool:
@@ -140,12 +142,16 @@ def _check() -> int:
     for item, (verdict, why) in results.items():
         print(f"{item:<4}{verdict}" + (f" - {why}" if why else ""))
     wrong = [i for i, (v, _why) in results.items() if v == WRONG]
+    unclear = [i for i, (v, _why) in results.items() if v == UNCLEAR]
     unchecked = [i for i, (v, _why) in results.items() if v == SKIP]
     todo = [i for i in unchecked if i not in NEVER_CHECKED and results[i][1] != ALL_PRESENT]
-    print(f"\n{len(results) - len(wrong) - len(unchecked)} confirmed, {len(wrong)} wrong, "
+    print(f"\n{len(results) - len(wrong) - len(unclear) - len(unchecked)} confirmed, {len(wrong)} wrong, "
+          + (f"{len(unclear)} inconclusive ({', '.join(unclear)}), " if unclear else "") +
           f"{len(unchecked)} not checked ({', '.join(unchecked)}).")
     if wrong:
         print(f"WRONG: {', '.join(wrong)}. The contract needs an amendment before the tag.")
+    if unclear:
+        print(f"INCONCLUSIVE: {', '.join(unclear)} is not confirmed yet. Run the check again on another day.")
     if todo:
         print(f"NOT COMPLETE: run the check again for {', '.join(todo)}.")
     return 1 if wrong or todo else 0
@@ -172,7 +178,7 @@ def _judge(replies: dict, failed: dict, minutes: float | None, now: datetime, wa
             good, why = test()
         except Exception as exc:  # noqa: BLE001 — an unexpected shape is a wrong assumption
             good, why = False, f"unexpected format ({type(exc).__name__})"
-        out[name] = (SKIP if good is None else OK if good else WRONG, why)
+        out[name] = (good if good == UNCLEAR else SKIP if good is None else OK if good else WRONG, why)
 
     quotes, chain = replies.get("quotes", {}), replies.get("chain", {})
     spy = quotes.get("SPY") if isinstance(quotes.get("SPY"), dict) else {}
@@ -235,14 +241,14 @@ def _judge(replies: dict, failed: dict, minutes: float | None, now: datetime, wa
         if session_open(now) or traded.date() not in days or not earlier:
             return None, "the names exist; run again after 16:00 New York time to test the previous close"
         last, before = days[traded.date()], days[max(earlier)]
-        gap = abs(last - before)
-        if gap < 0.5:
-            return None, "the names exist; SPY's last two closes are too close to tell apart, run again another day"
-        near, far = abs(got - before), abs(got - last)
-        good = (True if near < far / 2 and near <= before * 0.002 else
-                False if far < near / 2 and far <= last * 0.002 else None)
-        return good, (f"SPY previous close {got:.2f}; last close {last:.2f}, the one before {before:.2f}"
-                      + (": near neither, run again another day" if good is None else ""))
+        text = f"SPY previous close {got:.2f}; last close {last:.2f}, the one before {before:.2f}"
+        if abs(last - before) <= (last + before) * CLOSE_TOLERANCE:
+            # the two ranges overlap: one value could count as either close
+            return UNCLEAR, (f"SPY moved only {abs(last / before - 1):.2%}, too little to tell the last close from "
+                             f"the one before; {text}")
+        good = (True if abs(got - before) <= before * CLOSE_TOLERANCE else
+                False if abs(got - last) <= last * CLOSE_TOLERANCE else None)
+        return good, text + (": near neither, run again another day" if good is None else "")
     item("U12", ("quotes",), fields)
 
     def hours():

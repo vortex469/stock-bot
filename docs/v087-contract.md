@@ -2,7 +2,7 @@
 
 **Status: FROZEN 2026-12-23,** on the owner's instruction, after the owner's answers
 (§9) and an independent gap check (§11). From here on it changes only by a dated
-amendment the owner approves.
+amendment the owner approves. Amendments so far: A-1, A-2, A-3 (§12).
 
 - **Base:** `main` at `37ca7fe` (v0.8.6). Branch `v0.8.7-wip`, worktree
   `~/stock-analyst-v087`. Separate from v0.6 (`v0.6-wip`), which merges `main`
@@ -166,6 +166,7 @@ prove what StockLens does, not what the token allows. So:
 | `schwab_token.json` | the app | access and refresh token, access expiry, login time, a random login id |
 | `schwab_state.json` | the app | no secrets: scope verdict, early rejection, last success and failure, pause, recent request times |
 | `schwab_token.lock`, `schwab_state.lock` | the app | empty |
+| `schwab_probe.json` *(A-2)* | the app | empty; written and deleted at the start of a login, to find a full disk before the login code is used |
 
 - **Modes:** all are 600; the app's files are created that way. The app refuses
   `schwab.env` or a token file that group or others can read.
@@ -175,6 +176,8 @@ prove what StockLens does, not what the token allows. So:
   be `https://127.0.0.1`, with an optional port and path, so the login code never
   goes to another machine.
 - **Nothing is written** to the folder while `schwab.env` does not exist.
+- **Scope too wide, state file not writable** *(A-2)*: the scope is marked in the token
+  file instead. If that fails too, the token file is deleted.
 - **Writing:** to a temporary file in the same folder, created with mode 600, then
   swapped in. A leftover temporary file is removed at the next login or renewal.
 - **Isolation:** `STOCKLENS_SCHWAB_DIR` moves the folder and is read at each use.
@@ -368,6 +371,21 @@ labelled with: Schwab up, Schwab down, and Schwab failing halfway.
 - `30m` on the Chart page.
 - `GET /api/schwab/status` and the line "Schwab: not set up".
 
+Added by A-1. None of these adds a network call:
+
+- Fired price and options alerts end with "(source: …)" (§1). The text is stored with
+  the fired alert, as before.
+- The report's portfolio table and the Portfolio and Dividends pages have a "Price
+  source" column, and prices show their time and delay (§5.1, §5.4). On phones (up to
+  560 px) the pages show the same texts as a list below the table instead.
+- `price_sources` is also in `/api/dividends` and in CLI `portfolio positions --prices`.
+- The payoff answer, its saved page and the CLI commands `chart` and `options payoff`
+  name the source (§5.3); new keys `source`, `data_class`, `chain_as_of_utc` and
+  `other_source`.
+- Every chart, also daily, shows its source and adjustment (§5.2).
+- **A changed value:** with a Finnhub price, the monitor stores Finnhub's previous
+  close, not Yahoo's.
+
 ---
 
 ## §6 Dashboard
@@ -444,8 +462,12 @@ committed. Fake secrets are recognisable marker strings.
 or raw replies.
 
 The check forces one token renewal and stops there if the scope is wider than
-market data. It then prints one line for each item: confirmed, WRONG, or "cannot
-be checked here" with the reason.
+market data. It then prints one line for each item: confirmed, WRONG, INCONCLUSIVE
+*(A-3)*, or "cannot be checked here" with the reason.
+
+**INCONCLUSIVE** *(A-3, U12 only)*: SPY's last two closes are so close that the reported
+previous close, compared within 0.2%, could be either one. This is not a WRONG and does
+not fail the check, but U12 is not confirmed until a later run says "confirmed".
 
 | Item | Unverified fact |
 |---|---|
@@ -546,3 +568,17 @@ A separate agent checked draft 2 against the code: 5 blocking, 11 significant an
 Three gaps needed a choice, made by the builder and open to the owner's
 correction: `30m` is added to the Chart page; options alerts use the same source as
 the Options page; the staleness rules for Yahoo and Finnhub stay as they are.
+
+---
+
+## §12 Amendments
+
+All three are the owner's decisions, dated 2026-12-22 in the owner's messages and
+applied on 2026-12-23.
+
+- **A-1** §5.6 names everything else that changes without Schwab. The monitor's change
+  to Finnhub's previous close was approved separately, as a real change.
+- **A-2** §3.1: the short-lived probe file, and where a scope that is too wide is marked
+  when the state file cannot be written.
+- **A-3** §7.3: `schwab check` prints INCONCLUSIVE for U12 when the day's move is too
+  small to tell the two cases apart.

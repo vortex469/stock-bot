@@ -220,14 +220,21 @@ function priceOrigin(o) {
     [o.source, priceWhen(o, fmtUtc), fallbackText(o)].filter(Boolean).join(' · '));
 }
 
+/* Phones: the "Price source" column is hidden (style.css) and this list below
+   the table shows the same texts, so no sideways scrolling is needed. */
+function priceOriginList(symbols, sources) {
+  return el('div', { class: 'price-origin-list' }, el('b', {}, 'Price sources'),
+    symbols.map((sym) => el('div', {}, el('span', { class: 'sym' }, sym), ' ', priceOrigin((sources || {})[sym]))));
+}
+
 /* Generic table: headers = [{label,num,cls}|string]; rows = arrays of cells.
    Cells may be raw values (wrapped in <td>) or pre-built nodes. */
 function table(headers, rows) {
   const hs = headers.map((h) => (typeof h === 'string' ? { label: h } : h));
-  const thead = el('thead', {}, el('tr', {}, hs.map((h) => el('th', { class: h.num ? 'num' : '' }, h.label))));
+  const thead = el('thead', {}, el('tr', {}, hs.map((h) => el('th', { class: [h.num ? 'num' : '', h.cls || ''].filter(Boolean).join(' ') }, h.label))));
   const tbody = el('tbody', {}, rows.map((r) => el('tr', {}, r.map((c, i) => {
-    if (c && c.nodeType) return el('td', { class: hs[i] && hs[i].num ? 'num' : '' }, c);
     const cls = [hs[i] && hs[i].num ? 'num' : '', hs[i] && hs[i].cls ? hs[i].cls : ''].filter(Boolean).join(' ');
+    if (c && c.nodeType) return el('td', { class: cls }, c);
     return el('td', cls ? { class: cls } : {}, c == null || c === '' ? '—' : String(c));
   }))));
   return el('div', { class: 'table-wrap' }, el('table', { class: 'data' }, thead, tbody));
@@ -2014,7 +2021,7 @@ VIEWS.portfolio = {
           [{ label: 'Symbol' }, { label: 'Shares', num: true }, { label: 'Avg cost', num: true },
            { label: 'Mkt value', num: true }, { label: 'Unreal P&L', num: true }, { label: 'Total P&L', num: true },
            { label: 'Return %', num: true }, { label: 'Dividends', num: true }, { label: 'Yield %', num: true }, { label: 'Realized', num: true },
-           { label: 'Price source' }],
+           { label: 'Price source', cls: 'col-price-source' }],
           syms.map((sym) => {
             const x = pos[sym] || {};
             return [
@@ -2029,6 +2036,7 @@ VIEWS.portfolio = {
               priceOrigin((p.price_sources || {})[sym]),
             ];
           })));
+        host.appendChild(priceOriginList(syms, p.price_sources));
       }
 
       /* transactions: newest first, inline edit, delete with confirm */
@@ -2400,7 +2408,7 @@ VIEWS.dividends = {
       else {
         host.appendChild(table(
           [{ label: 'Symbol' }, { label: 'Shares', num: true }, { label: 'Last div/share', num: true },
-           { label: 'Projected annual income', num: true }, { label: 'Yield %', num: true }, { label: 'Price source' }, { label: 'Basis' }],
+           { label: 'Projected annual income', num: true }, { label: 'Yield %', num: true }, { label: 'Price source', cls: 'col-price-source' }, { label: 'Basis', cls: 'col-basis' }],
           syms.map((sym) => {
             const x = proj[sym] || {};
             return [
@@ -2413,6 +2421,7 @@ VIEWS.dividends = {
               el('span', { class: 'faint', style: 'font-size:11px;white-space:normal' }, x.basis || 'estimate'),
             ];
           })));
+        host.appendChild(priceOriginList(syms, d.price_sources));
       }
       if (d.as_of_utc) host.appendChild(sourceLabel({ as_of_utc: d.as_of_utc }));
     }

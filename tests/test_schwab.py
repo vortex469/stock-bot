@@ -634,7 +634,7 @@ def check(fake, monkeypatch, capsys):
         code = schwab_cli.run("check")
         out = "".join(capsys.readouterr())
         assert not any(m in out for m in F.MARKERS)
-        return code, dict(re.findall(r"^(U\d+)\s+(confirmed|WRONG|cannot be checked here)", out, re.M)), out
+        return code, dict(re.findall(r"^(U\d+)\s+(confirmed|WRONG|INCONCLUSIVE|cannot be checked here)", out, re.M)), out
     return run
 
 
@@ -671,7 +671,6 @@ def _date(p, d, text):
 
 @pytest.mark.parametrize("item, want, change", [
     ("U12", "WRONG", lambda f, m: setattr(f, "previous_close", 605.0)),              # today's close
-    ("U12", SKIP, lambda f, m: f.daily[-1].update(close=600.3)),                     # too close to tell apart
     ("U12", SKIP, lambda f, m: m.setattr("stocklens.monitor.session_open", lambda *a: True)),
     ("U3", SKIP, lambda f, m: f.token.pop("expires_in")),
     ("U17", "WRONG", lambda f, m: f.script.update(expirationchain=lambda p, d: _date(p, d, "T00:00:00Z"))),
@@ -679,6 +678,7 @@ def _date(p, d, text):
     ("U9", SKIP, lambda f, m: f.script.update(pricehistory=400)),
     ("U12", SKIP, lambda f, m: setattr(f, "previous_close", 602.4)),
     ("U12", SKIP, lambda f, m: (f.daily[-1].update(close=610.0), setattr(f, "previous_close", 603.0))),
+    ("U12", SKIP, lambda f, m: (f.daily[-1].update(close=610.0), setattr(f, "previous_close", 607.0))),
 ])
 def test_check_never_confirms_what_it_did_not_see(fake, check, monkeypatch, item, want, change):
     change(fake, monkeypatch)
@@ -696,7 +696,7 @@ def _chain(p, **kw):
 
 
 @pytest.mark.parametrize("change", [
-    lambda f: (f.daily[-1].update(close=600.6), setattr(f, "previous_close", 600.15)),
+    lambda f: (f.daily[-1].update(close=605.0), setattr(f, "previous_close", 601.1)),
     lambda f: f.script.update(pricehistory=lambda p, d, old=f.script["pricehistory"]: 404 if p["frequency"] == 60 else old(p, d)),
     lambda f: f.script.update(chains=lambda p, d: _chain(p, underlyingPrice=None)),
 ])
@@ -704,6 +704,27 @@ def test_check_does_not_reject_what_the_app_accepts(fake, check, change):
     change(fake)
     code, verdicts, out = check()
     assert code == 0 and "WRONG" not in out and "NOT COMPLETE" not in out, out
+
+
+@pytest.mark.parametrize("last, reported, want", [
+    # closes 600 and `last`; ranges of 0.2% around each: 598.80-601.20 and, for 610, 608.78-611.22
+    (610.0, 601.19, "confirmed"), (610.0, 598.81, "confirmed"), (610.0, 601.21, SKIP), (610.0, 598.79, SKIP),
+    (610.0, 608.79, "WRONG"), (610.0, 611.21, "WRONG"), (610.0, 608.77, SKIP), (610.0, 611.23, SKIP),
+    # too small a move (the ranges touch up to 602.40): never confirmed, never WRONG, whatever is reported
+    (600.0, 600.0, "INCONCLUSIVE"), (600.6, 600.0, "INCONCLUSIVE"), (600.6, 600.6, "INCONCLUSIVE"),
+    (602.4, 600.0, "INCONCLUSIVE"), (602.4, 602.4, "INCONCLUSIVE"), (597.7, 597.7, "INCONCLUSIVE"),
+    (602.5, 600.0, "confirmed"), (602.5, 602.5, "WRONG"), (597.5, 597.5, "WRONG"),
+])
+def test_check_previous_close_limits(fake, check, last, reported, want):
+    fake.daily[-1].update(close=last)
+    fake.previous_close = reported
+    code, verdicts, out = check()
+    assert verdicts["U12"] == want, out
+    assert code == (0 if want in ("confirmed", "INCONCLUSIVE") else 1)
+    if want == "INCONCLUSIVE":
+        assert "15 confirmed, 0 wrong, 1 inconclusive (U12), 2 not checked (U4, U6)." in out
+        assert "too little to tell" in out and "U12 is not confirmed yet" in out
+        assert "WRONG" not in out and "NOT COMPLETE" not in out
 
 
 def test_check_with_schwab_down_is_not_complete(fake, check):
