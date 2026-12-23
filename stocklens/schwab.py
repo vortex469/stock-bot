@@ -340,7 +340,9 @@ def _ask_token(creds: Credentials, form: dict) -> dict:
     if status == 403:                               # a firewall, not a verdict on the login
         with contextlib.suppress(SchwabError):
             _record_failure("refused")
-        raise SchwabError("refused")
+        error = SchwabError("refused")
+        error.no_token = True                       # so no other request can work either
+        raise error
     if status >= 500:
         raise SchwabError("server_error")
     if status != 200:

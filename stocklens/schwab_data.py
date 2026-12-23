@@ -237,7 +237,7 @@ def quotes(symbols) -> tuple[dict, dict]:
             try:
                 reply = schwab.get("quotes", quote_params([wanted[s] for s in batch]))
             except SchwabError as exc:
-                if exc.code in _SLOW:       # Schwab is not answering: do not try the other batches
+                if exc.code in _SLOW or getattr(exc, "no_token", False):        # Schwab is not answering: do not try the other batches
                     _outage.update(at=time.monotonic(), code=exc.code)
                     reasons.update({s: exc.code for s in missing[i:]})
                     break

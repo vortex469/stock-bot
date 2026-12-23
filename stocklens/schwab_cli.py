@@ -239,7 +239,8 @@ def _judge(replies: dict, failed: dict, minutes: float | None, now: datetime, wa
         if gap < 0.5:
             return None, "the names exist; SPY's last two closes are too close to tell apart, run again another day"
         near, far = abs(got - before), abs(got - last)
-        good = True if near < far / 2 and near < gap else False if far < near / 2 and far < gap else None
+        good = (True if near < far / 2 and near <= before * 0.002 else
+                False if far < near / 2 and far <= last * 0.002 else None)
         return good, (f"SPY previous close {got:.2f}; last close {last:.2f}, the one before {before:.2f}"
                       + (": near neither, run again another day" if good is None else ""))
     item("U12", ("quotes",), fields)

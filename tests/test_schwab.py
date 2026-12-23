@@ -307,6 +307,19 @@ def test_a_token_server_error_does_not_end_the_login(fake, status, code):
     assert schwab.status()["state"] == "unavailable"
 
 
+def test_a_refused_renewal_is_asked_once_per_page(fake):
+    F.write_token(access_left=0)
+    fake.script["token"] = 403
+    names = [a + b for a in "ABCDEFGH" for b in "KLMNOPQRST"]
+    assert set(schwab_data.quotes(names)[1].values()) == {"refused"} and fake.count("token") == 1
+
+
+def test_a_refused_batch_does_not_stop_the_others(fake):
+    fake.script["quotes"] = 400
+    schwab_data.quotes([a + b for a in "ABCDEFGH" for b in "KLMNOPQRST"])
+    assert fake.count("quotes") == 4
+
+
 def test_a_token_429_honours_the_stated_time(fake):
     F.write_token(access_left=0)
     fake.script["token"] = (429, {"retry-after": "300"}, b"")
@@ -665,6 +678,7 @@ def _date(p, d, text):
     ("U18", "WRONG", lambda f, m: f.script.update(chains=lambda p, d: F.chain_reply("AAPL", "2028-01-21"))),
     ("U9", SKIP, lambda f, m: f.script.update(pricehistory=400)),
     ("U12", SKIP, lambda f, m: setattr(f, "previous_close", 602.4)),
+    ("U12", SKIP, lambda f, m: (f.daily[-1].update(close=610.0), setattr(f, "previous_close", 603.0))),
 ])
 def test_check_never_confirms_what_it_did_not_see(fake, check, monkeypatch, item, want, change):
     change(fake, monkeypatch)
