@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through A-2026-12-22-10). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through A-2026-12-22-11). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -12,8 +12,8 @@ is run by Claude Code outside the sandbox at each phase review.
 |---|---|
 | 0 Contract freeze (owner) | FROZEN rev 3, 2026-12-21; base v0.8.6 |
 | F1 LLM transport + redaction | APPROVED — reviewer found no major/significant issues; owner checks 1b and 5 passed (5: 26/26, ledger unchanged) |
-| A1 Citation fields | APPROVED by owner, including labels |
-| A2 Placeholder checker and renderer | Implemented; awaiting owner review and checks 1b and 5 |
+| A1 Citation fields | Date labels corrected; awaiting owner re-review |
+| A2 Placeholder checker and renderer | A-11 implemented for A2; awaiting owner re-review and checks 1b and 5 |
 
 ## F1 — 2026-12-21
 
@@ -458,6 +458,37 @@ instead of the preceding one. Fixed with three paired regressions. The word
 “one percent”. Final rerun: 1361 offline, 52 network, smoke 25/25, fixture + D4 31/31.
 
 ```text
+1 offline suite (sandbox)          PASS
+1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
+2 network suite                    PASS
+3 verify --offline                 PASS
+4 integration smoke (live)         PASS
+5 live acceptance (ro copy)        OWNER (not run in the sandbox: owner's ledger is hidden)
+6 fixture acceptance + D4          PASS
+gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live acceptance (ro copy)
+```
+
+## A2 review fixes — 2026-12-23 (A-2026-12-22-11)
+
+Based on `0813b69`, following `docs/reviews/v0.6-a2-review.md`:
+
+1. `9516ac9`: statement generation dates show as-of dates, and each TTM input
+   date identifies its own quarter. Aggregate TTM labels are unchanged.
+2. Applied the prose allowlist, HTML and split-word checks, new claim words
+   (including “one percent”), and narrower top, FY/CY and colon-list exemptions.
+3. Applied the eight new units and distinguished word-led bullets from signs.
+   The allowlist and HTML checks also reject disguised signs and units.
+   S7 web escaping and its tests remain due in A6.
+
+Gate 1 runs all nine unchanged reviewer programs, now including `a11.py`
+and `values.py`. A-11 went from 202 mismatches to zero (425 wrong, 63 correct,
+20 trial reports, 46 unscored); 200,000 random values had zero mismatches.
+Pre-commit review added two regressions for closing quotes and parentheses
+at clause ends after modified fractions. Final `scripts/run-gates.sh`:
+1412 offline, 52 network, smoke 25/25, fixture + D4 31/31.
+
+```text
+== summary
 1 offline suite (sandbox)          PASS
 1b owner_env tests                 OWNER (not run in the sandbox: installed Hermes skill)
 2 network suite                    PASS

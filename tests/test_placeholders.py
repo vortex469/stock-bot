@@ -101,3 +101,17 @@ def test_a11_package_years_and_character_boundaries():
     assert not citations.check(text, fields)['rejected']
     assert citations.check('2023', fields)['rejected']
     assert not citations.check('{f:東京}', {'東京': FIELDS['count']})['rejected']
+
+
+@pytest.mark.parametrize('unit', 'tn trn mm mil bil pct pts points'.split())
+def test_a11_units(unit):
+    for text in (f'{unit} {{f:cost}}', f'{{f:count}}\n**{unit}**', f'one-{unit}'):
+        assert citations.check(text, FIELDS)['rejected']
+
+
+def test_bullet_requires_a_word_on_its_own_line():
+    assert citations.check('({f:cost})\n- Growth: {f:payout}', FIELDS)['rejected']
+    for gap in ('\n- Growth: ', '\r\n  - **Growth:** ', '\n- _Payout_ '):
+        assert not citations.check('{f:cost}' + gap + '{f:payout}', FIELDS)['rejected']
+    for gap in (' - Growth: ', '\n- ', '\n- **', '\n-\nGrowth: ', '\n− Growth: '):
+        assert citations.check('{f:cost}' + gap + '{f:payout}', FIELDS)['rejected']

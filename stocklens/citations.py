@@ -253,8 +253,9 @@ _EMPHASIS = re.compile(r'(?<!\w)(\*{1,3}|_{1,3})([^*_\n]+?)\1(?!\w)')
 _YEAR_JOIN = re.compile(r'\b(?:early|mid|late|end|post|pre|\d{4})-(?=\d{4}\b)', re.I)
 _LIST = re.compile(r'^([ \t]*)([1-9]\d*)[.)](?=[ \t]+\S)')
 _HEADING = re.compile(r'^(?:#{1,6}[ \t]+\S|(\*\*|__).+\1$)')
+_BULLET = re.compile(r'[ \t*_`\])]*[\r\n][ \t\r\n]*-[ \t]+[*_]*[^\W\d_]')
 _UNIT = (r'percent|per[ \t]+cent|(?:basis|percentage)[\s-]+points?|bps?|pp|times|x|shares|'
-         r'k|m|mn|b|bn|t|thousand|million|billion|trillion')
+         r'k|m|mn|b|bn|t|thousand|million|billion|trillion|tn|trn|mm|mil|bil|pct|pts|points')
 _LABEL = re.compile(
     r'\b(?:(?:10[-–][KQ]|8[-–]K|Form +4)s?|Q[1-4]|[FC]Y *(?P<year>\d{4})|S&P +500|top +(?:100|[1-9]\d?)|'
     r'(?:company|etf)-v\d+|(?:first|second) +half|H[12])\b'
@@ -398,7 +399,8 @@ def _adjacent(before, after, kind):
     if kind == 'money' and left.rstrip().endswith('(') and right.lstrip().startswith(')'):
         return True
     left = _WRAP.sub(' ', left).rstrip(' :.').rstrip()
-    right = _WRAP.sub(' ', right).lstrip()
+    # A word-led bullet starts a new item; a bare dash still qualifies the figure.
+    right = '' if _BULLET.match(after) else _WRAP.sub(' ', right).lstrip()
     right = re.sub(r'^,?\s*in\s+', '', right, flags=re.I)
     # An en/em dash after a word, amount or reference is punctuation.
     if left.endswith(('–', '—')) and not re.search(r'[\w}%×)]([–—])$', before.rstrip('*_` ')):
