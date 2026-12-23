@@ -82,6 +82,25 @@ def test_recorded_labels(recording):
     assert_labels(package_fields(json.loads(recording.read_text())))
 
 
+@pytest.mark.parametrize('frequency', ['annual', 'quarterly', 'ttm'])
+def test_statement_generation_is_not_a_reporting_period(frequency):
+    from stocklens.citations import package_fields
+
+    field = package_fields(load('public', 'AAPL'))[f'statements.{frequency}.generated_at_utc']
+    assert field['label'].endswith('generation time in UTC, as of 2026-12-21')
+    assert field['period_end'] == '2026-12-21'
+
+
+def test_ttm_component_dates_are_quarters():
+    from stocklens.citations import package_fields
+
+    fields = package_fields(load('public', 'AAPL'))
+    for i, date in enumerate(['2025-12-31', '2026-03-31', '2026-06-30', '2026-09-30']):
+        field = fields[f'statements.ttm.ttm.periods_used.{i}']
+        assert field['label'].endswith(f', Quarter ended {date}')
+        assert field['period_end'] == date
+
+
 def test_period_labels():
     from stocklens.citations import package_fields
 

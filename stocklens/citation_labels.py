@@ -156,6 +156,10 @@ def _payout_span(row, as_of):
 
 
 def _span(path, row, package, period):
+    if path[0] == 'statements' and path[-1] == 'generated_at_utc':
+        return (f'as of {period}' if period else _UNSTATED), period
+    if path[:4] == ('statements', 'ttm', 'ttm', 'periods_used'):
+        return _reporting_period(period, 'quarterly'), period
     if path == ('health', 'cash_burn_quarterly'):
         return 'last four quarters', period
     if path == ('dividends', 'cagr'):
