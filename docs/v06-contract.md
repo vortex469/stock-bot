@@ -1,6 +1,6 @@
 # StockLens v0.6 "AI Analyst" (release 0.9.0) — CONTRACT
 
-**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-22-10 (§10).**
+**Status: FROZEN rev 3, 2026-12-21 (owner decisions of 2026-12-21 applied), as amended by A-2026-12-21-1 through A-2026-12-22-11 (§10).**
 From here on, changes happen only by a dated amendment (A-YYYY-MM-DD-n) that the
 owner approves (§10). If the builder finds the contract wrong, it stops and
 proposes an amendment; it never works around the text.
@@ -335,25 +335,42 @@ with currency, scale and unit. *(Number format added by A-2026-12-22-10.)*
   forms), bare `hundred`/`thousand`/`million`/`billion`/`trillion`,
   `hundreds of`, fractions (`a quarter`, `two thirds`, `a fifth`) and
   `double-digit` and similar.
+- **Also claims** *(A-2026-12-22-11)*:
+  - `twice` and `thrice`;
+  - a fraction with a word in between: `a`, `an` or `one`, any one word, then
+    a fraction word, when `of` or the end of the clause follows (`a full third
+    of sales`, `rose a further fifth`). `quarter` counts only before `of`, so
+    `a strong quarter` and `a strong third quarter` pass;
+  - `one` directly before a unit or currency word of point 4 (`one percent`,
+    `one-percent`, `one dollar`).
 - **Exempt** *(carried over from A-5 to A-8)*. Only the matched label is
   exempt, not a figure around it:
   - `10-K`, `10-Q`, `8-K`, `Form 4`, their plurals, and the en-dash forms;
   - `Q1`–`Q4`, `H1`/`H2`, `first half`/`second half`, `FY`/`CY` plus a year;
-  - `S&P 500`, `top N`, known ticker symbols containing digits, and the
+  - `FY`/`CY` only with a year that appears in the package: in a path, period,
+    `as_of` or date value of any field supplied to the checker *(A-2026-12-22-11)*;
+  - `S&P 500`, `top N` with N up to 100 *(A-2026-12-22-11)*, known ticker symbols containing digits, and the
     method names `company-vN` and `etf-vN`;
   - `out of 100` after a placeholder;
   - a year or a full date that matches the `as_of` or period of a field used
     in the text;
   - list markers (`1.`, `2)`) at the start of the text, after a blank line,
-    and after a line ending in `.`, `:`, `;`, `!` or `?`. Also after a
-    heading, a bold line or a list item, but only if the number is 1 or the
-    previous marker at the same indentation + 1.
+    and after a line ending in `.`, `;`, `!` or `?`. Also after a line ending
+    in `:` *(A-2026-12-22-11)*, a heading, a bold line or a list item, but only if the number
+    is 1 or the previous marker at the same indentation + 1.
 
 **4. Next to a placeholder.** A sign, unit, magnitude, currency word or code,
 or an attached letter is a reject, also across a line break, bracket,
 emphasis or repeated placeholder.
 
 - `shares` is included: the renderer writes it.
+- **Unit words** also include `tn`, `trn`, `mm`, `mil`, `bil`, `pct`, `pts` and
+  `points`. With these the unit list is frozen, like the direction list: unit
+  words it lacks are known limits, not A2 blockers. *(A-2026-12-22-11)*
+- **Bullets:** `- ` at the start of a line and followed by a word is a bullet,
+  not a minus after the previous placeholder. The word may be in emphasis
+  (`- **Growth:** …`). Directly before a placeholder (`- {f:path}`) it is a
+  reject. *(A-2026-12-22-11)*
 - A money placeholder alone in brackets, `({f:path})`, is a reject: it reads
   as an accounting negative.
 - Not units *(carried over from A-8)*: a hyphenated word that only starts with
@@ -403,10 +420,22 @@ both kinds of word at once.
 **6. Text fields.** Digits in text fields are masked before they enter the
 DATA block, so the LLM cannot quote a figure that has no field.
 
-**7. Typographic equivalents** *(carried over from A-7 and A-8)*.
-Non-breaking and thin spaces (U+00A0, U+202F, U+2009) are ordinary spaces, the
-non-breaking hyphen (U+2011) is `-`, and full-width digits, `％` and `．` equal
-their ASCII forms.
+**7. Characters** *(rewritten by A-2026-12-22-11; the equivalents are carried
+over from A-7 and A-8)*. These rules cover the text outside placeholders.
+
+- **Normalised first:** non-breaking and thin spaces (U+00A0, U+202F, U+2009)
+  are ordinary spaces, and the non-breaking hyphen (U+2011) is `-`.
+- **Allowed:** `A`–`Z`, `a`–`z`, accented Latin letters (U+00C0–U+024F without
+  `×` and `÷`), `0`–`9`, space, tab, line breaks, ASCII punctuation, and
+  `‘ ’ “ ” – — − …`. Braces and digits stay subject to points 1 and 3.
+- **Anything else rejects the text:** other alphabets, emoji, invisible
+  characters, combining marks, ligatures, other symbols, and full-width forms.
+  Full-width digits, `％` and `．` are no longer read as ASCII.
+- **HTML rejects the text:** a tag or comment (`<` directly before a letter,
+  `/`, `!` or `?`) and an entity (`&#53;`, `&#x35;`, or `&name;` where HTML
+  defines the name). `AT&T` and `M&A;` pass.
+- **Formatting marks inside a word are a reject:** any of `` * _ ` ~ \ [ ] ``
+  between two letters or digits (`fi**ve**`, `do**ubled**`).
 
 **8. Retry.** If anything is rejected, retry once. The retry prompt lists each
 problem and says: use the right field or delete the statement; never
@@ -644,6 +673,24 @@ A read-only section: `analyst`, `ask`, `company research`, `score` and
   *(A-2026-12-21-1)*
 - **S6 The builder** never reads the key. In the Hermes sandbox, provider
   keys are not passed through, so LLM live checks are owner checks (§7).
+- **S7 Model text on web pages** *(A-2026-12-22-11)*. `check()` and `render()` do not make
+  text safe for HTML. Every page that shows AI text or a citation (`#/analyst`,
+  and Q&A in C2) follows four rules:
+  1. **Escape the whole rendered text**, not only the model's words. A currency
+     code, sector name or path from a data provider can carry HTML too.
+  2. **Escape the citation chips:** path, label, period, value and source, in
+     text and in attributes.
+  3. **Build the page with the dashboard's `el()` helper**, never `innerHTML`
+     or another call that parses HTML.
+  4. **No raw HTML, links or images** if Markdown is formatted.
+  - **Tests**, at least one per rule: (1) `<script>`, `<img onerror>` and
+    `<iframe>` in the model text and in a provider value appear as literal
+    text and create no element; (2) a label, path or source with quotes and
+    `onmouseover=` adds no attribute; (3) the view code has no `innerHTML`,
+    `outerHTML`, `insertAdjacentHTML` or `document.write`; (4)
+    `[x](javascript:…)`, `![x](…)` and raw tags create no link, image or tag.
+  - These tests call the view directly. They do not rely on `check()` having
+    rejected the text, or on the CSP.
 
 ---
 
@@ -676,11 +723,11 @@ summary in `docs/v06-progress.md`, commit on `v0.6-wip`, then STOP.
 | **0** | Owner freezes this contract | marked FROZEN + date |
 | **F1** | `llm.py` transport + redaction; `/api/ai` moved onto it | S1–S3, S5 tests (sentinel key never in prompt, log, error or cache); existing AI tests green; no behaviour change besides redaction and the A-2026-12-21-1 changes (ordinary "bearer" text allowed, opt-in https with verification, 2 MiB reply cap, distinct error messages, proxies ignored) |
 | **A1** | `citations.package_fields` (+ `intel.` flattening) | every recorded package and recorded snapshot flattens; kinds, units and `pct` scales right on a hand-checked list of 40 fields (A-2026-12-21-2) |
-| **A2** | Reopened *(A-2026-12-21-9)*: field labels (§3.1), and `render()` and `check()` (§3.2) in place of the typed-value matcher | the review set converted to placeholders (`tests/review/a2/`) passes, and every numeric field of all recorded packages renders correctly against independently computed expected strings. Gaps in the frozen direction list do not block |
+| **A2** | Reopened *(A-2026-12-21-9)*: field labels (§3.1), and `render()` and `check()` (§3.2) in place of the typed-value matcher | the review set converted to placeholders (`tests/review/a2/`) passes, including `a11.py` and `values.py` *(A-2026-12-22-11)*, and every numeric field of all recorded packages renders correctly against independently computed expected strings. Gaps in the frozen direction list do not block |
 | **A3** | Data-only fallback, a template written with placeholders *(A-2026-12-21-9)* | same renderer and checker; passes for all 4 recorded packages; P1 scan clean |
 | **A4** | Report builder: prompt `analyst-v1`, attempt → validate → retry → fallback; DATA block with labels and masked text; placeholder prompt and retry wording of §3.2; reasoning off, 300 s per call *(A-2026-12-21-9)* | fake-LLM cases: pass 1st try, pass on retry, fallback after 2 fails, LLM down; ≤ 2 calls; rejected text never returned; injection tests §3.8 pass |
 | **A5** | Report cache (E) | key components, daily rebuild, owner refresh, "generated X ago", cap and eviction, nothing secret on disk |
-| **A6** | Surfaces: routes, `stocklens analyst`, `#/analyst` (Refresh, "generated X ago"), background generation with status, AI commentary label *(A-2026-12-21-9)*, skill text; gate 8 script `scripts/acceptance_v06_llm.py` | route auth + 422s; with a blocked fake LLM the routes still answer at once and a second generation does not start alongside the first; view tests (node); D4 phone; gate 8 runs (owner check) with O1 threshold and rejection-rate log |
+| **A6** | Surfaces: routes, `stocklens analyst`, `#/analyst` (Refresh, "generated X ago"), background generation with status, AI commentary label *(A-2026-12-21-9)*, skill text; gate 8 script `scripts/acceptance_v06_llm.py` | route auth + 422s; with a blocked fake LLM the routes still answer at once and a second generation does not start alongside the first; view tests (node), including the S7 escaping tests *(A-2026-12-22-11)*; D4 phone; gate 8 runs (owner check) with O1 threshold and rejection-rate log |
 | **B1** | `xbrl.py` hardened parser | EVIL refused; size limit; facts, contexts and dimensions from SEGCO |
 | **B2** | Segments (10-K) | S1–S3 of rev 1 |
 | **B3** | Customer concentration (10-K) | C1–C2 of rev 1 |
@@ -872,6 +919,25 @@ C1 does not start before that report.
   independently computed strings, so the text must be fixed.
 - **Test:** `tests/review/a2/a9/oracle.py`. No expected value changed.
 
+### A-2026-12-22-11 — A2 review: characters, claim words, bullets, web safety (approved by the owner 2026-12-22)
+
+- **§3.2 point 7:** only the listed characters are allowed. Other alphabets,
+  emoji, invisible characters, full-width forms, HTML tags and entities, and
+  formatting marks inside a word are rejects.
+- **§3.2 point 3:** `twice`, `thrice`, fractions with a word in between and
+  `one` before a unit are claims. `top N` goes up to 100, FY years must appear
+  in the package, and list markers after a colon must be 1 or the next number.
+- **§3.2 point 4:** eight unit words added, then the list is frozen. A
+  line-start `- ` before a word is a bullet.
+- **§6 S7:** four escaping rules with tests, required in A6.
+- **Why:** the review of `531c6cb` got typed number words, wrong units and
+  signs past the checker (`docs/reviews/v0.6-a2-review.md`).
+- **Detail filled in by the reviewer**, where the approval left room: the exact
+  character ranges and marks; which fractions leave `a strong quarter` alone;
+  emphasis allowed after a bullet; `CY` treated like `FY`; S7 also covers
+  Q&A pages.
+- **Test:** `tests/review/a2/a11.py`.
+
 ## §11 Decisions log
 
 - 2026-12-21 rev 2: Q1–Q6 (§0.2).
@@ -886,3 +952,4 @@ C1 does not start before that report.
 - 2026-12-21 A-2026-12-21-8 approved by the owner (§10).
 - 2026-12-22 A-2026-12-21-9 approved by the owner (§10).
 - 2026-12-22 A-2026-12-22-10 approved by the owner (§10).
+- 2026-12-22 A-2026-12-22-11 approved by the owner (§10).

@@ -51,13 +51,15 @@ def accept_problem(text, fields, figures):
 
 
 def reject_problem(text, fields, wants):
-    """None if exactly these things are rejected: '{f:path}' for a placeholder, anything else for typed text."""
+    """None if exactly these things are rejected: '{f:path}' for a placeholder, anything else for typed text.
+
+    A currency sign next to a placeholder may also be reported on its own, as a character A-2026-12-22-11 does not allow."""
     got = citations.check(text, fields)['rejected']
 
     def same(want, entry):
         if want.startswith('{f:'):
             return entry['path'] == want[3:-1] or want[3:-1] in entry['written']
         return bool(entry['written']) and (want in entry['written'] or entry['written'] in want)
-    if got and all(any(same(w, e) for e in got) for w in wants) and all(any(same(w, e) for w in wants) for e in got):
+    if got and all(any(same(w, e) for e in got) for w in wants) and all(any(same(w, e) for w in wants) or e['written'] in tuple('€£¥₹') for e in got):
         return None
     return f'rejected {got}, want {wants}'

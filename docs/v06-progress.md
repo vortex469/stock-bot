@@ -470,6 +470,22 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 
 ## Amendments
 
+### A-2026-12-22-11 — A2 review decisions (APPROVED by the owner 2026-12-22)
+
+**Approval:** approved by the owner on 2026-12-22. Applied to
+`docs/v06-contract.md` §3.2 points 3, 4 and 7, §6 S7, §8 (A2, A6), §10 and §11.
+
+**What:** an allowed-character list, more claim words, eight unit words (then
+frozen), hyphen bullets, tighter list markers, `top N` and FY years, and four
+escaping rules for A6. Review: `docs/reviews/v0.6-a2-review.md`.
+
+**For A2:** make `tests/review/a2/a11.py` pass (202 mismatches at `531c6cb`) and
+add `a11.py` and `values.py` to `tests/test_a2_reviewer.py`. The other seven
+scripts must still pass.
+
+**Not covered:** the two false A1 labels (finding 1 of the review) still block,
+and need their own commit. The gaps listed in the review await the owner.
+
 ### A-2026-12-22-10 — number format (APPROVED by the owner 2026-12-22)
 
 **Approval:** approved by the owner on 2026-12-22 as the A2 standard. Applied
