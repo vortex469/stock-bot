@@ -1,7 +1,8 @@
 """Market-hours monitoring with provider rate-limit enforcement.
 
 Design rules (v0.2 requirement 6):
-- All market data flows through stocklens.data (Yahoo) and data.finnhub_quote
+- All market data flows through stocklens.data (Schwab when connected, Yahoo)
+  and data.finnhub_quote
   — no duplicate fetching logic anywhere in this module.
 - Token-bucket rate limiter per provider, shared process-wide, so the monitor
   can never exceed provider limits even if the dashboard and CLI run together.
@@ -44,6 +45,11 @@ NYSE_HOLIDAYS = {
     "2028-07-04", "2028-09-04", "2028-11-23", "2028-12-25",
 }
 
+# Static NYSE 13:00 closes, 2026-2028 (verify annually!). Used for Schwab data
+# only: is_market_open() keeps its v0.2 meaning.
+NYSE_EARLY_CLOSES = {"2026-11-27", "2026-12-24", "2027-11-26", "2028-07-03", "2028-11-24"}
+EARLY_CLOSE_MIN = 13 * 60
+
 MARKET_OPEN_MIN = 9 * 60 + 30    # 09:30 ET, minutes from midnight
 MARKET_CLOSE_MIN = 16 * 60       # 16:00 ET
 
@@ -60,6 +66,18 @@ def is_market_open(now_utc: datetime | None = None) -> bool:
         return False
     mins = local.hour * 60 + local.minute
     return MARKET_OPEN_MIN <= mins < MARKET_CLOSE_MIN
+
+
+def in_regular_session(local: datetime) -> bool:
+    """True when a New York time lies in 09:30-16:00 (13:00 on early closes)."""
+    close = EARLY_CLOSE_MIN if local.date().isoformat() in NYSE_EARLY_CLOSES else MARKET_CLOSE_MIN
+    return MARKET_OPEN_MIN <= local.hour * 60 + local.minute < close
+
+
+def session_open(now_utc: datetime | None = None) -> bool:
+    """is_market_open() that also knows early closes."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    return is_market_open(now_utc) and in_regular_session(now_utc.astimezone(NY))
 
 
 class RateLimiter:
@@ -171,6 +189,37 @@ def classify_staleness(source: str, fetched_utc: str | None,
     return "stale"
 
 
+def quote_staleness(q: dict, market_open: bool, now_utc: datetime | None = None) -> str:
+    """Label of a ``data`` quote. Schwab quotes are judged by the price's own
+    time while the market is open (docs/v087-contract.md §5.1); the rule for
+    Yahoo and Finnhub is classify_staleness, unchanged."""
+    if q.get("source") != "schwab":
+        return classify_staleness(q.get("source") or "", q.get("fetched_at_utc"), market_open, now_utc)
+    now_utc = now_utc or datetime.now(timezone.utc)
+    is_open = market_open and in_regular_session(now_utc.astimezone(NY))
+    at = q.get("quote_time_utc") if is_open else q.get("fetched_at_utc")
+    if is_open and q.get("delay") == "realtime" and at:
+        if (now_utc - datetime.fromisoformat(at)).total_seconds() <= 120:
+            return "realtime"
+    return classify_staleness("schwab", at, is_open, now_utc)
+
+
+def _entry(sym: str, q: dict, market_open: bool) -> dict:
+    """Cache entry of a Yahoo or Schwab quote."""
+    entry = {"symbol": sym, "price": q.get("last_price"), "previous_close": q.get("previous_close"),
+             "day_low": q.get("day_low"), "day_high": q.get("day_high"), "volume": q.get("volume"),
+             "source": q.get("source") or "yahoo", "ts_utc": q.get("fetched_at_utc"),
+             "quote_time_utc": q.get("quote_time_utc"), "delay": q.get("delay") or "delayed",
+             "volume_source": q.get("source") or "yahoo"}
+    if q.get("fallback"):
+        entry["fallback"] = q["fallback"]
+    if entry["price"] is not None:
+        entry["change"] = entry["price"] - entry["previous_close"] if entry["previous_close"] else None
+        entry["change_pct"] = _pct(entry["change"], entry["previous_close"])
+    entry["staleness"] = quote_staleness(q, market_open)
+    return entry
+
+
 def _pct(change, base):
     try:
         if change is None or base in (None, 0):
@@ -184,13 +233,21 @@ def refresh_once(cfg: MonitorConfig, state: dict, limiter: RateLimiter | None = 
                  cfg_path: Path | None = None, state_path: Path | None = None) -> dict:
     """Fetch one round of quotes for all configured symbols. Mutates+returns state."""
     from . import data as _data
+    from . import schwab_data
 
     limiter = limiter or RateLimiter()
     market_open = is_market_open()
     now_iso = datetime.now(timezone.utc).isoformat()
     cache = state.setdefault("cache", {})
 
+    # Schwab first, in one request; only the symbols it does not serve use the
+    # Yahoo and Finnhub budgets.
+    schwab_quotes, reasons = schwab_data.quotes(cfg.symbols)
+
     for sym in cfg.symbols:
+        if sym.upper() in schwab_quotes:
+            cache[sym] = _entry(sym, schwab_quotes[sym.upper()], market_open)
+            continue
         if not limiter.allow("yahoo"):
             prev = cache.get(sym, {})
             prev["deferred"] = True
@@ -198,24 +255,13 @@ def refresh_once(cfg: MonitorConfig, state: dict, limiter: RateLimiter | None = 
         prev = cache.get(sym, {})
         entry: dict = {"symbol": sym}
         try:
-            q = _data.get_quote(sym)
-            entry.update({
-                "price": q.get("last_price"),
-                "previous_close": q.get("previous_close"),
-                "day_low": q.get("day_low"),
-                "day_high": q.get("day_high"),
-                "volume": q.get("volume"),
-                "source": "yahoo",
-                "ts_utc": q.get("fetched_at_utc"),
-            })
-            if entry.get("change_pct") is None and entry.get("price") is not None:
-                entry["change"] = (entry["price"] - entry["previous_close"]
-                                   if entry.get("previous_close") else None)
-                entry["change_pct"] = _pct(entry["change"], entry.get("previous_close"))
+            entry = _entry(sym, {**_data.get_quote(sym), "source": "yahoo"}, market_open)
         except Exception as exc:  # noqa: BLE001 — one bad symbol must not kill the round
             entry = {"symbol": sym, "error": f"{type(exc).__name__}: {exc}",
                      "source": prev.get("source"), "ts_utc": prev.get("ts_utc"),
-                     **{k: prev[k] for k in ("price", "change_pct") if k in prev}}
+                     **{k: prev[k] for k in ("price", "change_pct", "quote_time_utc", "delay") if k in prev}}
+        if sym.upper() in reasons:
+            entry["fallback"] = schwab_data.fallback_note(reasons[sym.upper()])
 
         # Finnhub overlay when keyed (real-time-ish); rate-limited, best-effort.
         if config.finnhub_available() and limiter.allow("finnhub"):
@@ -230,6 +276,9 @@ def refresh_once(cfg: MonitorConfig, state: dict, limiter: RateLimiter | None = 
                         "day_high": fq.get("high", entry.get("day_high")),
                         "source": "finnhub",
                         "ts_utc": fq.get("fetched_at_utc"),
+                        "previous_close": fq.get("previous_close"),
+                        "quote_time_utc": fq.get("quote_time_utc"),
+                        "delay": fq.get("delay") or "realtime",
                     })
             except Exception:  # noqa: BLE001
                 pass

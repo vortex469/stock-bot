@@ -46,8 +46,8 @@ OFFERED = [(tf, p) for tf in CHART_TIMEFRAMES for p in INTRADAY_PERIODS.get(tf, 
 DAYS = {"1d": 1, "5d": 5, "7d": 7, "60d": 60, "730d": 730, "1mo": 31, "3mo": 92, "6mo": 183,
         "1y": 366, "2y": 731, "5y": 1827, "10y": 3653}
 ANALYZE_TIMEFRAMES = _js_list("ANALYZE_TIMEFRAMES")
-FREQ = {"1m": "min", "5m": "5min", "15m": "15min", "1h": "h", "1d": "B", "1wk": "W-FRI"}
-INTRADAY = {"1m", "5m", "15m", "1h"}
+FREQ = {"1m": "min", "5m": "5min", "15m": "15min", "30m": "30min", "1h": "h", "1d": "B", "1wk": "W-FRI"}
+INTRADAY = {"1m", "5m", "15m", "30m", "1h"}
 
 
 def _bars(tf, n=240, seed=5):

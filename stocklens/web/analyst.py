@@ -163,11 +163,13 @@ def build_context(symbol: str | None = None) -> dict:
     if symbol:
         sym = symbol.strip().upper()
         ctx["symbol"] = sym
-        quote = data.get_quote(sym)
+        quote = data.market_quote(sym)
         if quote and not quote.get("error"):
             ctx["quote"] = {
                 "source": quote.get("source"),
                 "fetched_at_utc": quote.get("fetched_at_utc"),
+                "quote_time_utc": quote.get("quote_time_utc"),
+                "delay": quote.get("delay"),
                 "last_price": quote.get("last_price"),
                 "previous_close": quote.get("previous_close"),
                 "day_high": quote.get("day_high"),

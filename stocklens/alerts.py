@@ -313,6 +313,7 @@ def _evaluate_v4(alert, kind, sym, thr, param, options_fetch):
     if not isinstance(pkg, dict):
         return _no("options package unavailable")
     analysis = pkg.get("analysis") or {}
+    src = f" (source: {pkg['source']})" if pkg.get("source") else ""
 
     try:
         if kind in ("pcr_above", "pcr_below"):
@@ -327,7 +328,7 @@ def _evaluate_v4(alert, kind, sym, thr, param, options_fetch):
             pcr = float(pcr)
             fired = pcr > thr if kind == "pcr_above" else pcr < thr
             op = ">" if kind == "pcr_above" else "<"
-            return fired, pcr, f"PCR(volume) {pcr:.3f} vs {op} {thr}"
+            return fired, pcr, f"PCR(volume) {pcr:.3f} vs {op} {thr}{src}"
 
         if kind in ("atm_iv_above", "atm_iv_below"):
             iv_pct = _atm_iv_percent(analysis)
@@ -335,7 +336,7 @@ def _evaluate_v4(alert, kind, sym, thr, param, options_fetch):
                 return _no("ATM implied volatility unavailable")
             fired = iv_pct > thr if kind == "atm_iv_above" else iv_pct < thr
             op = ">" if kind == "atm_iv_above" else "<"
-            return fired, float(iv_pct), f"ATM IV {iv_pct:.1f}% vs {op} {thr}%"
+            return fired, float(iv_pct), f"ATM IV {iv_pct:.1f}% vs {op} {thr}%{src}"
 
         if kind == "uoa":
             uoa = analysis.get("unusual_activity") or {}
@@ -358,7 +359,7 @@ def _evaluate_v4(alert, kind, sym, thr, param, options_fetch):
             detail = (
                 f"{len(events)} unusual-activity event(s); latest "
                 f"{latest.get('type', '?')} strike {latest.get('strike', '?')} "
-                f"vol/OI {latest.get('vol_oi_ratio', 'n/a')}"
+                f"vol/OI {latest.get('vol_oi_ratio', 'n/a')}{src}"
             )
             return True, (obs if obs is not None else None), detail
 
@@ -409,17 +410,18 @@ def _evaluate(alert: dict, quotes: dict, indicator_fetch=None, benchmark_fetch=N
     if q is None or q.get("last_price") is None:
         return False, None, "no quote available"
     price = float(q["last_price"])
+    src = f" (source: {q['source']})" if q.get("source") else ""
     if kind == "price_above":
-        return price > thr, price, f"price {price} vs > {thr}"
+        return price > thr, price, f"price {price} vs > {thr}{src}"
     if kind == "price_below":
-        return price < thr, price, f"price {price} vs < {thr}"
+        return price < thr, price, f"price {price} vs < {thr}{src}"
     if kind in ("change_pct_above", "change_pct_below"):
         pc = q.get("previous_close")
         if not pc:
             return False, None, "previous_close unavailable"
         chg = (price - float(pc)) / float(pc) * 100
         fired = chg > thr if kind == "change_pct_above" else chg < thr
-        return fired, chg, f"change {chg:+.2f}% vs {thr:+.2f}%"
+        return fired, chg, f"change {chg:+.2f}% vs {thr:+.2f}%{src}"
     if indicator_fetch is None:
         return False, None, "indicator data unavailable"
     try:
@@ -447,7 +449,7 @@ def _evaluate(alert: dict, quotes: dict, indicator_fetch=None, benchmark_fetch=N
 def check_alerts(path=None, quote_fetch=None, indicator_fetch=None, options_fetch=None) -> list[dict]:
     """Evaluate all active alerts against live quotes.
 
-    quote_fetch: callable(symbol) -> quote dict (defaults to stocklens.data.get_quote).
+    quote_fetch: callable(symbol) -> quote dict (defaults to stocklens.data.market_quote).
     indicator_fetch: callable(symbol) -> df (defaults to 6mo daily history).
     options_fetch: callable(symbol) -> options_package dict (defaults to
     options_intel.options_package without payoffs — v0.4 conditions only).
@@ -455,11 +457,11 @@ def check_alerts(path=None, quote_fetch=None, indicator_fetch=None, options_fetc
     """
     init_db(path)
     if quote_fetch is None:
-        from .data import get_quote
+        from .data import market_quote
 
         def quote_fetch(symbol):  # noqa: E301
             try:
-                return get_quote(symbol)
+                return market_quote(symbol)
             except Exception:
                 return None
 

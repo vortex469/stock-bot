@@ -88,6 +88,13 @@ clients as a generic 503, never echoed.
 | `#/alerts` | Alert CRUD + on-demand check |
 | `#/ai` | Local LLM chat — interprets engine-computed figures only |
 
+**Schwab status (v0.8.7).** The Market page has one line: not set up, connected with
+the days left, unavailable, login needed or expired. From 48 hours before the login
+expires, and when it has expired or allows more than market data, every page shows a
+warning; it can be closed for the day. Log in with `stocklens schwab login` in a
+terminal; the dashboard has no login form and needs no restart. API:
+`GET /api/schwab/status` (local files only, no secrets).
+
 ### v0.5 company research API
 
 All routes are session-authenticated (`Depends(require_session)`) and covered

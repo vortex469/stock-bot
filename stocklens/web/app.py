@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -25,8 +26,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from stocklens import (alerts, analysis, charts, company, config, data,
-                       monitor, options_intel, scenarios, screener, sec, ta,
-                       valuation, __version__)
+                       monitor, options_intel, scenarios, schwab, schwab_data, screener,
+                       sec, ta, valuation, __version__)
 from stocklens.portfolio import HELD_EPS, PortfolioDB
 from stocklens.web import analyst, auth
 from stocklens.web.auth import require_session
@@ -39,6 +40,7 @@ _PROVIDER_MAX_CALLS = 14
 # every timeframe the Chart / Analyze pages offer (web/static/app.js), all
 # keys of config.TIMEFRAMES; "1wk" is the weekly key ("1w" was never valid)
 _TIMEFRAMES = {"1m", "5m", "15m", "1h", "1d", "1wk"}
+_CHART_TIMEFRAMES = _TIMEFRAMES | {"30m"}       # v0.8.7: the Chart page only
 
 
 # --------------------------------------------------------------------------- #
@@ -102,6 +104,7 @@ class _ProviderGuard(BaseHTTPMiddleware):
         "/api/login", "/api/logout", "/api/health",
         "/api/monitor", "/api/monitor/config",
         "/api/portfolio/intelligence/config",      # local file only
+        "/api/schwab/status",                      # local files only
     })
     _CHEAP_DELETE = re.compile(r"^/api/alerts/\d+$")
 
@@ -140,32 +143,63 @@ def _symbol(path_value: str) -> str:
     return sym
 
 
-def _history(sym: str, timeframe: str, period: str) -> dict:
-    if timeframe not in _TIMEFRAMES:
-        raise HTTPException(status_code=400, detail=f"timeframe must be one of {sorted(_TIMEFRAMES)}")
+def _history(sym: str, timeframe: str, period: str, chart: bool = False) -> dict:
+    """Bars for a page. Only the chart may use Schwab (v0.8.7 contract §1)."""
+    allowed = _CHART_TIMEFRAMES if chart else _TIMEFRAMES
+    if timeframe not in allowed:
+        raise HTTPException(status_code=400, detail=f"timeframe must be one of {sorted(allowed)}")
+    fetch = data.fetch_chart_history if chart else data.fetch_history
     try:
-        return data.fetch_history(sym, timeframe=timeframe, period=period or None)
+        return fetch(sym, timeframe=timeframe, period=period or None)
     except Exception as exc:  # noqa: BLE001 — surface as 502 with detail
         raise HTTPException(status_code=502, detail=f"{type(exc).__name__}: {exc}")
 
 
-def _price_map(symbols: list[str]) -> dict[str, float]:
-    """Best-effort current prices; missing symbols are simply absent."""
-    out: dict[str, float] = {}
-    for sym in symbols:
-        try:
-            q = data.get_quote(sym)
-            if q and not q.get("error") and q.get("last_price") is not None:
-                out[sym] = float(q["last_price"])
-        except Exception:
-            continue
+def _quote_map(symbols: list[str]) -> dict[str, dict]:
+    """Best-effort current quotes; symbols without a price are simply absent."""
+    return {sym: q for sym, q in data.market_quotes(symbols).items()
+            if isinstance(q, dict) and not q.get("error") and q.get("last_price") is not None}
+
+
+def _price_sources(quotes: dict[str, dict]) -> dict:
+    """Where each price came from, and one summary for the whole table."""
+    each = {sym: {"source": q.get("source") or "yahoo", "quote_time_utc": q.get("quote_time_utc"),
+                  "fetched_at_utc": q.get("fetched_at_utc"), "delay": q.get("delay") or "delayed",
+                  **({"fallback": q["fallback"]} if q.get("fallback") else {})}
+            for sym, q in quotes.items()}
+    counts = Counter(e["source"] for e in each.values())
+    out = {"prices_source": next(iter(counts)) if len(counts) == 1 else "mixed" if counts else None,
+           "price_sources": each}
+    if len(counts) > 1:
+        out["prices_sources"] = dict(counts)
     return out
 
 
-def _market_row(sym: str, market_open: bool) -> dict:
-    """One watchlist row: Finnhub primary when keyed, Yahoo fallback, with an
-    explicit realtime/delayed/stale label (requirement 1)."""
+def _quote_row(sym: str, q: dict, market_open: bool) -> dict:
+    """Watchlist row of a Schwab or Yahoo quote."""
+    prev, last = q.get("previous_close"), q.get("last_price")
+    change = pct = None
+    if last is not None and prev:
+        change = last - prev
+        pct = change / prev * 100.0
+    source = q.get("source") or "yahoo"
+    return {"symbol": sym, "price": last, "change": change, "change_pct": pct,
+            "day_low": q.get("day_low"), "day_high": q.get("day_high"), "volume": q.get("volume"),
+            "source": source, "volume_source": source, "fetched_at_utc": q.get("fetched_at_utc"),
+            "quote_time_utc": q.get("quote_time_utc"), "delay": q.get("delay") or "delayed",
+            "staleness": monitor.quote_staleness({**q, "source": source}, market_open)}
+
+
+def _market_row(sym: str, market_open: bool, schwab_quote: dict | None = None,
+                reason: str | None = None) -> dict:
+    """One watchlist row: Schwab when connected, then Finnhub when keyed, then
+    Yahoo, with an explicit realtime/delayed/stale label (requirement 1).
+    ``reason``: why Schwab, although set up, did not serve this symbol."""
+    if schwab_quote:
+        return _quote_row(sym, schwab_quote, market_open)
     row: dict = {"symbol": sym}
+    if reason:
+        row["fallback"] = schwab_data.fallback_note(reason)
     fh = None
     try:
         fh = data.finnhub_quote(sym)
@@ -190,29 +224,15 @@ def _market_row(sym: str, market_open: bool) -> dict:
             "day_high": fh.get("high"),
             "volume": (q or {}).get("volume"),
             "source": "finnhub",
+            "volume_source": "yahoo" if (q or {}).get("volume") is not None else None,
+            "quote_time_utc": fh.get("quote_time_utc"),
+            "delay": fh.get("delay") or "realtime",
             "fetched_at_utc": fh.get("fetched_at_utc"),
             "staleness": monitor.classify_staleness("finnhub", fh.get("fetched_at_utc"), market_open),
         })
         return row
     if q:
-        prev = q.get("previous_close")
-        last = q.get("last_price")
-        change = pct = None
-        if last is not None and prev:
-            change = last - prev
-            pct = change / prev * 100.0
-        row.update({
-            "price": last,
-            "change": change,
-            "change_pct": pct,
-            "day_low": q.get("day_low"),
-            "day_high": q.get("day_high"),
-            "volume": q.get("volume"),
-            "source": "yahoo",
-            "fetched_at_utc": q.get("fetched_at_utc"),
-            "staleness": monitor.classify_staleness("yahoo", q.get("fetched_at_utc"), market_open),
-        })
-        return row
+        return {**row, **_quote_row(sym, q, market_open)}
     row.update({"price": None, "change": None, "change_pct": None,
                 "day_low": None, "day_high": None, "volume": None,
                 "source": None, "fetched_at_utc": None, "staleness": "stale",
@@ -364,7 +384,9 @@ def create_app() -> FastAPI:
     def market(_: str = Depends(require_session)):
         cfg = monitor.load_config()
         market_open = monitor.is_market_open()
-        rows = [_market_row(sym, market_open) for sym in cfg.symbols]
+        found, reasons = schwab_data.quotes(cfg.symbols)
+        rows = [_market_row(sym, market_open, found.get(sym.upper()), reasons.get(sym.upper()))
+                for sym in cfg.symbols]
         return _json({"watchlist": rows, "as_of_utc": _now_utc(),
                       "market_open": market_open})
 
@@ -381,6 +403,11 @@ def create_app() -> FastAPI:
         """
         sym = _symbol(symbol)
         out: dict = {"symbol": sym, "errors": []}
+        if schwab.configured():
+            found, reasons = schwab_data.quotes([sym])
+            out["schwab"] = found.get(sym)
+            if sym in reasons:
+                out["errors"].append({"feed": "schwab", "message": schwab.MESSAGES[reasons[sym]]})
         try:
             out["yahoo"] = data.get_quote(sym)
         except data.DataError as exc:
@@ -394,6 +421,12 @@ def create_app() -> FastAPI:
             out["errors"].append({"feed": "finnhub",
                                   "message": f"{type(exc).__name__}: {exc}"})
         return _json(out)
+
+    # ------------------------------- schwab ------------------------------- #
+    @app.get("/api/schwab/status")
+    def schwab_status(_: str = Depends(require_session)):
+        """Login state and days left, from local files only (v0.8.7 §6.1)."""
+        return _json(schwab.status())
 
     # ------------------------------ monitor ------------------------------- #
     @app.get("/api/monitor")
@@ -439,12 +472,15 @@ def create_app() -> FastAPI:
                     panes: str = Query("volume,rsi,macd"),
                     _: str = Depends(require_session)):
         sym = _symbol(symbol)
-        hist = _history(sym, timeframe, period)
+        hist = _history(sym, timeframe, period, chart=True)
         df = hist["df"]
+        about = {k: hist["meta"].get(k) for k in ("source_label", "adjustment", "session")}
+        if hist.get("fallback"):
+            about["fallback"] = hist["fallback"]
         pane_list = [p for p in panes.split(",") if p]
         fig = charts.build_chart(
             df,
-            meta={"symbol": sym, "timeframe": timeframe, "period": period,
+            meta={**about, "symbol": sym, "timeframe": timeframe, "period": period,
                   "source": hist.get("source"),
                   "fetched_at_utc": hist.get("fetched_at_utc")},
             overlays=[o for o in overlays.split(",") if o],
@@ -452,7 +488,7 @@ def create_app() -> FastAPI:
             volume="volume" in pane_list,       # the Volume chip, not a pane row
         )
         figure = fig.to_dict()
-        figure["meta"] = {"symbol": sym, "timeframe": timeframe, "period": period,
+        figure["meta"] = {**about, "symbol": sym, "timeframe": timeframe, "period": period,
                           "bars": int(len(df)), "source": hist.get("source"),
                           "fetched_at_utc": hist.get("fetched_at_utc")}
         return _json(figure)
@@ -545,7 +581,8 @@ def create_app() -> FastAPI:
         db = PortfolioDB()
         positions = db.positions()
         syms = list(positions.keys())
-        prices = _price_map(syms) if syms else {}
+        quotes = _quote_map(syms) if syms else {}
+        prices = {s: float(q["last_price"]) for s, q in quotes.items()}
         pos = db.positions(prices, annualize_income=False)
         totals = db.totals()
         trades = db.trades()
@@ -578,7 +615,7 @@ def create_app() -> FastAPI:
             },
             "positions": pos,
             "as_of_utc": _now_utc(),
-            "prices_source": "yahoo" if prices else None,
+            **_price_sources(quotes),
         })
 
     # -- v0.8 portfolio intelligence (read-only; contract §5.1) ----------- #
@@ -795,7 +832,8 @@ def create_app() -> FastAPI:
         db = PortfolioDB()
         positions = db.positions()
         syms = [s for s, p in positions.items() if (p.get("shares") or 0) > HELD_EPS]
-        prices = _price_map(syms) if syms else {}
+        quotes = _quote_map(syms) if syms else {}
+        prices = {s: float(q["last_price"]) for s, q in quotes.items()}
         pos = db.positions(prices)
         totals = db.totals()
         dists = db.distributions()
@@ -804,6 +842,7 @@ def create_app() -> FastAPI:
                        "roc_total": totals.get("roc_total")},
             "distributions": dists,
             "projected_income": _project_income(db, pos, prices),
+            "price_sources": _price_sources(quotes)["price_sources"],
             "as_of_utc": _now_utc(),
             "disclaimer": ("Projected income extrapolates the latest recorded "
                            "distribution history; it is not a forecast and not "
@@ -904,10 +943,12 @@ def create_app() -> FastAPI:
                         f"{entry.get('note') or 'no chain data'}",
                         status=422)
         try:
-            html_path = options_intel.render_payoff_html(payoff_block, sym)
+            html_path = options_intel.render_payoff_html(payoff_block, sym, origin=entry)
         except Exception:  # noqa: BLE001
             html_path = None  # rendering failure degrades, never fatal (§3.8)
         return _json({"payoff": payoff_block, "html_path": html_path,
+                      "source": entry.get("source"), "data_class": entry.get("data_class"),
+                      "chain_as_of_utc": entry.get("chain_as_of_utc"),
                       "symbol": sym, "generated_at_utc": _now_utc()})
 
     # ----------------------------- fundamentals --------------------------- #

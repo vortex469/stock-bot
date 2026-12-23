@@ -59,12 +59,14 @@ def build_report(
         md = "\n".join(lines)
         return md, _save(md, now)
 
+    used: set = set()                       # sources of the prices shown
     for sym in symbols:
         lines.append(f"## {sym}")
         lines.append("")
         # --- quote ---
         try:
-            q = D.get_quote(sym)
+            q = D.market_quote(sym)
+            used.add(q.get("source"))
             extra = ""
             fh = D.finnhub_quote(sym) if finnhub_available() else None
             if fh and fh.get("price"):
@@ -73,7 +75,9 @@ def build_report(
                 f"- **Price:** {_fmt(q.get('last_price'))} {q.get('currency') or ''} "
                 f"(prev close {_fmt(q.get('previous_close'))}){extra}"
             )
-            lines.append(f"  _Source: {SOURCE_LABELS['yahoo']}; fetched {q.get('fetched_at_utc')}_")
+            lines.append(f"  _Source: {SOURCE_LABELS.get(q.get('source'), SOURCE_LABELS['yahoo'])}; "
+                         f"price of {q.get('quote_time_utc') or 'unknown time'} ({q.get('delay') or 'delayed'}); "
+                         f"fetched {q.get('fetched_at_utc')}{D.fallback_text(q)}_")
         except Exception as exc:  # noqa: BLE001
             lines.append(f"- **Price:** unavailable ({str(exc)[:120]})")
         # --- technicals ---
@@ -151,19 +155,18 @@ def build_report(
             from .portfolio import PortfolioDB
 
             db = PortfolioDB()
-            price_map = {}
-            for s in portfolio_symbols:
-                try:
-                    price_map[s] = D.get_quote(s).get("last_price")
-                except Exception:
-                    price_map[s] = None
+            quotes = {s: q if isinstance(q, dict) else {}
+                      for s, q in D.market_quotes(portfolio_symbols).items()}
+            price_map = {s: q.get("last_price") for s, q in quotes.items()}
+            used.update(q.get("source") for q in quotes.values())
             pos = db.positions(price_map)
-            lines.append("| Symbol | Shares | Avg cost | Last | Value | Unrealized P&L | Return |")
-            lines.append("|---|---|---|---|---|---|---|")
+            lines.append("| Symbol | Shares | Avg cost | Last | Value | Unrealized P&L | Return | Price source |")
+            lines.append("|---|---|---|---|---|---|---|---|")
             for s, p in pos.items():
                 lines.append(
                     f"| {s} | {p.get('shares') or 0:g} | {_fmt(p.get('avg_cost'))} | {_fmt(price_map.get(s))} "
-                    f"| {_fmt(p.get('market_value'))} | {_fmt(p.get('unrealized_pnl'))} | {_fmt(p.get('total_return_pct'), 1, '%')} |"
+                    f"| {_fmt(p.get('market_value'))} | {_fmt(p.get('unrealized_pnl'))} | {_fmt(p.get('total_return_pct'), 1, '%')} "
+                    f"| {D.quote_origin(quotes.get(s))} |"
                 )
             tot = db.totals()
             priced = [p for p in pos.values() if p.get("market_value") is not None]
@@ -199,15 +202,16 @@ def build_report(
     except Exception:
         pass
 
-    lines.extend(_footer())
+    lines.extend(_footer(schwab="schwab" in used))
     md = "\n".join(lines)
     return md, _save(md, now)
 
 
-def _footer() -> list[str]:
+def _footer(schwab: bool = False) -> list[str]:
     return [
         "---",
         "### Data sources & caveats",
+        *([f"- {SOURCE_LABELS['schwab']}"] if schwab else []),
         f"- {SOURCE_LABELS['yahoo']}",
         f"- {SOURCE_LABELS['finnhub']}" + (" *(configured)*" if finnhub_available() else " *(no API key — Finnhub sections omitted)*"),
         f"- {SOURCE_LABELS['computed']}",

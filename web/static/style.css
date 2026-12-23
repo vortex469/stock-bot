@@ -1168,3 +1168,12 @@ details.collapse[open] > summary { color: var(--text); }
 .intel-corr { display: inline-block; min-width: 3.2em; padding: 1px 4px; border-radius: 3px; text-align: right; }
 .intel-corr-wrap { margin: 8px 0; }
 .intel .table-wrap td .co-note { margin: 0; }
+
+/* ---------- Schwab status (v0.8.7) ---------- */
+
+.schwab-line { font-size: 12px; margin: -4px 0 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+.schwab-ok { color: #6ee7b7; }
+.schwab-warn { color: #fcd34d; }
+.schwab-bad { color: #fca5a5; }
+.schwab-warning { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin: 12px 16px 0; }
+.schwab-warning > span { min-width: 0; overflow-wrap: anywhere; }

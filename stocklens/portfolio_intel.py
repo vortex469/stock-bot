@@ -332,7 +332,7 @@ def allocation(snapshot) -> dict:
 
     look.setdefault(sectors.UNCLASSIFIED, 0.0)
     lt = _lookthrough(priced, base, notes)
-    sources = {"market_value": "ledger × yahoo:quote", "weights": "calculated",
+    sources = {"market_value": _ledger_quotes(holdings), "weights": "calculated",
                "category": "company_package", "sector": "company_package",
                "sector_weightings": "company_package (yahoo:funds_data)",
                "top_holdings": "company_package (yahoo:funds_data)",
@@ -454,6 +454,13 @@ def _lookthrough_buckets(priced, base, notes_sink) -> list:
     return list(buckets.values())
 
 
+def _ledger_quotes(holdings) -> str:
+    """"ledger × yahoo:quote", naming every source the prices came from."""
+    used = sorted({h.get("price_source") for h in holdings or []
+                   if str(h.get("price_source")).endswith(":quote")})
+    return "ledger × " + (" + ".join(used) or "yahoo:quote")
+
+
 # --------------------------------------------------------------------------- #
 # §3.2 Concentration
 # --------------------------------------------------------------------------- #
@@ -466,7 +473,7 @@ def concentration(snapshot, alloc=None) -> dict:
                  effective_holdings=None, lookthrough_hhi=None,
                  max_single_stock_lookthrough=None, max_sector_lookthrough=None,
                  flags=[], thresholds=th)
-    sources = {"weights": "allocation (ledger × yahoo:quote)", "hhi": "calculated",
+    sources = {"weights": f"allocation ({_ledger_quotes(holdings)})", "hhi": "calculated",
                "lookthrough": "allocation look-through (company_package)",
                "thresholds": "config"}
     if not holdings:
@@ -833,7 +840,7 @@ def performance(snapshot, start=None) -> dict:
     errors: list = []
     sources = {"closes": "yahoo:history (split-adjusted, not dividend-adjusted)",
                "distributions": "yahoo:history × ledger shares", "flows": "ledger",
-               "dollar_gain": "ledger × yahoo:quote (same formula as /api/portfolio)",
+               "dollar_gain": f"{_ledger_quotes(snapshot.get('holdings'))} (same formula as /api/portfolio)",
                "benchmark": f"yahoo:history ({bench})"}
     txs, _ = _ledger(snapshot)
     trades = sorted((t for t in txs if t["tx_type"] in ("BUY", "SELL", "SPLIT")),
@@ -1091,7 +1098,7 @@ def risk(snapshot, lookback="3y") -> dict:
     notes: list = []
     errors: list = []
     sources = {"returns": "yahoo:history (dividend-adjusted closes)",
-               "weights": "ledger × yahoo:quote", "benchmark": f"yahoo:history ({bench})"}
+               "weights": _ledger_quotes(holdings), "benchmark": f"yahoo:history ({bench})"}
     none = dict(lookback=lookback, window=None, weights={}, excluded=[],
                 volatility_annual_pct=None, beta_vs_spy=None, max_drawdown=None,
                 worst_month=None, worst_quarter=None,
@@ -1212,7 +1219,7 @@ def quality(snapshot) -> dict:
     holdings = snapshot.get("holdings") or []
     notes: list = []
     sources = {"score": "company_package (fundamental score)",
-               "distress": "company_package (health.distress)", "weights": "ledger × yahoo:quote"}
+               "distress": "company_package (health.distress)", "weights": _ledger_quotes(holdings)}
     if not holdings:
         return _section(as_of, weighted_score=None, coverage_pct=None, by_methodology={},
                         holdings=[], distress=[], sources=sources,

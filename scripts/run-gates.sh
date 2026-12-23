@@ -43,6 +43,9 @@ export STOCKLENS_NODE="${STOCKLENS_NODE:-$DEFAULT_NODE}"
 CHROMIUM_LIBS="${STOCKLENS_CHROMIUM_LIBS:-$DEFAULT_CHROMIUM_LIBS}"
 export LD_LIBRARY_PATH="$CHROMIUM_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export STOCKLENS_TEST_GUARD=1          # the isolation guard is never off in a gate run
+STOCKLENS_SCHWAB_DIR="$(mktemp -d -t stocklens-gates-schwab.XXXXXX)" || exit 2
+export STOCKLENS_SCHWAB_DIR            # an empty folder: no gate uses the owner's Schwab login
+trap 'rm -rf -- "$STOCKLENS_SCHWAB_DIR"' EXIT
 unset INTEL_SCREENS_PORT               # D4 picks its own free port
 SANDBOX="${STOCKLENS_GATES_SANDBOX:-0}"
 

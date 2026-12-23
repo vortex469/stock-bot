@@ -203,8 +203,9 @@ def _norm_cdf(x: float) -> float:
 
 
 def _default_fetch(symbol: str, expiry: str | None = None) -> dict:
-    """Default fetch: :func:`stocklens.options.fetch_chain` (Yahoo, delayed)."""
-    return _options.fetch_chain(symbol, expiry)
+    """Default fetch: :func:`stocklens.options.market_chain` (Schwab when
+    connected, else Yahoo)."""
+    return _options.market_chain(symbol, expiry)
 
 
 def _expiry_from_symbol(contract_symbol: str):
@@ -259,6 +260,27 @@ def _labels(classification: str, data_class: str, source: str) -> dict:
     }
 
 
+def _origin(chain) -> tuple[str, str]:
+    """(data_class, source) of a chain: Yahoo's is delayed; Schwab's is
+    ``live`` only when Schwab itself said so."""
+    if isinstance(chain, dict) and chain.get("source") == "schwab":
+        return "live" if chain.get("delay") == "realtime" else "delayed", "schwab"
+    return "delayed", "yahoo"
+
+
+def _for_source(texts: dict, chain) -> dict:
+    """Legend and assumption texts naming the provider really used."""
+    data_class, source = _origin(chain)
+    if source != "schwab":
+        return dict(texts)
+    out = {k: v.replace("(Yahoo)", "(Schwab)") for k, v in texts.items()}
+    if "measured" in out:
+        out.update(measured="computed directly from provider (Schwab) data",
+                   delayed="provider data that Schwab marks as delayed, or does not mark",
+                   live="provider data that Schwab marks as real-time")
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # 3.1 unusual_activity
 # --------------------------------------------------------------------------- #
@@ -283,7 +305,7 @@ def unusual_activity(
             "min_volume": min_volume,
         },
         "note": "",
-        **_labels("measured", "delayed", "yahoo"),
+        **_labels("measured", *_origin(chain)),
     }
     contracts = _contracts(chain)
     selected = chain.get("selected_expiry") if isinstance(chain, dict) else None
@@ -813,7 +835,7 @@ def _cadence(expiry: str) -> str | None:
     return "monthly"
 
 
-def _calendar_from_expirations(expirations: list) -> dict:
+def _calendar_from_expirations(expirations: list, chain=None) -> dict:
     entries = []
     for e in expirations:
         e = str(e)
@@ -826,7 +848,7 @@ def _calendar_from_expirations(expirations: list) -> dict:
             "month (quarterly Mar/Jun/Sep/Dec, leap if Jan of a leap year), "
             "otherwise weekly. Far-dated/LEAPS completeness is not guaranteed."
         ),
-        **_labels("measured", "delayed", "yahoo"),
+        **_labels("measured", *_origin(chain)),
     }
 
 
@@ -858,7 +880,7 @@ def expiration_calendar(symbol: str, fetch=None) -> dict:
             "note": "provider returned no expirations — calendar unavailable",
             **_labels("measured", "delayed", "yahoo"),
         }
-    return _calendar_from_expirations(list(expirations))
+    return _calendar_from_expirations(list(expirations), chain)
 
 
 # --------------------------------------------------------------------------- #
@@ -903,6 +925,7 @@ def record_iv_snapshot(chain, path=None, notes: list | None = None) -> None:
 
         record = {
             "ts_utc": _utcnow(),
+            "source": _origin(chain)[1],
             "expiry": str(expiry),
             "atm_strike": atm_strike,
             "atm_iv_call": None,
@@ -944,7 +967,8 @@ def record_iv_snapshot(chain, path=None, notes: list | None = None) -> None:
                 except json.JSONDecodeError:
                     lines.append(line)  # preserve unparseable lines verbatim
                     continue
-                if isinstance(existing, dict) and existing.get("expiry") == record["expiry"]:
+                if isinstance(existing, dict) and existing.get("expiry") == record["expiry"] \
+                        and (existing.get("source") or "yahoo") == record["source"]:
                     try:
                         existing_date = str(existing.get("ts_utc", ""))[:10]
                     except Exception:  # noqa: BLE001
@@ -960,8 +984,12 @@ def record_iv_snapshot(chain, path=None, notes: list | None = None) -> None:
             notes.append(f"iv snapshot not recorded: {exc}")
 
 
-def iv_snapshot_log(symbol: str, path=None) -> dict:
+def iv_snapshot_log(symbol: str, path=None, source: str | None = None) -> dict:
     """Read the local IV snapshot log (contract §3.7, §1).
+
+    ``source`` keeps only that provider's snapshots (older records without a
+    source are Yahoo's) and the note says how many were left out, so one
+    history never mixes providers.
 
     ``data/iv_snapshots/{SYMBOL}.jsonl`` — history accrues from first
     collection; never backfilled or synthesized. Empty/missing log → explicit
@@ -988,7 +1016,7 @@ def iv_snapshot_log(symbol: str, path=None) -> dict:
         out["note"] = f"snapshot log unreadable: {exc}"
         return out
 
-    skipped = 0
+    skipped = other = 0
     for line in raw.splitlines():
         line = line.strip()
         if not line:
@@ -999,6 +1027,10 @@ def iv_snapshot_log(symbol: str, path=None) -> dict:
             skipped += 1
             continue
         if isinstance(rec, dict):
+            rec.setdefault("source", "yahoo")
+            if source and rec["source"] != source:
+                other += 1
+                continue
             out["snapshots"].append(rec)
     out["count"] = len(out["snapshots"])
     out["note"] = (
@@ -1009,6 +1041,10 @@ def iv_snapshot_log(symbol: str, path=None) -> dict:
         out["note"] += f" {skipped} unparseable line(s) skipped."
     if out["count"] == 0:
         out["note"] = empty_note
+    if source:
+        out["other_source"] = other
+    if other:
+        out["note"] += f" {other} snapshot(s) from another source are not shown."
     return out
 
 
@@ -1308,10 +1344,23 @@ def standard_payoffs(symbol: str, fetch=None, expiry: str | None = None) -> list
             chain = fetch(symbol)
     except Exception:  # noqa: BLE001 — degrade to empty list
         return []
-    return _payoffs_from_chain(chain)
+    data_class, source = _origin(chain)
+    entries = _payoffs_from_chain(chain)
+    for e in entries:                       # the payoff names the chain it was built from
+        e.update(source=source, data_class=data_class, chain_as_of_utc=chain.get("fetched_at_utc"))
+    return entries
 
 
-def render_payoff_html(payoff_dict, symbol: str, path=None) -> str | None:
+def _chain_text(origin: dict | None) -> str:
+    """"yahoo (delayed) chain data of <time>" for the saved payoff page."""
+    if not origin or origin.get("source") not in ("yahoo", "schwab"):
+        return "provider (delayed) chain data"
+    label = {"live": "real-time"}.get(origin.get("data_class"), "delayed")
+    at = re.sub(r"[^0-9T:.+Z-]", "", str(origin.get("chain_as_of_utc") or "unknown time"))
+    return f"{origin['source']} ({label}) chain data of {at or 'unknown time'}"
+
+
+def render_payoff_html(payoff_dict, symbol: str, path=None, origin: dict | None = None) -> str | None:
     """Write a self-contained inline-JS payoff chart under charts/ (contract §3.8).
 
     No CDN, no external resources — the data and the chart script are embedded.
@@ -1342,7 +1391,8 @@ def render_payoff_html(payoff_dict, symbol: str, path=None) -> str | None:
         data_js = json.dumps(payload)
         html = _PAYOFF_HTML_TEMPLATE.replace(
             "__PAYOFF_DATA__", data_js
-        ).replace("__TITLE__", f"{symbol} {strategy}")
+        ).replace("__TITLE__", f"{symbol} {strategy}").replace(
+            "__CHAIN__", _chain_text(origin))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(html, encoding="utf-8")
         return str(path)
@@ -1374,7 +1424,7 @@ _PAYOFF_HTML_TEMPLATE = """<!DOCTYPE html>
 <div class="wrap">
   <h1 id="title">Payoff</h1>
   <div class="sub">StockLens — analysis only, never trade execution.
-    Calculated from provider (delayed) chain data.</div>
+    Calculated from __CHAIN__.</div>
   <div id="warn" class="warn" style="display:none">premium_missing: at least
     one leg has no premium — payoff not computed.</div>
   <svg id="chart" viewBox="0 0 900 420" role="img" aria-label="Payoff chart"></svg>
@@ -1457,7 +1507,7 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
     """Assemble the frozen v0.4 §3.9 payload for API/CLI/dashboard.
 
     Fetches the selected chain through *fetch* (default
-    :func:`stocklens.options.fetch_chain`), then up to 3 additional expiries
+    :func:`stocklens.options.market_chains`), then up to 3 additional expiries
     beyond the selected one for the term structure (failures → ``errors``,
     block degrades). ``record_iv_snapshot`` runs for the selected expiry on a
     successful fetch (idempotent per expiry per UTC day). Every block carries
@@ -1467,7 +1517,9 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
     symbol = str(symbol).strip().upper()
     if not symbol:
         raise ValueError("symbol must be a non-empty string")
-    fetch = fetch or _default_fetch
+    live = fetch is None
+    extra_chains: dict = {}
+    extra_errors: dict = {}
 
     errors: list[str] = []
     notes: list[str] = []
@@ -1475,7 +1527,11 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
     # ---- primary chain fetch ------------------------------------------------ #
     chain = None
     try:
-        chain = fetch(symbol, expiry)
+        if live:
+            # every chain first, all from one source (v0.8.7 contract §5.3)
+            chain, extra_chains, extra_errors = _options.market_chains(symbol, expiry, extra=3)
+        else:
+            chain = fetch(symbol, expiry)
         if not isinstance(chain, dict):
             chain = None
             errors.append("fetch returned no chain payload")
@@ -1492,7 +1548,7 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
 
     # ---- calendar (from the same expiry list — no second fetch) -------------- #
     if isinstance(chain, dict) and chain.get("expirations"):
-        calendar = _calendar_from_expirations(list(chain["expirations"]))
+        calendar = _calendar_from_expirations(list(chain["expirations"]), chain)
     else:
         calendar = {
             "expirations": [],
@@ -1533,7 +1589,7 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
                     "None. Intraday OI is stale-by-design (updates once daily "
                     "post-settlement)."
                 ),
-                **_labels("measured", "delayed", "yahoo"),
+                **_labels("measured", *_origin(chain)),
             }
             em = dict(analyze.get("expected_move") or {})
             straddle = _num(em.get("atm_straddle_mid"))
@@ -1565,6 +1621,12 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
             chains_by_expiry = {selected: chain}
             for e in extras:
                 try:
+                    if live:
+                        if e in extra_errors:
+                            raise extra_errors[e]
+                        if e in extra_chains:
+                            chains_by_expiry[e] = extra_chains[e]
+                        continue
                     chains_by_expiry[e] = fetch(symbol, e)
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"term-structure fetch failed for {e}: {exc}")
@@ -1581,7 +1643,7 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
     if chain is not None:
         record_iv_snapshot(chain, notes=notes)
     try:
-        iv_history = iv_snapshot_log(symbol)
+        iv_history = iv_snapshot_log(symbol, source=_origin(chain)[1])
     except Exception as exc:  # noqa: BLE001
         iv_history = {
             "snapshots": [],
@@ -1600,8 +1662,11 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
         else:
             notes.append("payoffs unavailable — chain fetch failed")
 
+    data_class, source = _origin(chain)
     notes.append(
-        "Provider quotes are delayed up to 15 min; open interest updates once "
+        ("Schwab quotes, marked real-time by Schwab" if data_class == "live"
+         else "Schwab quotes, delayed or not marked" if source == "schwab"
+         else "Provider quotes are delayed up to 15 min") + "; open interest updates once "
         "daily post-settlement (intraday OI is stale-by-design). Analysis "
         "only — this payload never places, routes or executes trades."
     )
@@ -1609,8 +1674,9 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
     return {
         "symbol": symbol,
         "generated_at_utc": _utcnow(),
-        "source": "yahoo",
-        "data_class": "delayed",
+        "source": source,
+        "data_class": data_class,
+        **({"fallback": chain["fallback"]} if chain and chain.get("fallback") else {}),
         "spot": spot,
         "quote_as_of_utc": quote_as_of,
         "selected_expiry": selected,
@@ -1621,10 +1687,10 @@ def options_package(symbol: str, expiry=None, include_payoffs=True, fetch=None) 
         "payoffs": payoffs,
         "errors": errors,
         "notes": notes,
-        "assumptions": {
+        "assumptions": _for_source({
             k: _options.ASSUMPTIONS[k]
             for k in _ASSUMPTIONS_SUBSET_KEYS
             if k in _options.ASSUMPTIONS
-        },
-        "classification_legend": dict(CLASSIFICATION_LEGEND),
+        }, chain),
+        "classification_legend": _for_source(CLASSIFICATION_LEGEND, chain),
     }

@@ -3,6 +3,30 @@
 All notable changes to StockLens. Versions before 0.5.0 are recorded in
 their contracts (`docs/v03-contract.md`, `docs/v04-contract.md`) and git tags.
 
+## [Unreleased] — v0.8.7
+
+### Added
+- **Schwab as an optional market-data provider** (`docs/v087-contract.md`):
+  quotes, 1m/5m/15m/30m charts and option chains. Market data only: five
+  allowed requests, none for accounts, orders or trading. Without
+  `schwab.env` nothing changes.
+- `stocklens schwab login | status | logout | check`. The login is done by the
+  owner in a terminal; logging in again needs no restart.
+- Schwab status and days left on the Market page, and a warning on every page
+  from 2 days before the login expires (`GET /api/schwab/status`).
+- Fallback to today's sources (Finnhub, Yahoo) when Schwab cannot serve a
+  request; the value says so. A quote, chart or options package always comes
+  from one source.
+- Every quote shows its own time and whether it is real-time or delayed; prices
+  in the portfolio, dividends, report and alerts name their source.
+- `30m` on the Chart page.
+
+### Changed
+- Charts show their source; intraday charts also say "regular hours".
+- The Market page says when a Finnhub row shows Yahoo's volume. The monitor now
+  stores Finnhub's previous close with a Finnhub price, not Yahoo's.
+- IV history keeps one snapshot per source and day, and shows one source.
+
 ## [0.8.6] — 2026-12-21
 
 ### Fixed

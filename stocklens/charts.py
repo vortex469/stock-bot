@@ -211,9 +211,12 @@ def build_chart(
 
     symbol = (meta or {}).get("symbol", "")
     tf = (meta or {}).get("timeframe", "")
+    # intraday bars can come from two providers: name it, and the hours shown
+    session = {"regular": "regular hours", "extended": "INCLUDES EXTENDED HOURS"}.get((meta or {}).get("session"))
+    origin = (meta or {}).get("source_label") if tf not in ("1d", "daily", "1wk", "weekly", "1mo", "monthly") else None
     fig.update_layout(
         # short title; the fetch time is in the payload meta / page header
-        title=dict(text=title or " · ".join(p for p in (symbol, tf) if p), x=0, xanchor="left",
+        title=dict(text=title or " · ".join(p for p in (symbol, tf, origin, session) if p), x=0, xanchor="left",
                    font=dict(size=14)),
         xaxis_rangeslider_visible=False,
         # ~420px of price pane whatever the number of panes below it

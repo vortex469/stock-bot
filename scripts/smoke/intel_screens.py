@@ -44,6 +44,7 @@ os.environ["STOCKLENS_CHART_DIR"] = str(tmp / "charts")
 os.environ["STOCKLENS_REPORT_DIR"] = str(tmp / "reports")
 os.environ["STOCKLENS_CREDENTIALS"] = str(tmp / "config" / "credentials.json")
 os.environ["STOCKLENS_DASHBOARD_CONFIG"] = str(tmp / "config" / "dashboard.json")
+os.environ["STOCKLENS_SCHWAB_DIR"] = str(tmp / "config")     # never the owner's Schwab login
 
 REAL = tuple(os.path.abspath(p) for p in (
     ROOT / "data", ROOT / "charts", ROOT / "reports",

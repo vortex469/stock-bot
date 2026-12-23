@@ -57,6 +57,7 @@ TIMEFRAMES: dict[str, tuple[str, str]] = {
 SOURCE_LABELS = {
     "yahoo": "Yahoo Finance (via yfinance) — may be delayed up to 15 min for some exchanges",
     "finnhub": "Finnhub — real-time where the free tier allows; otherwise delayed",
+    "schwab": "Charles Schwab Market Data — read-only quotes, intraday bars and option chains",
     "sec": "SEC EDGAR full-text filings (official)",
     "computed": "Computed locally from fetched OHLCV data (deterministic)",
 }

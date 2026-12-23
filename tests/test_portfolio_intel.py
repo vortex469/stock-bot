@@ -375,7 +375,8 @@ def test_dollar_gain_matches_portfolio_route(db, snap, monkeypatch, tmp_path):  
     from stocklens.web import app as webapp, auth
     monkeypatch.setattr(config, "PORTFOLIO_DB", db.path)
     monkeypatch.setattr(config, "DASHBOARD_CONFIG_FILE", tmp_path / "dash.json")
-    monkeypatch.setattr(webapp, "_price_map", lambda syms: {s: F.PRICES[s] for s in syms})
+    monkeypatch.setattr(webapp, "_quote_map",
+                        lambda syms: {s: {"last_price": F.PRICES[s], "source": "yahoo"} for s in syms})
     application = webapp.create_app()
     application.state.sessions = auth.SessionStore(path=tmp_path / "sessions.json")
     with TestClient(application) as c:

@@ -138,6 +138,24 @@ $VENV -m stocklens company compare SCHD YMAX VTI AAPL --json   # side-by-side co
 Timeframes: `1m 2m 5m 15m 30m 1h 60m 1d 1wk 1mo` (provider limits apply:
 1m ≤ 7 days, 5m/15m ≤ 60 days, 1h ≤ 730 days — enforced and reported).
 
+
+## Schwab market data (optional)
+
+Read-only quotes, intraday charts and option chains from your own Schwab
+developer app (product: Market Data Production only). StockLens has no account,
+order or trading requests.
+
+1. Put `SCHWAB_APP_KEY`, `SCHWAB_APP_SECRET` and `SCHWAB_CALLBACK_URL` (an
+   `https://127.0.0.1` address, exactly as registered) in
+   `~/.config/stock-analyst/schwab.env`, then `chmod 600` it.
+2. Run `stocklens schwab login` in your own terminal, and again every 7 days. No
+   restart is needed. The dashboard shows the days left and warns 2 days before.
+3. Run `stocklens schwab check` once: it tests the assumptions about Schwab's API.
+
+`stocklens schwab status` shows the state; `stocklens schwab logout` turns Schwab off.
+Without a login, Finnhub and Yahoo are used as before. Details:
+`docs/data-sources.md`, `docs/v087-contract.md`.
+
 ## Tests
 
 ```bash

@@ -479,6 +479,67 @@ def fetch_chain(symbol: str, expiry: str | None = None) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# Schwab first, when connected (docs/v087-contract.md §5.3)
+# --------------------------------------------------------------------------- #
+def _schwab_chain(symbol: str, expiry: str, listed: list[str]) -> dict:
+    """One expiration from Schwab in the shape of :func:`fetch_chain`."""
+    from . import schwab_data
+
+    got = schwab_data.chain(symbol, expiry)
+    r, rf_src = get_risk_free_rate()
+    T = (_parse_exp(expiry) - datetime.now(timezone.utc)).total_seconds() / 86400.0 / 365.25
+    contracts = [c for kind, rows in (("call", got["calls"]), ("put", got["puts"]))
+                 for row in rows if (c := _build_contract(row, kind, got["spot"], T, r)) is not None]
+    contracts.sort(key=lambda c: (c["type"], c["strike"] or 0.0))
+    left_out = got["left_out"]
+    return {
+        "source": "schwab", "delay": got["delay"], "fetched_at_utc": got["fetched_at_utc"],
+        "symbol": symbol, "spot": got["spot"], "risk_free_rate": r, "rf_source": rf_src,
+        "expirations": list(listed), "selected_expiry": expiry, "contracts": contracts,
+        "errors": [f"{left_out} non-standard contract(s) left out"] if left_out else [],
+    }
+
+
+def market_chains(symbol: str, expiry: str | None = None, extra: int = 0) -> tuple[dict, dict, dict]:
+    """(chain, {expiry: chain} of up to ``extra`` later expirations, {expiry:
+    error}). All chains come from ONE source: if Schwab fails for any of them,
+    all are fetched from Yahoo and the first carries ``fallback``."""
+    from . import schwab, schwab_data
+
+    symbol = symbol.upper()
+    reason = None
+    if schwab_data.schwab_symbol(symbol) and schwab.configured():
+        try:
+            listed = schwab_data.expirations(symbol)
+            now = datetime.now(timezone.utc)
+            usable = [e for e in listed if (d := _parse_exp(e)) is not None and d > now]
+            first = expiry or (usable[0] if usable else None)
+            if first not in usable:
+                raise schwab.SchwabError("no_data")
+            later = [e for e in usable if e > first][:extra]
+            return (_schwab_chain(symbol, first, listed),
+                    {e: _schwab_chain(symbol, e, listed) for e in later}, {})
+        except schwab.SchwabError as exc:
+            reason = exc.code
+    chain = fetch_chain(symbol, expiry)
+    if reason and reason != "not_configured":
+        chain["fallback"] = schwab_data.fallback_note(reason)
+    extras, errors = {}, {}
+    selected = chain.get("selected_expiry")
+    for e in [e for e in chain.get("expirations") or [] if selected and e > selected][:extra]:
+        try:
+            extras[e] = fetch_chain(symbol, e)
+        except Exception as exc:  # noqa: BLE001 — the term structure degrades
+            errors[e] = exc
+    return chain, extras, errors
+
+
+def market_chain(symbol: str, expiry: str | None = None) -> dict:
+    """One chain: Schwab when connected, otherwise :func:`fetch_chain`."""
+    return market_chains(symbol, expiry)[0]
+
+
+# --------------------------------------------------------------------------- #
 # Chain analysis (deterministic aggregation; no network)
 # --------------------------------------------------------------------------- #
 def analyze_chain(chain: dict) -> dict:

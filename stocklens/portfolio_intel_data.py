@@ -91,14 +91,26 @@ class DefaultFetch:
     """Live fetches. Quotes and histories are not cached; packages are cached
     in-process for 15 minutes (the intelligence route only)."""
 
+    def __init__(self):
+        self._quotes: dict = {}
+
+    def prefetch_quotes(self, syms):
+        """All quotes of one snapshot at once (Schwab serves them in one request)."""
+        from . import data
+
+        self._quotes = data.market_quotes(syms)
+
     def quote(self, sym):
         from . import data
 
-        q = data.get_quote(sym)
+        q = self._quotes.pop(sym, None) or data.market_quote(sym)
+        if isinstance(q, Exception):
+            raise q
         if not q or q.get("error") or q.get("last_price") is None:
             return None
-        return {"symbol": sym, "last_price": float(q["last_price"]), "source": "yahoo",
-                "fetched_at_utc": q.get("fetched_at_utc")}
+        return {"symbol": sym, "last_price": float(q["last_price"]),
+                "source": q.get("source") or "yahoo", "fetched_at_utc": q.get("fetched_at_utc"),
+                "quote_time_utc": q.get("quote_time_utc"), "delay": q.get("delay")}
 
     def package(self, sym):
         now = time.monotonic()
@@ -217,6 +229,8 @@ def build_snapshot(db=None, as_of=None, fetch=None, sections=None, lookback="3y"
                 histories[sym] = None
                 errors.append(f"history {sym}: {type(exc).__name__}: {exc}")
 
+    if "quotes" in needs and hasattr(fetch, "prefetch_quotes"):
+        fetch.prefetch_quotes(syms)
     holdings = []
     for sym in syms:
         r = held[sym]
@@ -254,7 +268,7 @@ def _price(fetch, sym, as_of, live_default, histories):
         err = f"quote {sym}: {type(exc).__name__}: {exc}"
     t = (q or {}).get("fetched_at_utc")
     if q and q.get("last_price") is not None and (live_default or (t and t[:10] <= as_of)):
-        return float(q["last_price"]), "yahoo:quote", t, err
+        return float(q["last_price"]), f"{q.get('source') or 'yahoo'}:quote", t, err
     h = histories.get(sym) if histories else None
     if h is None and not live_default:
         try:

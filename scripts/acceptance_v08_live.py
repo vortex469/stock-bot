@@ -56,11 +56,13 @@ if SELFTEST:
 else:
     REAL_DB = pathlib.Path(os.path.expanduser(_arg("--db", "~/stock-analyst/data/portfolio.db"))).resolve()
 REAL_DIR = str(REAL_DB.parent)
-for sub in ("data", "charts", "reports"):
+for sub in ("data", "charts", "reports", "config"):
     (TMP / sub).mkdir()
 os.environ["STOCKLENS_DATA_DIR"] = str(TMP / "data")
 os.environ["STOCKLENS_CHART_DIR"] = str(TMP / "charts")
 os.environ["STOCKLENS_REPORT_DIR"] = str(TMP / "reports")
+os.environ["STOCKLENS_SCHWAB_DIR"] = str(TMP / "config")     # never the owner's Schwab login
+SCHWAB_FILES = os.path.abspath(os.path.expanduser("~/.config/stock-analyst/schwab"))
 
 _PHASE = {"sealed": False, "selftest_setup": False}
 
@@ -75,6 +77,9 @@ def _guard(event, args):
         return
     if event == "open":
         path, mode = args[0], args[1] if len(args) > 1 else "r"
+        if isinstance(path, (str, bytes, os.PathLike)) and os.path.abspath(
+                os.fsdecode(path)).startswith(SCHWAB_FILES):
+            raise PermissionError("live acceptance: the owner's Schwab files are off limits")
         if isinstance(path, (str, bytes, os.PathLike)) and _under_real(os.fsdecode(path)):
             if _PHASE["sealed"]:
                 raise PermissionError("live acceptance: real data folder sealed")

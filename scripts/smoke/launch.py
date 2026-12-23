@@ -28,6 +28,7 @@ os.environ["STOCKLENS_CHART_DIR"] = str(root / "charts")
 os.environ["STOCKLENS_REPORT_DIR"] = str(root / "reports")
 os.environ["STOCKLENS_CREDENTIALS"] = str(root / "config/credentials.json")
 os.environ["STOCKLENS_DASHBOARD_CONFIG"] = str(root / "config/dashboard.json")
+os.environ["STOCKLENS_SCHWAB_DIR"] = str(root / "config")     # never the owner's Schwab login
 
 from stocklens import config, sec  # noqa: E402
 from stocklens.web import analyst  # noqa: E402

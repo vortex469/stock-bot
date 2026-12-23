@@ -303,7 +303,7 @@ def test_payoff_route_ok(client, monkeypatch):
         [{"strategy": "long_call", "payoff": payoff, "note": ""}],
     )
     monkeypatch.setattr(options_intel, "render_payoff_html",
-                        lambda p, sym, path=None: "/tmp/payoff-TEST.html")
+                        lambda p, sym, path=None, origin=None: "/tmp/payoff-TEST.html")
     _login(client)
     r = client.get("/api/options/TEST/payoff?strategy=long_call")
     assert r.status_code == 200

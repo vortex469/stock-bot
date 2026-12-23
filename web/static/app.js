@@ -149,6 +149,55 @@ function stalenessBadge(s) {
   return el('span', { class: 'badge ' + cls }, v || 'unknown');
 }
 
+/* SCHWAB TEXT START (pure; tests/test_schwab_page.py runs these in node) */
+const DELAY_LABELS = { realtime: 'real-time', delayed: 'delayed', unknown: 'delay unknown' };
+/* Why Schwab, although set up, did not serve a value (fixed codes from the API). */
+const FALLBACK_REASONS = {
+  config_error: 'settings not usable', scope_blocked: 'switched off: access too wide', login_needed: 'login needed',
+  expired: 'login expired', paused: 'paused after errors', rate_limited: 'rate limit reached', timeout: 'no answer',
+  connection: 'not reachable', server_error: 'server error', unauthorized: 'access refused', refused: 'request refused',
+  bad_reply: 'unusable reply', unknown_symbol: 'symbol unknown', no_data: 'no data', busy: 'login in use',
+  state_error: 'state file problem',
+};
+function fallbackText(o) {
+  const f = o && o.fallback;
+  return f && f.from === 'schwab' ? 'Schwab: ' + (FALLBACK_REASONS[f.reason] || 'not available') : '';
+}
+/* "price Dec 23, 3:59 PM · real-time" — the price's own time, else the fetch time. */
+function priceWhen(o, fmt) {
+  if (!o) return '';
+  const at = o.quote_time_utc ? 'price ' + fmt(o.quote_time_utc)
+    : o.fetched_at_utc ? 'fetched ' + fmt(o.fetched_at_utc) : 'time unknown';
+  return at + ' · ' + (DELAY_LABELS[o.delay] || 'delay unknown');
+}
+function schwabLeft(s) {
+  if (s.hours_left == null) return '';
+  return s.days_left >= 1 ? s.days_left + (s.days_left === 1 ? ' day' : ' days') + ' left'
+    : s.hours_left >= 1 ? s.hours_left + (s.hours_left === 1 ? ' hour' : ' hours') + ' left' : 'less than 1 hour left';
+}
+/* {line, warning, level} for GET /api/schwab/status; warning is shown on every page. */
+function schwabText(s) {
+  const left = schwabLeft(s);
+  const why = s.reason ? ' (' + s.reason + ')' : '';
+  const pause = s.paused_until_utc ? ' Schwab is also paused after errors.' : '';
+  const login = ' Run "stocklens schwab login" in a terminal.';
+  const others = ' Until then, other sources are used.';
+  switch (s.state) {
+    case 'connected': return { line: 'connected · ' + left, level: 'ok' };
+    case 'unavailable': return { line: 'unavailable · other sources are used', level: 'warn' };
+    case 'login_needed': return { line: 'login needed' + why, level: 'warn' };
+    case 'config_error': return { line: 'settings not usable' + why, level: 'bad' };
+    case 'expiring': return { line: 'login expires soon · ' + left, level: 'warn',
+      warning: 'The Schwab login expires soon: ' + left + '.' + login + pause };
+    case 'expired': return { line: 'login expired', level: 'bad', warning: 'The Schwab login has expired.' + login + others };
+    case 'scope_blocked': return { line: 'switched off: access too wide' + why, level: 'bad',
+      warning: 'Schwab is switched off: the login allows more than market data' + why +
+        '. Check the app on the Schwab developer portal, then log in again.' + others };
+    default: return { line: 'not set up', level: 'none' };
+  }
+}
+/* SCHWAB TEXT END */
+
 /* Data-source + as-of label built from payload fields (source, fetched_at_utc,
    as_of_utc, staleness). Renders nothing-but-dashes if fields are missing. */
 function sourceLabel(obj, extraStaleness) {
@@ -156,10 +205,19 @@ function sourceLabel(obj, extraStaleness) {
   const bits = [];
   if (obj.source) bits.push(el('span', {}, el('span', { class: 'src-name' }, 'source: '), String(obj.source)));
   const ts = obj.fetched_at_utc || obj.as_of_utc;
-  if (ts) bits.push(el('span', {}, el('span', { class: 'src-name' }, 'as of: '), fmtUtc(ts)));
+  if (obj.delay) bits.push(el('span', {}, priceWhen(obj, fmtUtc)));
+  if (ts) bits.push(el('span', {}, el('span', { class: 'src-name' }, obj.delay ? 'fetched: ' : 'as of: '), fmtUtc(ts)));
+  if (obj.fallback) bits.push(el('span', {}, fallbackText(obj)));
   const st = extraStaleness || obj.staleness;
   if (st) bits.push(stalenessBadge(st));
   return el('div', { class: 'source-label' }, ...bits);
+}
+
+/* One cell saying where a price came from, when, and whether it was delayed. */
+function priceOrigin(o) {
+  if (!o || !o.source) return '—';
+  return el('span', { class: 'dim', style: 'font-size:12px;white-space:normal' },
+    [o.source, priceWhen(o, fmtUtc), fallbackText(o)].filter(Boolean).join(' · '));
 }
 
 /* Generic table: headers = [{label,num,cls}|string]; rows = arrays of cells.
@@ -316,6 +374,7 @@ function initLogin() {
         hideLogin();
         toast('Signed in', 'success');
         checkHealth();
+        checkSchwab();
         renderRoute();
       } else {
         const errBox = $('#login-error');
@@ -368,6 +427,37 @@ async function checkHealth() {
   } catch (e) {
     setHealth(e.auth ? 'auth' : 'bad', '');
   }
+}
+
+/* ============================== Schwab status ============================ */
+
+/* Local status only (the server reads its own files). Asked on each page
+   change and every 5 minutes. A warning can be closed for the current day. */
+let schwabState = null;
+
+function paintSchwab() {
+  const t = schwabState ? schwabText(schwabState) : null;
+  const line = $('#schwab-line');
+  if (line && t) {
+    line.className = 'schwab-line schwab-' + t.level;
+    line.textContent = 'Schwab: ' + t.line;
+  }
+  let box = $('#schwab-warning');
+  const key = t && t.warning ? schwabState.state + ' ' + todayISO() : null;
+  if (box) box.remove();
+  if (!key || localStorage.getItem('stocklens.schwabWarningClosed') === key) return;
+  box = el('div', { id: 'schwab-warning', role: 'status', class: (t.level === 'bad' ? 'error-banner' : 'warn-banner') + ' schwab-warning' },
+    el('span', {}, t.warning),
+    el('button', { class: 'btn btn-sm', type: 'button', 'aria-label': 'Close this warning for today',
+      onclick: () => { localStorage.setItem('stocklens.schwabWarningClosed', key); paintSchwab(); } }, 'Close'));
+  const view = $('#view');
+  view.parentNode.insertBefore(box, view);
+}
+
+async function checkSchwab() {
+  if (loginVisible) return;
+  try { schwabState = await api('/schwab/status'); } catch (_) { return; /* the health light shows server problems */ }
+  paintSchwab();
 }
 
 /* ============================== Navigation =============================== */
@@ -565,6 +655,8 @@ VIEWS.market = {
               el('summary', {}, 'Monitor settings'),
               monitorSettingsForm(cfg, load)),
           )));
+        host.appendChild(el('div', { id: 'schwab-line', class: 'schwab-line' }));
+        paintSchwab();
       } else {
         host.appendChild(el('div', { class: 'warn-banner' },
           'Monitor status unavailable: ' + (mon.reason && mon.reason.message ? mon.reason.message : mon.reason)));
@@ -602,7 +694,7 @@ VIEWS.market = {
         host.appendChild(table(
           [{ label: 'Symbol' }, { label: 'Price', num: true }, { label: 'Chg', num: true }, { label: 'Chg %', num: true },
            { label: 'Low', num: true }, { label: 'High', num: true }, { label: 'Volume', num: true },
-           { label: 'Feed' }, { label: 'Source' }],
+           { label: 'Feed' }, { label: 'Source' }, { label: 'Price time' }],
           wl.map((w) => [
             el('span', { class: 'sym', style: 'cursor:pointer', onclick: () => { location.hash = '#/chart/' + encodeURIComponent(w.symbol); } }, w.symbol || '—'),
             el('span', { class: clsPnl(w.change) }, fmtNum(w.price)),
@@ -610,7 +702,8 @@ VIEWS.market = {
             el('span', { class: clsPnl(w.change_pct) }, fmtPct(w.change_pct)),
             fmtNum(w.day_low), fmtNum(w.day_high), fmtCompact(w.volume),
             stalenessBadge(w.staleness),
-            w.source || '—',
+            sourceText(w),
+            w.source ? priceWhen(w, fmtUtc) : '—',
           ])));
       }
 
@@ -636,7 +729,7 @@ VIEWS.market = {
             qOut.appendChild(el('div', { class: 'warn-banner' },
               'Feed errors: ' + errs.map((x) => (x && x.message) || String(x)).join('; ')));
           }
-          const feeds = [['Yahoo', q && q.yahoo], ['Finnhub', q && q.finnhub]];
+          const feeds = [...(q && 'schwab' in q ? [['Schwab', q.schwab]] : []), ['Yahoo', q && q.yahoo], ['Finnhub', q && q.finnhub]];
           const hasAny = feeds.some(([, v]) => v && typeof v === 'object');
           if (!hasAny) {
             qOut.appendChild(unavailable(errs.length ? errs.map((x) => (x && x.message) || String(x)).join('; ') : 'No quote data returned for ' + s, qFetch));
@@ -670,6 +763,13 @@ VIEWS.market = {
       if (qState.sym) qFetch();
     }
 
+    /* "finnhub (volume: yahoo) · Schwab: login expired" */
+    function sourceText(w) {
+      if (!w.source) return '—';
+      return w.source + (w.volume_source && w.volume_source !== w.source ? ' (volume: ' + w.volume_source + ')' : '') +
+        (w.fallback ? ' · ' + fallbackText(w) : '');
+    }
+
     function watchCard(w) {
       return el('div', {
         class: 'watch-card',
@@ -687,7 +787,8 @@ VIEWS.market = {
           el('span', {}, 'L ' + fmtNum(w.day_low)),
           el('span', {}, 'H ' + fmtNum(w.day_high)),
           el('span', {}, 'Vol ' + fmtCompact(w.volume))),
-        w.source ? el('div', { class: 'wc-meta' }, el('span', {}, 'src: ' + w.source)) : null,
+        w.source ? el('div', { class: 'wc-meta' }, el('span', {}, 'src: ' + sourceText(w))) : null,
+        w.source ? el('div', { class: 'wc-meta' }, el('span', {}, priceWhen(w, fmtUtc))) : null,
         w.error ? el('div', { class: 'wc-err' }, '⚠ ' + w.error) : null);
     }
 
@@ -730,7 +831,7 @@ VIEWS.market = {
    VIEW: Chart
    ============================================================================ */
 
-const CHART_TIMEFRAMES = ['1d', '1wk', '1h', '15m', '5m', '1m'];
+const CHART_TIMEFRAMES = ['1d', '1wk', '1h', '30m', '15m', '5m', '1m'];
 const CHART_PERIODS = ['1mo', '3mo', '6mo', '1y', '2y', '5y'];
 // Intraday timeframes: 1d (one session) and 5d first, then only periods
 // within the provider's lookback (config.TIMEFRAMES: 1m <= 7d, 5m/15m <= 60d,
@@ -739,6 +840,7 @@ const CHART_INTRADAY_PERIODS = {
   '1m': ['1d', '5d'],
   '5m': ['1d', '5d', '1mo'],
   '15m': ['1d', '5d', '1mo'],
+  '30m': ['1d', '5d', '1mo'],
   '1h': ['1d', '5d', '1mo', '3mo', '6mo', '1y'],
 };
 // CHART PERIOD RULES START (pure; tests/test_chart_timeframes.py runs them in node)
@@ -856,6 +958,11 @@ VIEWS.chart = {
         const fig = await api('/chart/' + encodeURIComponent(state.symbol) + '?' + qs.toString());
         chartBox.innerHTML = '';
         if (!fig || !Array.isArray(fig.data)) throw new Error('Chart payload missing data[]');
+        const m = fig.meta || {};
+        const where = sourceLabel(m);
+        if (m.session) where.appendChild(el('span', {}, m.session === 'regular' ? 'regular hours' : 'INCLUDES EXTENDED HOURS'));
+        if (m.adjustment) where.appendChild(el('span', {}, 'adjusted for ' + m.adjustment));
+        chartBox.appendChild(where);
         chartMount(chartBox, fig);
       } catch (e) {
         if (e.auth) { chartBox.innerHTML = ''; return; }
@@ -1906,7 +2013,8 @@ VIEWS.portfolio = {
         host.appendChild(table(
           [{ label: 'Symbol' }, { label: 'Shares', num: true }, { label: 'Avg cost', num: true },
            { label: 'Mkt value', num: true }, { label: 'Unreal P&L', num: true }, { label: 'Total P&L', num: true },
-           { label: 'Return %', num: true }, { label: 'Dividends', num: true }, { label: 'Yield %', num: true }, { label: 'Realized', num: true }],
+           { label: 'Return %', num: true }, { label: 'Dividends', num: true }, { label: 'Yield %', num: true }, { label: 'Realized', num: true },
+           { label: 'Price source' }],
           syms.map((sym) => {
             const x = pos[sym] || {};
             return [
@@ -1918,6 +2026,7 @@ VIEWS.portfolio = {
               fmtUsd(x.dividends_received),
               x.income_yield_pct == null ? '—' : fmtNum(x.income_yield_pct) + '%',
               el('span', { class: clsPnl(x.realized_pnl) }, fmtUsdSigned(x.realized_pnl)),
+              priceOrigin((p.price_sources || {})[sym]),
             ];
           })));
       }
@@ -2291,7 +2400,7 @@ VIEWS.dividends = {
       else {
         host.appendChild(table(
           [{ label: 'Symbol' }, { label: 'Shares', num: true }, { label: 'Last div/share', num: true },
-           { label: 'Projected annual income', num: true }, { label: 'Yield %', num: true }, { label: 'Basis' }],
+           { label: 'Projected annual income', num: true }, { label: 'Yield %', num: true }, { label: 'Price source' }, { label: 'Basis' }],
           syms.map((sym) => {
             const x = proj[sym] || {};
             return [
@@ -2300,6 +2409,7 @@ VIEWS.dividends = {
               fmtNum(x.last_div_per_share, 4),
               el('b', {}, fmtNum(x.projected_annual_income)),
               x.yield_pct == null ? '—' : fmtNum(x.yield_pct) + '%',
+              priceOrigin((d.price_sources || {})[sym]),
               el('span', { class: 'faint', style: 'font-size:11px;white-space:normal' }, x.basis || 'estimate'),
             ];
           })));
@@ -2804,7 +2914,7 @@ function opRenderHeader(host, p, ctx) {
       stat('Package generated', p.generated_at_utc ? fmtUtc(p.generated_at_utc) : '—')),
     expSel ? el('div', { class: 'form-field', style: 'margin-top:10px;max-width:360px' },
       el('label', {}, 'Expiry — calendar · DTE · cadence'), expSel) : null,
-    sourceLabel(chain),
+    sourceLabel({ source: chain.source, fetched_at_utc: chain.fetched_at_utc, fallback: p.fallback || chain.fallback }),
     p.note ? el('div', { class: 'warn-banner' }, 'Degraded: ' + String(p.note)) : null,
     errList, noteList));
 }
@@ -2829,7 +2939,7 @@ function opRenderChain(host, p, ctx) {
   const card = el('div', { class: 'card' });
   card.appendChild(el('div', { class: 'ta-panel-head' },
     el('h3', {}, 'Contracts · expiry ' + (chain.selected_expiry || p.selected_expiry || '—') + ' · ' + fmtInt(contracts.length) + ' rows'),
-    opDataBadge(chain, 'chain', legend),
+    opDataBadge(Object.assign({ data_class: p.data_class }, chain), 'chain', legend),
     el('span', {
       class: 'badge badge-info',
       title: 'Δ Γ Θ V and P(ITM) are calculated by the engine (Black-Scholes, European assumption) from provider IV — not provider-supplied data',
@@ -2839,7 +2949,7 @@ function opRenderChain(host, p, ctx) {
       el('b', {}, 'Chain errors: '), chain.errors.map((x) => String(x)).join(' · ')));
   }
   card.appendChild(el('div', { class: 'op-chain-legend' },
-    'C = call · P = put · bid/ask/mid/IV/volume/OI are delayed · yahoo quotes (open interest updates once daily after settlement — intraday OI is stale by design). ' +
+    'C = call · P = put · bid/ask/mid/IV/volume/OI are ' + (p.data_class || 'delayed') + ' · ' + (chain.source || 'yahoo') + ' quotes (open interest updates once daily after settlement — intraday OI is stale by design). ' +
     'Δ Γ Θ V: calculated (European Black-Scholes from provider IV). n/a = unavailable — never a fabricated 0. ' +
     'The Strike header toggles sort; the ATM row (engine-selected, nearest spot) is highlighted.'));
   const body = el('div');
@@ -3490,6 +3600,9 @@ function opRenderPayoffs(host, p, ctx) {
       body.appendChild(unavailable('payoff block not present in the response', fill));
       return;
     }
+    if (r.source) {
+      body.appendChild(sourceLabel({ source: r.source + ' (' + (r.data_class || 'delayed') + ')', fetched_at_utc: r.chain_as_of_utc }));
+    }
     if (po.premium_missing) {
       body.appendChild(el('div', { class: 'warn-banner' },
         el('b', {}, 'premium_missing — '),
@@ -3558,7 +3671,8 @@ function opRenderIvHistory(host, p, ctx) {
     host.appendChild(card);
     return;
   }
-  if (h.count != null) card.appendChild(el('div', { class: 'ta-note faint' }, 'Snapshots: ' + fmtInt(h.count) + ' logged.'));
+  if (h.count != null) card.appendChild(el('div', { class: 'ta-note faint' }, 'Snapshots: ' + fmtInt(h.count) + ' logged' +
+    (h.other_source ? '; ' + fmtInt(h.other_source) + ' from another source not shown' : '') + '.'));
   const callPts = [], putPts = [], callTips = [], putTips = [];
   snaps.forEach((s, i) => {
     const tip = (s.ts_utc != null ? fmtUtc(s.ts_utc) : 'snapshot ' + (i + 1)) +
@@ -5933,6 +6047,7 @@ function boot() {
   buildNav();
   initLogin();
   window.addEventListener('hashchange', renderRoute);
+  window.addEventListener('hashchange', checkSchwab);
   if (!location.hash) {
     location.replace('#/market'); // fires hashchange → renderRoute
   } else {
@@ -5940,6 +6055,8 @@ function boot() {
   }
   checkHealth();
   setInterval(checkHealth, 60000);
+  checkSchwab();
+  setInterval(checkSchwab, 300000);
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

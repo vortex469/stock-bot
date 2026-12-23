@@ -5,8 +5,10 @@ Rules:
 - Every returned payload carries `source` and `fetched_at_utc` timestamps.
 - Finnhub is optional: without an API key those functions return None and the
   caller must report "Finnhub: no API key configured".
-- Brokerage integrations: none. This module is read-only market data; it can
-  never place trades.
+- Schwab is optional and market data only (contract docs/v087-contract.md):
+  ``market_quote(s)`` and ``fetch_chart_history`` use it when connected and
+  fall back to the other sources; everything else here stays on Yahoo. This
+  module is read-only; it can never place trades.
 """
 from __future__ import annotations
 
@@ -54,7 +56,9 @@ def fetch_history(
     period = period or default_period
 
     ticker = _provider.ticker(symbol.upper())
-    df = ticker.history(interval=interval, period=period, auto_adjust=auto_adjust)
+    # intraday: extended hours are switched off explicitly (they are off by default)
+    regular = {"prepost": False} if tf in INTRADAY else {}
+    df = ticker.history(interval=interval, period=period, auto_adjust=auto_adjust, **regular)
     if df is None or df.empty:
         raise DataError(
             f"No data returned for '{symbol}' at interval '{interval}' "
@@ -122,6 +126,8 @@ def get_quote(symbol: str) -> dict:
                 "market_cap": _nan_to_none(getattr(fi, "market_cap", None)),
                 "currency": getattr(fi, "currency", None),
                 "exchange": getattr(fi, "exchange", None),
+                "quote_time_utc": _yahoo_quote_time(ticker),
+                "delay": "delayed",
             }
         )
     except Exception as exc:  # noqa: BLE001
@@ -129,6 +135,104 @@ def get_quote(symbol: str) -> dict:
     if out.get("last_price") is None and "error" not in out:
         raise DataError(f"Could not retrieve a quote for '{symbol}'.")
     return out
+
+
+def _yahoo_quote_time(ticker) -> str | None:
+    """``regularMarketTime`` from the metadata fast_info has already loaded
+    (no extra request); None when Yahoo did not send it."""
+    try:
+        at = ticker.get_history_metadata().get("regularMarketTime")
+        at = pd.Timestamp(at, unit="s", tz="UTC") if isinstance(at, (int, float)) else pd.Timestamp(at)
+        return None if at is pd.NaT else at.tz_convert("UTC").isoformat(timespec="seconds")
+    except Exception:  # noqa: BLE001 — the time is optional, the price is not
+        return None
+
+
+# --------------------------------------------------------------------------- #
+# Schwab first, when connected (docs/v087-contract.md §1, §4.3)
+# --------------------------------------------------------------------------- #
+def market_quotes(symbols) -> dict:
+    """Quotes by symbol: Schwab in one request when connected, Yahoo for the
+    rest. A symbol without any quote maps to an exception."""
+    from . import schwab_data
+
+    symbols = list(symbols)
+    found, reasons = schwab_data.quotes(symbols)
+    out: dict = {}
+    for sym in symbols:
+        key = str(sym).upper()
+        if key in found:
+            out[sym] = found[key]
+            continue
+        try:
+            q = get_quote(sym)
+        except Exception as exc:  # noqa: BLE001 — one bad symbol must not stop the others
+            out[sym] = exc
+            continue
+        if q and key in reasons:
+            q["fallback"] = schwab_data.fallback_note(reasons[key])
+        out[sym] = q
+    return out
+
+
+def market_quote(symbol: str) -> dict:
+    """One quote as :func:`market_quotes`; raises what the Yahoo quote raised."""
+    q = market_quotes([symbol])[symbol]
+    if isinstance(q, Exception):
+        raise q
+    return q
+
+
+INTRADAY = ("1m", "2m", "5m", "15m", "30m", "1h", "60m")
+
+
+def fetch_chart_history(symbol: str, timeframe: str = "1d", period: str | None = None) -> dict:
+    """:func:`fetch_history` for a chart: intraday bars come from Schwab when
+    connected (§5.2). All bars are from one source. Only charts use this;
+    calculations use :func:`fetch_history`."""
+    from . import schwab, schwab_data
+
+    tf, reason, hist = timeframe.lower(), None, None
+    if schwab_data.serves_bars(symbol, tf, period) and schwab.configured():
+        try:
+            got = schwab_data.bars(symbol, tf, period)
+            df = got["df"]
+            hist = {"df": df, "source": "schwab", "fetched_at_utc": got["fetched_at_utc"], "meta": {
+                "source_detail": "Charles Schwab Market Data", "symbol": symbol.upper(), "timeframe": tf,
+                "interval": tf, "period": period, "first_bar": df.index[0].isoformat(),
+                "last_bar": df.index[-1].isoformat(), "bars": int(len(df))}}
+        except schwab.SchwabError as exc:
+            reason = exc.code
+    if hist is None:
+        hist = fetch_history(symbol, timeframe=timeframe, period=period)
+        if reason and reason != "not_configured":
+            hist["fallback"] = schwab_data.fallback_note(reason)
+    intraday = tf in INTRADAY
+    crypto = symbol.upper().endswith(("-USD", "-EUR", "-USDT", "-BTC"))     # trades around the clock
+    hist.setdefault("meta", {}).update({
+        "source": hist["source"], "source_label": SOURCE_NAMES.get(hist["source"], hist["source"]),
+        "adjustment": "splits" if intraday else "splits and dividends",
+        "session": "regular" if intraday and not crypto else None})
+    return hist
+
+
+def fallback_text(q: dict | None) -> str:
+    """"; Schwab not used: <why>" when Schwab is set up but did not serve ``q``."""
+    from .schwab import MESSAGES
+
+    reason = ((q or {}).get("fallback") or {}).get("reason")
+    return f"; not from Schwab: {MESSAGES.get(reason, reason)}" if reason else ""
+
+
+def quote_origin(q: dict | None) -> str:
+    """"yahoo, delayed, 2026-12-23T20:00:00+00:00" for tables of prices."""
+    if not q or q.get("last_price") is None:
+        return "n/a"
+    at = q.get("quote_time_utc") or f"fetched {q.get('fetched_at_utc')}"
+    return f"{q.get('source')}, {q.get('delay') or 'delayed'}, {at}"
+
+
+SOURCE_NAMES = {"yahoo": "Yahoo", "schwab": "Schwab", "finnhub": "Finnhub"}
 
 
 def _nan_to_none(val):
@@ -264,9 +368,12 @@ def finnhub_quote(symbol: str) -> dict | None:
         q = client.quote(symbol.upper())
         if not q:
             return None
+        at = datetime.fromtimestamp(q["t"], timezone.utc).isoformat() if q.get("t") else None
         return {
             "symbol": symbol.upper(),
             "source": "finnhub",
+            "quote_time_utc": at,
+            "delay": "realtime",
             "price": q.get("c") or None,
             "change": q.get("d"),
             "change_pct": q.get("dp"),
@@ -274,9 +381,7 @@ def finnhub_quote(symbol: str) -> dict | None:
             "low": q.get("l"),
             "open": q.get("o"),
             "previous_close": q.get("pc"),
-            "timestamp_utc": (
-                datetime.fromtimestamp(q["t"], timezone.utc).isoformat() if q.get("t") else None
-            ),
+            "timestamp_utc": at,
             "fetched_at_utc": _utcnow(),
         }
     except Exception:

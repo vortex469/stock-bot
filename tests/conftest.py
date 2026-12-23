@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from stocklens import config, sec
+from stocklens import config, schwab, schwab_data, sec
 from stocklens.web import analyst
 
 # -- the real locations, captured before anything is redirected -------------- #
@@ -61,6 +61,7 @@ _CONFIG_PATHS = (
 _ENV = {  # for any subprocess a test starts
     "STOCKLENS_CREDENTIALS": "config/credentials.json",
     "STOCKLENS_DASHBOARD_CONFIG": "config/dashboard.json",
+    "STOCKLENS_SCHWAB_DIR": "config",       # read at each use, never the owner's login
 }
 
 
@@ -123,7 +124,12 @@ def _session_setup():
     return root
 
 
+def _no_schwab(*_args, **_kwargs):
+    raise AssertionError("a test tried to contact Schwab: use a fake transport")
+
+
 SESSION_ROOT = _session_setup()
+schwab.transport = _no_schwab
 if os.environ.get("STOCKLENS_TEST_GUARD", "1") != "0":
     sys.addaudithook(_audit)
 
@@ -162,6 +168,7 @@ def _isolated_paths(request, tmp_path_factory, monkeypatch):
             shutil.copy2(seeded, cache)
         monkeypatch.setattr(sec, "TICKER_CACHE", cache)
         monkeypatch.setattr(analyst, "DEFAULT_KEY_FILE", str(root / "config" / "hermes.env"))
+        schwab_data.clear_cache()
     yield
     if _guard["violations"]:
         seen = list(dict.fromkeys(_guard["violations"]))

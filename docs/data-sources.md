@@ -1,10 +1,11 @@
 # Data sources, timestamps and limitations
 
-Every number produced by stocklens carries one of three provenance labels:
+Every number produced by stocklens carries one of these provenance labels:
 
 | Label | Source | Delay / caveats |
 |---|---|---|
 | `yahoo` | Yahoo Finance via yfinance | May be delayed up to 15 min for some exchanges; intraday history limited (1m ≤ 7d, 5m/15m ≤ 60d, 1h ≤ 730d). Auto-adjusted closes. Occasionally rate-limited (HTTP 429) — retries/failures are reported, never filled in. |
+| `schwab` | Schwab Market Data API (optional, owner's login) | Quotes, 1m/5m/15m/30m bars (regular hours, 09:30–16:00 New York) and option chains. Real-time or delayed as Schwab marks it. The login lasts 7 days; without it the other sources are used and the value says so. 60 requests/min, short cache. Field names are unverified until the owner runs `stocklens schwab check` (`docs/v087-contract.md` §7.3). |
 | `finnhub` | Finnhub REST API (optional key) | Free tier: realtime quotes limited to US stocks, ~60 calls/min; some endpoints (metrics, recommendations) are premium and may return empty — reported as unavailable. |
 | `sec` | SEC EDGAR (data.sec.gov) | Official filings + XBRL company facts. Ticker→CIK cache refreshed weekly. 10 req/s politeness delay built in. |
 | `computed` | Local pandas/numpy from fetched OHLCV | Deterministic; warmup bars are NaN. Indicator values are only as fresh as the underlying bars. |
@@ -17,7 +18,19 @@ Every number produced by stocklens carries one of three provenance labels:
   costs) — never forecasts.
 - **No fabricated fundamentals.** If yfinance/SEC/Finnhub don't return a
   field, it is `None` and rendered `n/a`.
-- **No trading.** No brokerage API is integrated anywhere in this codebase.
+- **No trading.** The Schwab client can send five market-data and login
+  requests (`stocklens/schwab.py`, `ENDPOINTS`). No account, order or trading
+  address exists in this codebase, and a test proves it.
+
+## Which source is used
+
+- **Quotes:** Schwab when connected; otherwise Finnhub, then Yahoo (Market page,
+  monitor) or Yahoo (all other views).
+- **Charts:** 1m, 5m, 15m and 30m from Schwab when connected. 1h, daily, weekly and
+  monthly charts, and **every calculation**, stay on Yahoo: its daily bars are
+  adjusted for dividends.
+- **Options:** Schwab when connected, for the whole package or not at all.
+- **Fundamentals, earnings, dividends, news, SEC:** never Schwab.
 
 ## Dividend / return-of-capital tracking
 

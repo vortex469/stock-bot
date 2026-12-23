@@ -19,7 +19,13 @@ def _out(obj) -> None:
 def cmd_quote(args) -> int:
     from . import data as D
 
+    from . import schwab, schwab_data
+
     out: dict = {"yahoo": None, "finnhub": None, "errors": []}
+    if schwab.configured():
+        found, reasons = schwab_data.quotes([args.symbol])
+        out = {"schwab": next(iter(found.values()), None), **out}
+        out["errors"] += [f"schwab: {schwab.MESSAGES[code]}" for code in reasons.values()]
     try:
         out["yahoo"] = D.get_quote(args.symbol)
     except Exception as exc:  # noqa: BLE001
@@ -31,7 +37,7 @@ def cmd_quote(args) -> int:
     else:
         out["errors"].append("finnhub: no API key configured (set STOCKLENS_FINNHUB_KEY or ~/.config/stock-analyst/credentials.json)")
     _out(out)
-    return 0 if out["yahoo"] else 1
+    return 0 if out["yahoo"] or out.get("schwab") else 1
 
 
 def cmd_analyze(args) -> int:
@@ -81,14 +87,16 @@ def cmd_chart(args) -> int:
     from . import data as D
     from .charts import build_chart, save_chart
 
-    hist = D.fetch_history(args.symbol, args.timeframe, args.period)
+    hist = D.fetch_chart_history(args.symbol, args.timeframe, args.period)
     fig = build_chart(
         hist["df"], hist["meta"],
         overlays=tuple(args.overlays.split(",")) if args.overlays else ("sma20", "sma50", "sma200", "bb", "vwap"),
         panes=tuple(args.panes.split(",")) if args.panes else ("rsi", "macd", "stoch"),
     )
     path = save_chart(fig, args.symbol, args.timeframe)
-    _out({"chart_html": path, "symbol": args.symbol, "timeframe": args.timeframe})
+    _out({"chart_html": path, "symbol": args.symbol, "timeframe": args.timeframe,
+          "source": hist["source"], "session": hist["meta"]["session"],
+          **({"fallback": hist["fallback"]} if hist.get("fallback") else {})})
     return 0
 
 
@@ -275,18 +283,15 @@ def _cmd_portfolio(args, db, migrated_copy: bool) -> int:
     if args.portfolio_cmd in ("edit", "delete", "undo", "history"):
         return _portfolio_change(db, args)
     if args.portfolio_cmd == "positions":
-        price_map = None
+        price_map, sources = None, {}
         if args.prices:
             from . import data as D
 
-            price_map = {}
-            for sym in args.prices.split(","):
-                sym = sym.strip().upper()
-                try:
-                    price_map[sym] = D.get_quote(sym).get("last_price")
-                except Exception:
-                    price_map[sym] = None
-        _out({"positions": db.positions(price_map), "totals": db.totals()})
+            quotes = D.market_quotes([s.strip().upper() for s in args.prices.split(",")])
+            price_map = {s: q.get("last_price") if isinstance(q, dict) else None for s, q in quotes.items()}
+            sources = {"price_sources": {s: D.quote_origin(q) + D.fallback_text(q)
+                                         for s, q in quotes.items() if isinstance(q, dict)}}
+        _out({"positions": db.positions(price_map), "totals": db.totals(), **sources})
         return 0
     if args.portfolio_cmd == "dividends":
         _out({"dividends": db.dividends(args.symbol), "distributions": db.distribution_history(args.symbol) if args.symbol else []})
@@ -690,12 +695,12 @@ def cmd_options(args) -> int:
               f"{entry.get('note') or 'no chain data'}", file=sys.stderr)
         return 2
     try:
-        html_path = options_intel.render_payoff_html(payoff_block, symbol)
+        html_path = options_intel.render_payoff_html(payoff_block, symbol, origin=entry)
     except Exception:  # noqa: BLE001
         html_path = None
     if as_json:
         _out({"payoff": payoff_block, "html_path": html_path,
-              "symbol": symbol,
+              "symbol": symbol, "source": entry.get("source"),
               "generated_at_utc": payload_now()})
         return 0
     print(f"{symbol} — {entry.get('strategy', strategy)} payoff "
@@ -720,6 +725,12 @@ def payload_now() -> str:
     from datetime import datetime, timezone
 
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def cmd_schwab(args) -> int:
+    from . import schwab_cli
+
+    return schwab_cli.run(args.schwab_cmd)
 
 
 def cmd_alert(args) -> int:
@@ -1320,6 +1331,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--password-stdin", dest="password_stdin", action="store_true",
                     help="read the new password from stdin (avoids shell history/argv exposure)")
     sp.set_defaults(fn=cmd_dashboard)
+
+    sp = sub.add_parser("schwab", help="Schwab market data (optional, read-only): login | status | logout | check")
+    sp.add_argument("schwab_cmd", choices=["login", "status", "logout", "check"])
+    sp.set_defaults(fn=cmd_schwab)
 
     sp = sub.add_parser("monitor", help="market-hours monitor: status | once | run")
     sp.add_argument("monitor_cmd", choices=["status", "once", "run"])

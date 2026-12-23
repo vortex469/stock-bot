@@ -35,3 +35,7 @@ credentials.json
 # local scratch work (DB copies, backups of edited files) — never commit
 scratch/
 .venv
+
+# Schwab credentials and tokens live outside the repo; never commit a copy
+*.env
+schwab_*.json
