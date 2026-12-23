@@ -2,6 +2,7 @@
 
 REJECT: must be rejected. ACCEPT: must pass and render unchanged around the figures.
 LIMIT: got past 531c6cb (or was wrongly rejected) but A-11 does not cover it; printed, never scored.
+Cases that A-2026-12-22-12 decided later are scored in a12.py instead.
 The second-trial reports in docs/reviews/v0.6-a9-trial/ must keep passing.
 BLIND holds the probes written before the reviewer read the code; the rest came after.
 """
@@ -110,15 +111,12 @@ ACCEPT = [
     'Growth <G> in all regions', 'Income <N> in part']
 
 LIMIT = [('marker look-alike: A6 must cite only exact [f:path]', s) for s in ['Good [ f:valuation.pe].', 'Good [F:valuation.pe].']]
-LIMIT += [('accented letter in a number word', s) for s in ['It has f\u00edve plants.', 'It has tw\u00f6 plants.', 'Sales are tw\u00edce debt.', 'It has f\u0131ve plants.']]
 LIMIT += [('word spelled out or broken', s) for s in ['It has twen\nty-one plants.', 'It has f i v e plants.', 'It has f-i-v-e plants.']]
-LIMIT += [('number word not in the contract', s) for s in ['P/E is IV.', 'P/E is XXXVI.', 'It has nought debt.', 'It has nil debt.', 'a quadrillion dollars', 'Growth was a percent.', 'It has a pair of plants.', 'Growth in the high teens.', 'an order of magnitude']]
-LIMIT += [('fraction form', s) for s in ['Sales rose a further quarter.', 'the fifth of sales', 'It made a strong quarter of sales gains.']]
+LIMIT += [('number word not in the contract', s) for s in ['P/E is IV.', 'P/E is XXXVI.', 'It has nought debt.', 'a quadrillion dollars']]
+LIMIT += [('fraction form', s) for s in ['the fifth of sales', 'It made a strong quarter of sales gains.']]
 LIMIT += [('unit word not on the frozen list', f'It was <N> {u}.') for u in ('bln', 'USDm', 'ppt', 'pps', 'bips', 'fold', 'crore', 'lakh', 'quid', 'bucks')]
-LIMIT += [('list marker not after a colon', s) for s in ['36. P/E', 'It closed plants.\n500. That is a lot.', 'Staff\n\n500. Next']]
 LIMIT += [('label range', s) for s in ['company-v36', 'Q4 H2 <G>']]
-LIMIT += [('figures touching', '<H><H> analysts')]
-LIMIT += [('correct text, may be rejected', s) for s in ['Income <N>\n\nShares trade at <PE>', '- Income <N>\n- Shares sold <SH>', 'P/E <PE>\n\n---\n\nNext part', 'P/E <PE> - high', 'Growth (<G>) - a record',
+LIMIT += [('correct text, may be rejected', s) for s in ['Income <N>\n\nShares trade at <PE>', 'P/E <PE>\n\n---\n\nNext part', 'P/E <PE> - high', 'Growth (<G>) - a record',
           'Income <N> - growth <G>', 'Income <N> for a quarter', 'Growth of <G> points to strength.', 'Income <N> real terms']]
 
 

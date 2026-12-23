@@ -1,6 +1,6 @@
 # v0.6 Company Structure from Primary Filings — build progress
 
-Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through A-2026-12-22-11). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
+Contract: `docs/v06-contract.md` (**FROZEN rev 3, 2026-12-21**, amendments A-2026-12-21-1 through A-2026-12-22-12). Release: 0.9.0 "AI Analyst". Branch `v0.6-wip`,
 worktree `~/stock-analyst-v06` (own venv; `~/stock-analyst` stays on `main`
 for the live dashboard). Builder: Hermes profile `stocklens` (bubblewrap
 sandbox, SOUL.md rules). Gates: `scripts/run-gates.sh`; gate 5 (owner ledger)
@@ -500,6 +500,29 @@ gates: PASS IN SANDBOX MODE — owner checks pending: 1b owner_env tests 5 live 
 ```
 
 ## Amendments
+
+### A-2026-12-22-12 — last A2 amendment (APPROVED by the owner 2026-12-22)
+
+**Approval:** approved by the owner on 2026-12-22. Applied to
+`docs/v06-contract.md` §2.2, §3.2 points 3, 4 and 10, §5.3, §6 S7, §8 (A2, A6), §10
+and §11.
+
+**What:** seven general rules, a few added number words (then frozen), ambiguous words
+such as `real` and `points` count as units only directly after a placeholder, and two
+A6 rules: own visual style for StockLens figures, and only exact `[f:path]` markers
+become citations.
+
+**Review of `9516ac9`, `a64d352`, `595b393`:** A1 is clear. A2's listed fixes work, and
+A2 stays open only for this amendment. All gates pass on the host at `595b393`,
+including owner checks 1b and 5 (26/26, ledger unchanged).
+
+**For A2:** make `tests/review/a2/a12.py` pass (101 mismatches at `595b393`) and add it to
+`tests/test_a2_reviewer.py`; the other nine scripts must still pass. In
+`tests/test_placeholders.py`, `test_a11_units[points]` expects `points {f:…}` and
+`one-points` to be rejected. The amendment now allows both, so change that test.
+
+**After this:** new gaps go to `docs/reviews/v0.6-gate8-log.md`, not back to A2, unless
+one appears in a really generated report.
 
 ### A-2026-12-22-11 — A2 review decisions (APPROVED by the owner 2026-12-22)
 
