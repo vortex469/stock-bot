@@ -50,7 +50,7 @@ def test_direction_before_comparison(comparison):
 def test_diagnostics_in_source_order():
     assert citations.check('**０．１１６**; rose {f:cost}; {f:note}.', FIELDS) == {
         'placeholders': 2, 'rejected': [
-            dict(reason='typed figure', written='０．１１６', path=None),
+            dict(reason='invalid character', written='０．１１６', path=None),
             dict(reason='direction', written='{f:cost}', path='cost'),
             dict(reason='text field', written='{f:note}', path='note'),
         ]}
@@ -81,3 +81,23 @@ def test_reject(text):
 ])
 def test_accept(text):
     assert citations.check(text, FIELDS)['rejected'] == []
+
+
+@pytest.mark.parametrize('text', [
+    'Twice', 'THRICE', 'a full third of cash', 'an extra eighth;', 'one more fifth',
+    'a final quarter of sales', '(a full third)', '“a further fifth”.',
+    'one-dollar', 'one per cent', 'one basis point',
+    'fi**ve**', 'À[]ƀ', 'go\\od', 'fine\0', 'fine\x7f', '×', '÷', 'ɐ', 'ﬁve',
+    'Q１', 'fіve', 'tw\u200bo', 'a\u0301', '🟢', '<É>', '<?xml', '<!--', '&copy;', '&#x61;',
+    'top 101', 'FY 2099', 'CY2099', 'Metrics:\n9. High', '1. Cost:\n3. Payout',
+])
+def test_a11_prose_reject(text):
+    assert citations.check(text, FIELDS)['rejected']
+
+
+def test_a11_package_years_and_character_boundaries():
+    fields = {**FIELDS, 'series.2024-Q2': dict(kind='date', value='2023-10')}
+    text = 'ÀÖ Øö øɏ M&A; AT&T…\n\n1. FY2023, CY 2024, FY2025, FY 2026:\n2. A strong third quarter'
+    assert not citations.check(text, fields)['rejected']
+    assert citations.check('2023', fields)['rejected']
+    assert not citations.check('{f:東京}', {'東京': FIELDS['count']})['rejected']

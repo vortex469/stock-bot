@@ -3,6 +3,7 @@ import math
 import re
 import unicodedata
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
+from html.entities import html5
 
 from .citation_labels import distinguish_records, field_label
 from .citation_measures import PERIOD as _PERIOD
@@ -213,7 +214,40 @@ def render(text, fields):
         return _MARKER.sub(replace, text)
 
 
-_TYPOGRAPHY = str.maketrans('０１２３４５６７８９．％‑\u00a0\u202f\u2009', '0123456789.%-   ')
+_TYPOGRAPHY = str.maketrans('‑\u00a0\u202f\u2009', '-   ')
+# Printable ASCII, Latin ranges on either side of × and ÷, and §3.2 punctuation.
+_ALLOWED = re.compile(r'[ -~À-ÖØ-öø-ɏ\t\r\n‘’“”–—−…]+')
+_HTML = re.compile(r'<[A-Za-zÀ-ÖØ-öø-ɏ/!?]|&#(?:[0-9]+|[xX][0-9a-fA-F]+);|&([A-Za-z][A-Za-z0-9]*;)')
+_SPLIT_WORD = re.compile(r'(?<=[^\W_])[*_`~\\\[\]]+(?=[^\W_])')
+
+
+def _check_prose(text, errors):
+    # Mask rejected spans before numeric matching, preserving original offsets.
+    def reject(start, end, reason):
+        errors.append((start, dict(reason=reason, written=text[start:end], path=None)))
+        return '\0' * (end - start)
+
+    pieces = []
+    pos = 0
+    for run in _ALLOWED.finditer(text):
+        if pos < run.start():
+            pieces.append(reject(pos, run.start(), 'invalid character'))
+        pieces.append(run[0])
+        pos = run.end()
+    if pos < len(text):
+        pieces.append(reject(pos, len(text), 'invalid character'))
+    clean = ''.join(pieces)
+    for match in _SPLIT_WORD.finditer(clean):
+        reject(*match.span(), 'formatting inside word')
+
+    def entity(match):
+        if match[1] and match[1] not in html5:
+            return match[0]
+        return reject(*match.span(), 'HTML')
+
+    return _HTML.sub(entity, clean)
+
+
 _DENOMINATOR = re.compile(r'[*_]{0,3}[ \t]+out[ \t]+of[ \t]+100\b', re.I)
 _EMPHASIS = re.compile(r'(?<!\w)(\*{1,3}|_{1,3})([^*_\n]+?)\1(?!\w)')
 _YEAR_JOIN = re.compile(r'\b(?:early|mid|late|end|post|pre|\d{4})-(?=\d{4}\b)', re.I)
@@ -222,17 +256,21 @@ _HEADING = re.compile(r'^(?:#{1,6}[ \t]+\S|(\*\*|__).+\1$)')
 _UNIT = (r'percent|per[ \t]+cent|(?:basis|percentage)[\s-]+points?|bps?|pp|times|x|shares|'
          r'k|m|mn|b|bn|t|thousand|million|billion|trillion')
 _LABEL = re.compile(
-    r'\b(?:(?:10[-–][KQ]|8[-–]K|Form +4)s?|Q[1-4]|[FC]Y *\d{4}|S&P +500|top +[1-9]\d*|'
+    r'\b(?:(?:10[-–][KQ]|8[-–]K|Form +4)s?|Q[1-4]|[FC]Y *(?P<year>\d{4})|S&P +500|top +(?:100|[1-9]\d?)|'
     r'(?:company|etf)-v\d+|(?:first|second) +half|H[12])\b'
     rf'(?![.,]\d|[ \t]*(?:%|×|(?:{_UNIT})\b))', re.I)
+_FRACTION = (r'third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|'
+             r'(?:thir|four|fif|six|seven|eigh|nine)teenth|(?:twen|thir|for|fif|six|seven|eigh|nine)tieth|'
+             r'(?:hundred|thousand|million|billion|trillion)th')
 _NUMBER = re.compile(
     r'(?P<date>\b\d{4}-\d\d-\d\d\b|'
     r'\b(?P<month>(?a:' + '|'.join(_MONTHS) + r')) +(?P<day>\d{1,2}), +(?P<year>\d{4})\b)|'
     r'(?P<value>\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)'
     rf'(?:[ \t]*(?:%|×|(?:{_UNIT})\b(?!-)))?|'
-    r'\b(?:zero|dozens?|half|(?:doubl|tripl|trebl|quadrupl|quintupl|sextupl|septupl|octupl|nonupl|decupl|halv)(?:e[sd]?|ing)|'
-    r'(?:single|double|triple)[- ]digits?|(?:a|an|one)[\s-]+(?:quarter|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|'
-    r'(?:thir|four|fif|six|seven|eigh|nine)teenth|(?:twen|thir|for|fif|six|seven|eigh|nine)tieth|(?:hundred|thousand|million|billion|trillion)th)|'
+    r'\b(?:zero|twice|thrice|dozens?|half|(?:doubl|tripl|trebl|quadrupl|quintupl|sextupl|septupl|octupl|nonupl|decupl|halv)(?:e[sd]?|ing)|'
+    rf'(?:single|double|triple)[- ]digits?|(?:a|an|one)[\s-]+(?:quarter|{_FRACTION})|'
+    r'(?:a|an|one)[\s-]+[^\W_]+[\s-]+(?:quarter(?=\s+of\b)|'
+    rf'''(?:{_FRACTION})(?=[)\]"'”’ \t]*(?:of\b|and\b|but\b|or\b|[,;:.!?\r\n…]|$)))|'''
     r'(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|'
     r'twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|trillions?)(?:-?fold)?)\b', re.I)
 
@@ -253,9 +291,9 @@ def _mask_lists(text):
         if marker:
             indent = len(marker[1].expandtabs())
             number = marker[2]
-            boundary = not previous or previous.endswith(('.', ':', ';', '!', '?'))
+            boundary = not previous or previous.endswith(('.', ';', '!', '?'))
             sequential = number == '1' or number == levels.get(indent)
-            if boundary or (sequential and (levels or _HEADING.match(previous))):
+            if boundary or (sequential and (levels or previous.endswith(':') or _HEADING.match(previous))):
                 lines[i] = _mask(marker) + lines[i][marker.end():]
                 while levels and next(reversed(levels)) > indent:
                     levels.popitem()
@@ -288,13 +326,33 @@ def _date(match):
     return match[0]
 
 
-def _claims(prose, tickers, periods, denominators):
+def _package_years(fields):
+    for path, field in fields.items():
+        for part in (path, field.get('period'), field.get('period_end'), field.get('as_of'),
+                     field.get('value') if field.get('kind') == 'date' else None):
+            yield from re.findall(r'(?<!\d)\d{4}(?!\d)', str(part))
+
+
+def _claims(prose, tickers, periods, denominators, fields):
     # Keep the original offsets for diagnostics, including Markdown emphasis.
     clean = _EMPHASIS.sub(lambda m: ' ' * len(m[1]) + m[2] + ' ' * len(m[1]), _mask_lists(prose))
     symbols = sorted(re.escape(t) for t in tickers if re.search(r'\d', t))
     if symbols:
         clean = re.sub(r'(?<!\w)(?:' + '|'.join(symbols) + r')(?!\w)', _mask, clean, flags=re.I)
-    clean = _LABEL.sub(_mask, clean)
+    years = None
+
+    def label(match):
+        nonlocal years
+        if match['year']:
+            if years is None:
+                years = set(_package_years(fields))
+            if match['year'] not in years:
+                return match[0]
+        return _mask(match)
+
+    clean = _LABEL.sub(label, clean)
+    for match in _ONE_UNIT.finditer(clean):
+        yield match.span()
     clean = _YEAR_JOIN.sub(lambda m: m[0][:-1] + ' ', clean)
     for match in _NUMBER.finditer(clean):
         start, end = match.span()
@@ -305,10 +363,6 @@ def _claims(prose, tickers, periods, denominators):
                     or _adjacent(clean[max(0, start-64):start], clean[end:end+64], 'date')):
                 continue
         yield start, end
-    # Decimal digits are covered by _NUMBER. Also catch ½, ² and other scripts.
-    for i, char in enumerate(clean):
-        if char.isnumeric() and not char.isdecimal():
-            yield i, i+1
 
 
 # ISO currency codes, plus common market aliases. Don't interpret arbitrary
@@ -325,6 +379,7 @@ VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU 
 '''.split())
 _CURRENCY = (r'dollars?|euros?|pounds?|sterling|yen|yuan|renminbi|francs?|rupees?|pesos?|reais|'
              r'real(?!\s+estate)|rubles?|won|kroner|krona|rand|baht|dirhams?|cents?|rs')
+_ONE_UNIT = re.compile(rf'\bone[\s-]+(?:{_UNIT}|{_CURRENCY})\b', re.I)
 _QUALIFIER = re.compile(rf'(?:{_UNIT}|{_CURRENCY}|minus|plus)\b(?![-&])', re.I)
 _PREFIX = re.compile(rf'(?:\b(?:{_UNIT}|{_CURRENCY}|minus|plus)|&(?:minus|plus);)\Z', re.I)
 _WRAP = re.compile(r'[\s*`_()\[\]"“”‘’]+')
@@ -446,7 +501,8 @@ def check(text, fields, *, tickers=()):
         if reason:
             errors.append((marker.start(), dict(reason=reason, written=marker[0], path=path)))
 
-    prose = _MARKER.sub(_mask, normalized)
-    for start, end in _claims(prose, tickers, _periods(paths, fields), denominators):
+    # Use an allowed separator here: a literal NUL in model text must not pass.
+    prose = _check_prose(_MARKER.sub(lambda m: '|' * len(m[0]), normalized), errors)
+    for start, end in _claims(prose, tickers, _periods(paths, fields), denominators, fields):
         errors.append((start, dict(reason='typed figure', written=text[start:end], path=None)))
     return dict(placeholders=count, rejected=[entry for _, entry in sorted(errors, key=lambda pair: pair[0])])
